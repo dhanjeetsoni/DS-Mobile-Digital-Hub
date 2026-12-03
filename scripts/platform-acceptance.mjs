@@ -13,6 +13,36 @@ const token=role=>["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",Buffer.from(JSON.strin
 const user=role=>({id:ids[role],aud:"authenticated",role:"authenticated",email:role+"@staff.dsmdh.internal",app_metadata:{provider:"email",providers:["email"]},user_metadata:{},created_at:"2026-01-01T00:00:00Z"});
 const profile=(role,enabled=true)=>({id:ids[role],email:user(role).email,full_name:"CI "+role,staff_name:"CI "+role,staff_login_id:role,store_id:shop,role,access_enabled:enabled,access_mode:"no_restriction",access_expires_at:null,access_granted_at:null,visibility_from:null,force_logout_at:null});
 const policy={policy:{allowed_sections:["sell","products","photoFinder","lowstock","salesToday"],daily_start:null,daily_end:null}};
+// Check actual rendered element geometry, not just document scrollWidth (which
+// misses clipped children inside overflow containers). Tables and intentional
+// horizontal scrollers are excluded, but modal form controls never are.
+async function checkMobileLayout(p, feature, modal=false) {
+ const scope=modal?p.locator(".overlay .modal:visible").last():p.locator("#page");
+ await scope.waitFor();
+ for(const width of [320,360,375,390,412,480]){
+  await p.setViewportSize({width,height:844});
+  await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  const failures=await scope.evaluate((root,modal)=>{
+   const outer=root.getBoundingClientRect(), left=Math.max(0,outer.left),right=Math.min(innerWidth,outer.right),bad=[];
+   const selector=modal?".formgrid,.field,input:not([type=hidden]),select,textarea,.btn,.modal-head,.modal-actions,.hint":" .formgrid,.field,input:not([type=hidden]),select,textarea,.section-head,.card";
+   for(const el of root.querySelectorAll(selector)){
+    const b=el.getBoundingClientRect(),cs=getComputedStyle(el);
+    if(!b.width||!b.height||cs.visibility==="hidden"||el.closest(".table-wrap,.invoice-paper,[aria-hidden=true]"))continue;
+    let scroll=false;
+    for(let par=el.parentElement;par&&par!==root;par=par.parentElement){
+     if(["auto","scroll"].includes(getComputedStyle(par).overflowX)&&par.scrollWidth>par.clientWidth+2){scroll=true;break;}
+    }
+    if(scroll&&!modal)continue;
+    if(b.left<left-2||b.right>right+2)bad.push({tag:el.tagName,cls:String(el.className).slice(0,100),text:(el.innerText||el.getAttribute("placeholder")||"").slice(0,70),left:Math.round(b.left),right:Math.round(b.right)});
+   }
+   if(modal&&root.scrollWidth>root.clientWidth+2)bad.push({modalScroll:root.scrollWidth,client:root.clientWidth});
+   return bad.slice(0,20);
+  },modal);
+  if(failures.length) await p.screenshot({path:"visual-review/platforms/overflow-"+feature+"-"+width+".png",animations:"disabled"});
+  results.push({platform:"mobile-android",feature,width,status:failures.length?"overflow":"layout-pass",failures});
+ }
+ await p.setViewportSize({width:390,height:844});
+}
 const browser=await chromium.launch({headless:true});
 try{
  for(const [variant,platform,port] of [["full","windows",4191],["mobile","mobile-android",4192]]){
@@ -80,6 +110,7 @@ try{
      await p.locator('#page[data-current-page="sell"]').waitFor();
      await p.getByRole("button",{name:"+ Custom Service",exact:true}).click();
      const service=p.getByRole("dialog",{name:"Quick Miscellany & Service Key"});
+     if(mobile)await checkMobileLayout(p,role+"-quick-service",true);
      await service.getByRole("textbox",{name:/Service \/ Job Title/}).fill("CI platform service");
      await service.getByLabel("Customer Charge (₹) *",{exact:true}).fill("49.75");
      assert.equal(await service.locator("form").evaluate(form=>form.checkValidity()),true);
@@ -117,10 +148,12 @@ try{
        for(const [label,key] of [["Sell","sell"],["Stock","products"],["Alerts","lowstock"],["Sales","salesToday"]]){
         await nav.getByRole("button",{name:label,exact:true}).click();await p.locator('#page[data-current-page="'+key+'"]').waitFor();
         results.push({platform,role,feature:key,status:"rendered"});
+        await checkMobileLayout(p,"staff-"+key);
        }
        await nav.getByRole("button",{name:"Add Stock",exact:true}).click();
        await p.getByText(/Add New Item|Add New Product|Add Product/).first().waitFor({timeout:10000});
        assert.equal(await p.getByText(/Original \/ Purchase Price|Confidential Price/,{exact:false}).count(),0,"Staff stock form exposed owner price fields");
+       await checkMobileLayout(p,"staff-add-stock",true);
        await p.screenshot({path:"visual-review/platforms/android-staff-stock.png",animations:"disabled"});
       }else{
        const search=p.getByRole("textbox",{name:"Search tools"});
@@ -160,6 +193,7 @@ try{
        await p.locator('#page[data-current-page="'+key+'"]').waitFor();
        const geom=await p.evaluate(()=>({w:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,text:document.querySelector("#page").innerText.trim().length}));
        assert(geom.text>0&&geom.scroll<=geom.w+1,"Broken platform route "+platform+"/"+key+" "+JSON.stringify(geom));
+       if(mobile)await checkMobileLayout(p,"manager-"+key);
        results.push({platform,role,feature:key,status:"rendered"});
       }
       await p.screenshot({path:"visual-review/platforms/"+platform+"-manager.png",animations:"disabled"});
@@ -171,3 +205,4 @@ try{
   }finally{server.kill();rmSync(dir,{recursive:true,force:true});}
  }
 }finally{await browser.close();}
+assert.deepEqual(results.filter(x=>x.status==="overflow"),[],"Mobile element clipping detected; inspect visual-review/platforms/results.json and screenshots");

@@ -17,7 +17,7 @@ const policy={policy:{allowed_sections:["sell","products","photoFinder","lowstoc
 // misses clipped children inside overflow containers). Tables and intentional
 // horizontal scrollers are excluded, but modal form controls never are.
 async function checkMobileLayout(p, feature, modal=false) {
- const scope=modal?p.locator(".overlay .modal:visible").last():p.locator("#page");
+ const scope=modal?p.locator(".overlay .modal:visible, .modal-backdrop .modal-content:visible").last():p.locator("#page");
  await scope.waitFor();
  for(const width of [320,360,375,390,412,480]){
   await p.setViewportSize({width,height:844});

@@ -62,3 +62,49 @@
  .ds-quick-service input:focus-visible,.ds-fast-stock input:focus-visible,.ds-fast-stock [role=button]:focus-visible{outline:2px solid var(--brand);outline-offset:2px;}
  @media(max-width:600px){.ds-quick-service button,.ds-fast-stock button,.cart-line .qtybtn{min-height:44px;min-width:44px;}.ds-quick-service form{padding:12px!important;}.ds-quick-service input,.ds-fast-stock input{font-size:16px!important;}.ds-fast-stock .modal-actions{position:sticky;bottom:0;background:var(--card);padding:8px 0;z-index:1;}}
 }
+
+
+/* Android narrow-screen containment: loaded after the legacy desktop rules.
+   Do not hide overflowing form content; reflow it. Tables retain their own scroll. */
+@media (max-width: 900px) {
+  .overlay { min-width: 0; max-width: 100%; }
+  .overlay .modal, .overlay .modal.wide {
+    min-width: 0 !important; width: 100% !important; max-width: 100% !important;
+    max-height: 92vh !important; max-height: 92dvh !important;
+    box-sizing: border-box; overflow-y: auto !important;
+  }
+  #app #page, .modal, .modal form, .modal .grid, .modal .formgrid,
+  .modal .field, .modal .grid > *, .modal .formgrid > *,
+  #app #page .formgrid > *, #app #page .grid > * {
+    min-width: 0; max-width: 100%; box-sizing: border-box;
+  }
+  .modal .formgrid, #app #page .formgrid,
+  .modal .grid.cols-2, .modal .grid.cols-3, .modal .grid.cols-4,
+  .modal .grid.cols-5, .modal .grid.cols-12 {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+  .modal .formgrid > *, #app #page .formgrid > * {
+    grid-column: 1 / -1 !important;
+  }
+  .modal .field > div, #app #page .field > div {
+    min-width: 0; max-width: 100%; flex-wrap: wrap;
+  }
+  .modal input:not([type=checkbox]):not([type=radio]):not([type=range]),
+  .modal select, .modal textarea,
+  #app #page .field input:not([type=checkbox]):not([type=radio]):not([type=range]),
+  #app #page .field select, #app #page .field textarea {
+    min-width: 0 !important; max-width: 100% !important;
+  }
+  .modal .field input:not([type=checkbox]):not([type=radio]):not([type=range]),
+  .modal .field select, .modal .field textarea { width: 100%; }
+  .modal .field, .modal .hint, .modal .modal-head h3,
+  #app #page .field, #app #page .hint { overflow-wrap: anywhere; }
+  .modal .modal-head h3 { min-width: 0; flex: 1 1 auto; }
+  .modal .modal-head > button { flex: 0 0 auto; }
+  .modal .btn, #app #page .btn { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  .modal .btn svg { flex-shrink: 0; }
+  .modal .modal-actions { min-width: 0; width: 100%; flex-wrap: wrap !important; }
+  .modal .modal-actions .btn { min-width: 0 !important; flex: 1 1 130px !important; }
+  .modal img, .modal video, .modal canvas { max-width: 100%; }
+  .modal .table-wrap { min-width: 0; max-width: 100%; overflow-x: auto; }
+}

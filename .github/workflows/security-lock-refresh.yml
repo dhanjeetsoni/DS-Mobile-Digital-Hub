@@ -1,0 +1,31 @@
+name: Security lock refresh (isolated)
+on:
+  push:
+    branches: ['hardening/ws-security-lock']
+permissions:
+  contents: read
+jobs:
+  refresh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Resolve exact patched WebSocket dependency
+        run: |
+          npm pkg set 'overrides.ws=8.23.0'
+          npm install --package-lock-only --ignore-scripts
+          node -e 'const l=require("./package-lock.json");for(const [p,v] of Object.entries(l.packages)){if(/(^|\/)node_modules\/ws$/.test(p)&&v.version!=="8.23.0")throw Error("Unexpected ws version "+p+" "+v.version);}'
+          npm ci
+          npm audit --audit-level=moderate
+          npm run typecheck
+          npm test
+      - uses: actions/upload-artifact@v6
+        with:
+          name: verified-security-lock
+          path: |
+            package.json
+            package-lock.json
+          if-no-files-found: error

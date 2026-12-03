@@ -1,0 +1,69 @@
+name: Native Android staff and owner UI audit
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'src-tauri/**'
+      - 'styles/**'
+      - 'theme/**'
+      - 'scripts/native-android-acceptance.mjs'
+      - '.github/workflows/native-android-audit.yml'
+permissions:
+  contents: read
+jobs:
+  native-ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        width: [360, 390, 480]
+    env:
+      VITE_SUPABASE_URL: https://dsmdh-ci.invalid
+      VITE_SUPABASE_PUBLISHABLE_KEY: synthetic-test-public-key
+      VITE_APP_VARIANT: mobile
+      VITE_APP_PLATFORM: mobile-android
+      VITE_APP_VERSION: 0.0.0-ci-only
+      VITE_APP_BUILD: '1'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-linux-android
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+      - run: npm ci
+      - run: npm install --no-save --package-lock=false playwright@1.56.1
+      - run: npm run build
+      - run: npx tauri android init --config src-tauri/tauri.mobile-android.conf.json
+      - name: Build isolated debug APK (never publish)
+        run: npx tauri android build --debug --target x86_64 --config src-tauri/tauri.mobile-android.conf.json
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install debug APK and test native WebView
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash scripts/native-android-audit.sh ${{ matrix.width }}
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: native-android-ui-${{ matrix.width }}
+          path: visual-review/platforms/
+          if-no-files-found: warn

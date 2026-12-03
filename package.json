@@ -62,5 +62,8 @@
     "typescript": "~5.8.2",
     "vitest": "5.1.2"
   },
-  "description": "Production-ready inventory, POS, warranty and shop management system"
+  "description": "Production-ready inventory, POS, warranty and shop management system",
+  "overrides": {
+    "ws": "8.23.0"
+  }
 }

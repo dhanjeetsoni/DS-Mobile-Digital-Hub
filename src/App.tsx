@@ -3482,7 +3482,7 @@ export default function App() {
 
         const filteredProds=preferExactCatalogMatches<Product>(candidateProds,sellSearchQuery);
         const sellSlice=boundedPage<Product>(filteredProds,sellPage,60);
-        const recent=!sellSearchQuery&&sellCategoryFilter==="ALL"?recentCounterProducts(db.sales,catalogProducts.filter(p=>stockOf(p)>0),6):[];
+        const recent=!sellSearchQuery&&sellCategoryFilter==="ALL"?recentCounterProducts<Product>(db.sales,catalogProducts.filter(p=>stockOf(p)>0),6):[];
         return (
           <>
           <RetailHero kind="sell" title="Sell" subtitle="Search, add, bill." detail={`${filteredProds.length} available items · ${cart.reduce((n,i)=>n+i.qty,0)} in cart`} onPrimary={()=>setIsCameraScannerOpen(true)} primaryLabel="Scan item"/>

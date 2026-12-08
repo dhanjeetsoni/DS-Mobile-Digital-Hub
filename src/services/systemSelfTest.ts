@@ -107,9 +107,9 @@ export async function runSystemSelfTests(): Promise<{
     let msg = "";
     try {
       const target = "Samsung Galaxy S24 Ultra 5G (Titanium Black, 256GB)";
-      const match1 = naturalMatch("samsung s24 ultra", target);
-      const match2 = naturalMatch("256gb titanium", target);
-      const noMatch = naturalMatch("iPhone 15 pro", target);
+      const match1 = naturalMatch(target, "samsung s24 ultra");
+      const match2 = naturalMatch(target, "256gb titanium");
+      const noMatch = naturalMatch(target, "iPhone 15 pro");
       if (match1 && match2 && !noMatch) {
         passed = true;
         msg = `Fuzzy & tokenized search verified on multiple variants`;

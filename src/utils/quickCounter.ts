@@ -8,7 +8,7 @@ export function recentCounterProducts<T extends Pick<Product,"id">>(sales:readon
  return result;
 }
 
-const normal=(s:string)=>s.trim().toLowerCase().replace(/\\s+/g," ");
+const normal=(s:string)=>s.trim().toLowerCase().replace(/\s+/g," ");
 /** Non-blocking duplicate hint, never auto-merge distinct products. */
 export function findLikelyDuplicate<T extends Pick<Product,"name"|"brand"|"category">>(products:readonly T[],draft:Pick<Product,"name"|"brand"|"category">):T|undefined{
  const name=normal(draft.name),brand=normal(draft.brand),category=normal(draft.category);if(name.length<2||!brand||!category)return undefined;

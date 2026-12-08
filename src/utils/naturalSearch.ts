@@ -96,7 +96,7 @@ export function expandSearchTerms(query: string): string[] {
 
 // Require all meaningful terms; do not fuzzy-match model numbers.
 const FILLER=new Set(["wo","woh","ye","yeh","wala","wali","wale","ka","ki","ke","the","a","an","for","please","mujhe","chahiye"]);
-const tokenize=(s:string)=>s.toLowerCase().trim().split(/[\\s,()\\-_/]+/).filter(Boolean);
+const tokenize=(s:string)=>s.toLowerCase().trim().split(/[\s,()\-_/]+/).filter(Boolean);
 export function createNaturalMatcher(query:string):(haystack:string)=>boolean {
  const q=query.toLowerCase().trim();if(!q)return ()=>true;
  const raw=tokenize(q), meaningful=raw.filter(t=>!FILLER.has(t));
@@ -104,7 +104,7 @@ export function createNaturalMatcher(query:string):(haystack:string)=>boolean {
  return (haystack:string)=>{
   const hay=(haystack||"").toLowerCase(),words=tokenize(hay);
   return terms.every(({t,aliases})=>{
-   if(/\\d/.test(t))return words.some(w=>w===t||(!/\\d/.test(t[0])&&w.startsWith(t)&&!/^\\d/.test(w.slice(t.length))));
+   if(/\d/.test(t))return aliases.some(a=>a!==t&&words.includes(a))||words.some(w=>w===t||(!/\d/.test(t[0])&&w.startsWith(t)&&!/^\d/.test(w.slice(t.length))));
    if(aliases.some(a=>hay.includes(a)))return true;
    return /^[a-z]{4,}$/.test(t)&&words.some(w=>/^[a-z]+$/.test(w)&&Math.abs(w.length-t.length)<=1&&editDistance(t,w)<=1);
   });

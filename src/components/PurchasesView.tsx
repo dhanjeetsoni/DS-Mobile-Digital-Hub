@@ -517,7 +517,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
             </div>
 
             <p className="hint" style={{ marginBottom: "10px" }}>
-              Print dialog khulega — usme "Save as PDF" chunkar file download kar sakte hain. Sab amount ₹ (INR) mein hain.
+              Print → Save as PDF. Amounts in INR.
             </p>
 
             <div id="print-area">

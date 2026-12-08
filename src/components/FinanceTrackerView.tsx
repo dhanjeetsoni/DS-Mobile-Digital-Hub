@@ -297,7 +297,7 @@ export const FinanceTrackerView: React.FC<FinanceTrackerViewProps> = ({
 
               <div className="field"><label>Actual amount credited</label><input type="number" min="0.01" step="0.01" required value={actualCredit} onChange={e=>setActualCredit(e.target.value)}/></div>
               <label><input type="checkbox" checked={confirmedCredit} onChange={e=>setConfirmedCredit(e.target.checked)}/> I checked the actual bank statement and verified the full payout.</label>
-              <p className="hint">Mismatch or partial payout requires manual review. This records your confirmation, not an automated bank verification or journal posting.</p>
+              <p className="hint">Review partial/mismatched payouts. Confirmation only; no bank verification or posting.</p>
               <div className="modal-actions" style={{ marginTop: "16px" }}>
                 <button type="button" className="btn" onClick={() => setSettlementModalSale(null)}>
                   Cancel

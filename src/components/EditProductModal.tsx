@@ -476,7 +476,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
 
   return (
     <div className={`overlay show ${closing ? "closing" : ""}`}>
-      <div className={`modal wide ${closing ? "closing" : ""}`}>
+      <div className={`modal wide ds-product-editor ${closing ? "closing" : ""}`}>
         <div className="modal-head">
           <h3>Edit Product — {product.name}</h3>
           <button onClick={requestClose}>&times;</button>
@@ -490,9 +490,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
             <ProductThumb photo={photo} photos={[photo, photo2].filter(Boolean)} name={name} size={72} />
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontWeight: 700, fontSize: "13px", marginBottom: "4px" }}>Product Photo</div>
-              <div className="hint" style={{ marginBottom: "8px" }}>
-                Compress hoke permanently save rahegi, sab staff login ko dikhegi — jab tak product delete na ho.
-              </div>
+              
               <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                 <button type="button" className="btn sm" disabled={isCompressing} onClick={() => fileInputRef.current?.click()}>
                   <Upload size={13} /> {photo ? "Photo Badlein" : "Photo Add Karein"}
@@ -607,9 +605,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                 <div style={{ fontWeight: 700, fontSize: "13px", marginBottom: "4px" }}>
                   📱 Compatible Phone Models &amp; Display Size
                 </div>
-                <div className="hint" style={{ marginBottom: "8px" }}>
-                  Ye product jin phone models pe fit hota hai (Tempered Glass, Covers, etc.). Search aur AI auto-match ke liye use hota hai.
-                </div>
+                <div className="hint" style={{ marginBottom: "8px" }}>Used for model search.</div>
 
                 <div style={{ display: "flex", gap: "8px", marginBottom: "8px" }}>
                   <input
@@ -699,7 +695,76 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
               </div>
             )}
 
-            <div className="field full" style={{ background: "var(--paper)", padding: "10px 12px", borderRadius: "8px" }}>
+                        <div className="field full" style={{ background: "var(--paper)", padding: "10px 12px", borderRadius: "8px" }}>
+              <div style={{ fontWeight: 700, fontSize: "13px" }}>4-Tier Pricing</div>
+              
+            </div>
+
+            <div className="field ds-compact-pair">
+              <label>1. Original / Purchase Price (₹)</label>
+              <input
+                type="number" min="0" step="0.01"
+                value={purchasePrice || ""}
+                onChange={(e) => setPurchasePrice(Number(e.target.value) || 0)}
+                placeholder="0"
+              />
+              <div className="hint">Owner only.</div>
+            </div>
+
+            <div className="field ds-compact-pair">
+              <label>2. Confidential Price (₹) <span className="hint">(optional)</span></label>
+              <input
+                type="number" min="0" step="0.01"
+                value={confidentialPrice || ""}
+                onChange={(e) => setConfidentialPrice(Number(e.target.value) || 0)}
+                placeholder="Khali chhod sakte hain"
+              />
+              <div className="hint">Minimum approved price.</div>
+            </div>
+
+            <div className="field ds-compact-pair">
+              <label>3. Selling Price (₹) <span className="req">*</span></label>
+              <input
+                type="number" min="0" step="0.01"
+                value={sellingPrice || ""}
+                onChange={(e) => setSellingPrice(Number(e.target.value) || 0)}
+                required
+              />
+              
+            </div>
+
+            <div className="field ds-compact-pair">
+              <label>4. MRP (₹) <span className="hint">(optional)</span></label>
+              <input
+                type="number" min="0" step="0.01"
+                value={mrp || ""}
+                onChange={(e) => setMrp(Number(e.target.value) || 0)}
+                placeholder="Khali chhod sakte hain"
+              />
+              <div className="hint">Display / discount only.</div>
+            </div>
+
+            <div className="field ds-compact-pair">
+              <label>Low-Stock Alert Below</label>
+              <input
+                type="number" min="0"
+                value={minStock}
+                onChange={(e) => setMinStock(Number(e.target.value) || 0)}
+              />
+            </div>
+
+            <div className="field">
+              <label>Supplier / Distributor</label>
+              <input value={supplier} onChange={(e) => setSupplier(e.target.value)} />
+            </div>
+
+            <div className="field full">
+              <label>Rack / Location Notes</label>
+              <input value={notes} onChange={(e) => setNotes(e.target.value)} />
+            </div>
+
+            <details className="field full ds-optional-details"><summary>More product details</summary><div className="ds-optional-body">
+<div className="field full" style={{ background: "var(--paper)", padding: "10px 12px", borderRadius: "8px" }}>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
                 <div style={{ fontWeight: 700, fontSize: "13px" }}>Specifications</div>
                 <button
@@ -709,13 +774,10 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                   disabled={specsLoading}
                   style={{ display: "flex", alignItems: "center", gap: "4px" }}
                 >
-                  <Sparkles size={13} /> {specsLoading ? "Sochte hain…" : "AI Fill Specifications & Highlights"}
+                  <Sparkles size={13} /> {specsLoading ? "Sochte hain…" : "AI Fill Specs"}
                 </button>
               </div>
-              <div className="hint" style={{ marginTop: "2px" }}>
-                Product ka full spec-sheet (Display, RAM, Camera, Battery, waghera ya accessory ke liye Material/Compatibility) —
-                AI apni general knowledge se bharta hai, ye live/confirmed data nahi hai, isliye check kar lein.
-              </div>
+              <div className="hint" style={{ marginTop: "2px" }}>AI estimates • verify before saving.</div>
               {specifications.length > 0 && (
                 <div style={{ marginTop: "8px", display: "flex", flexDirection: "column", gap: "4px" }}>
                   {specifications.map((spec, i) => (
@@ -751,10 +813,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
 
             <div className="field full" style={{ background: "var(--paper)", padding: "10px 12px", borderRadius: "8px" }}>
               <div style={{ fontWeight: 700, fontSize: "13px" }}>Feature Highlights</div>
-              <div className="hint" style={{ marginTop: "2px" }}>
-                Product detail page par dikhne wale chhote, punchy points (jaise Amazon/Flipkart ke "About this item" bullets) —
-                "AI Fill Specifications" button in dono ko ek saath bharta hai.
-              </div>
+              
               {featureHighlights.length > 0 && (
                 <div style={{ marginTop: "8px", display: "flex", flexDirection: "column", gap: "4px" }}>
                   {featureHighlights.map((h, i) => (
@@ -788,16 +847,14 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                 <div>
                   <div style={{ fontWeight: 700, fontSize: "13px", display: "flex", alignItems: "center", gap: "6px" }}>
                     <FileText size={15} style={{ color: "var(--primary)" }} />
-                    <span>Product-Specific Invoice Rules &amp; Quote</span>
+                    <span>Invoice Rules &amp; Quote</span>
                     {rulesSource && (
                       <span className={`badge ${rulesSource === "gemini" ? "success" : ""}`} style={{ fontSize: "10px", padding: "1px 6px" }}>
                         {rulesSource === "gemini" ? "✨ AI Generated" : "⚡ Auto"}
                       </span>
                     )}
                   </div>
-                  <div className="hint" style={{ marginTop: "2px" }}>
-                    Jab yeh item invoice par bikega, to bill par iske specific warranty &amp; return rules aur feel-good line print honge. AI background mein khud decide karta hai.
-                  </div>
+                  <div className="hint" style={{ marginTop: "2px" }}>Printed on customer bills.</div>
                 </div>
                 <button
                   type="button"
@@ -812,11 +869,11 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
 
               <div style={{ marginTop: "10px" }}>
                 <div style={{ fontSize: "11.5px", fontWeight: 600, color: "var(--ink-soft)", marginBottom: "4px" }}>
-                  Invoice Terms &amp; Conditions (Lines printed on customer bill):
+                  Invoice terms
                 </div>
                 {customTerms.length === 0 ? (
                   <div style={{ fontSize: "11.5px", color: "var(--ink-soft)", fontStyle: "italic", background: "var(--bg)", padding: "6px 10px", borderRadius: "6px" }}>
-                    Default category rules apply automatically. Click "AI Generate Rules" or "Rule line add karein" to override.
+                    Default category rules apply.
                   </div>
                 ) : (
                   <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
@@ -870,7 +927,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
 
               <div style={{ marginTop: "10px" }}>
                 <div style={{ fontSize: "11.5px", fontWeight: 600, color: "var(--ink-soft)", marginBottom: "4px" }}>
-                  Customer Feel-Good Line / Quote (printed on bill footer):
+                  Bill footer quote
                 </div>
                 <input
                   value={customQuote}
@@ -880,78 +937,8 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                 />
               </div>
             </div>
-
-            <div className="field full" style={{ background: "var(--paper)", padding: "10px 12px", borderRadius: "8px" }}>
-              <div style={{ fontWeight: 700, fontSize: "13px" }}>4-Tier Pricing</div>
-              <div className="hint" style={{ marginTop: "2px" }}>
-                Original → Confidential (staff sirf Telegram-approval ke baad) → Selling (sab ko dikhta hai) → MRP (sirf display ke liye).
-              </div>
-            </div>
-
-            <div className="field">
-              <label>1. Original / Purchase Price (₹)</label>
-              <input
-                type="number" min="0" step="0.01"
-                value={purchasePrice || ""}
-                onChange={(e) => setPurchasePrice(Number(e.target.value) || 0)}
-                placeholder="0"
-              />
-              <div className="hint">Sirf aap dekhoge — staff ko kabhi nahi dikhta.</div>
-            </div>
-
-            <div className="field">
-              <label>2. Confidential Price (₹) <span className="hint">(optional)</span></label>
-              <input
-                type="number" min="0" step="0.01"
-                value={confidentialPrice || ""}
-                onChange={(e) => setConfidentialPrice(Number(e.target.value) || 0)}
-                placeholder="Khali chhod sakte hain"
-              />
-              <div className="hint">Staff isse neeche kabhi nahi bech payega.</div>
-            </div>
-
-            <div className="field">
-              <label>3. Selling Price (₹) <span className="req">*</span></label>
-              <input
-                type="number" min="0" step="0.01"
-                value={sellingPrice || ""}
-                onChange={(e) => setSellingPrice(Number(e.target.value) || 0)}
-                required
-              />
-              <div className="hint">Sab ko (staff + owner) yahi dikhta hai.</div>
-            </div>
-
-            <div className="field">
-              <label>4. MRP (₹) <span className="hint">(optional)</span></label>
-              <input
-                type="number" min="0" step="0.01"
-                value={mrp || ""}
-                onChange={(e) => setMrp(Number(e.target.value) || 0)}
-                placeholder="Khali chhod sakte hain"
-              />
-              <div className="hint">Sirf display/discount-calculation ke liye.</div>
-            </div>
-
-            <div className="field">
-              <label>Low-Stock Alert Below</label>
-              <input
-                type="number" min="0"
-                value={minStock}
-                onChange={(e) => setMinStock(Number(e.target.value) || 0)}
-              />
-            </div>
-
-            <div className="field">
-              <label>Supplier / Distributor</label>
-              <input value={supplier} onChange={(e) => setSupplier(e.target.value)} />
-            </div>
-
-            <div className="field full">
-              <label>Rack / Location Notes</label>
-              <input value={notes} onChange={(e) => setNotes(e.target.value)} />
-            </div>
-
-            <div className="field full" style={{ background: "var(--paper)", padding: "10px 12px", borderRadius: "8px" }}>
+</div></details>
+              <div className="field full" style={{ background: "var(--paper)", padding: "10px 12px", borderRadius: "8px" }}>
               <label><Barcode size={13} style={{ verticalAlign: "middle", marginRight: "4px" }} /> Barcode</label>
               <div style={{ display: "flex", gap: "8px" }}>
                 <input
@@ -974,20 +961,18 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
               <label><ShieldCheck size={13} style={{ verticalAlign: "middle", marginRight: "4px" }} /> Warranty</label>
               <label style={{ display: "flex", alignItems: "center", gap: "8px", fontWeight: 600, fontSize: "13px" }}>
                 <input type="checkbox" checked={warrantyEnabled} onChange={(e) => setWarrantyEnabled(e.target.checked)} />
-                Is product par warranty hai
+                Enable warranty
               </label>
               {warrantyEnabled ? (
                 <div style={{ marginTop: "8px" }}>
                   <label>Warranty Duration (months)</label>
                   <input type="number" min="1" value={warrantyMonths} onChange={(e) => setWarrantyMonths(Number(e.target.value) || 1)} style={{ maxWidth: "140px" }} />
-                  <div className="hint" style={{ marginTop: "6px" }}>
-                    Warranty hone par, sell karte waqt customer ka naam aur phone number lena zaroori hoga.
-                  </div>
+                  <div className="hint" style={{ marginTop: "6px" }}>Customer name & phone required.</div>
                 </div>
               ) : (
                 <label style={{ display: "flex", alignItems: "center", gap: "8px", fontWeight: 600, fontSize: "13px", marginTop: "8px" }}>
                   <input type="checkbox" checked={requireCustomerDetails} onChange={(e) => setRequireCustomerDetails(e.target.checked)} />
-                  Customer details phir bhi zaroori rakhein (optional)
+                  Require customer details
                 </label>
               )}
             </div>
@@ -995,7 +980,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
           </div>
 
           <p className="hint" style={{ marginTop: "10px" }}>
-            Stock quantity yahan se edit nahi hoti — usko "Stock Adjustment" page se badlein taaki hisaab sahi rahe.
+            Quantity: use Stock Adjustment.
           </p>
 
           <div className="modal-actions" style={{ marginTop: "16px" }}>

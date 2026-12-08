@@ -188,8 +188,7 @@ export const SetupWizardView: React.FC<SetupWizardViewProps> = ({
         <div>
           <h2>🚀 Shuruaati Setup Checklist</h2>
           <p className="hint" style={{ marginTop: 4 }}>
-            Pehli baar shop set kar rahe hain? Yeh checklist configuration aur first-sale progress track karti hai; hardware, accounting aur sync acceptance alag verify karein. Kabhi bhi skip/band kar sakte hain, sidebar ke "⚙️ System" mein yeh checklist
-            hamesha mil jaayegi.
+            Setup &amp; first sale • verify hardware, accounting and sync separately. Reopen in System.
           </p>
         </div>
         <button className="btn sm" onClick={onDismiss} title="Wizard band karein">

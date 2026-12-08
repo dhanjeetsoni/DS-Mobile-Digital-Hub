@@ -262,11 +262,11 @@ export const QuickStockAddModal: React.FC<QuickStockAddModalProps> = ({
           style={{
             border: "2px dashed var(--line)",
             borderRadius: "12px",
-            padding: "14px",
+            padding: "8px",
             textAlign: "center",
             background: "var(--card)",
             cursor: "pointer",
-            marginBottom: "14px",
+            marginBottom: "8px",
           }}
           role="button" tabIndex={0} aria-label="Choose product photo"
           onKeyDown={e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();fileInputRef.current?.click();}}}
@@ -294,17 +294,17 @@ export const QuickStockAddModal: React.FC<QuickStockAddModalProps> = ({
               >
                 <RotateCcw size={13} /> Dobara Photo
               </button>
-              <div className="hint" role="status" style={{ marginTop: "4px" }}>{photoBusy?"Processing photo…":photoIsUploaded?"Photo uploaded":"Photo kept locally; cloud upload can retry later"}</div>
+              <div className="hint" role="status" style={{ marginTop: "4px" }}>{photoBusy?"Processing photo…":photoIsUploaded?"Photo uploaded":"Saved locally • upload pending"}</div>
             </div>
           ) : (
-            <div style={{ padding: "24px 0" }}>
-              <Camera size={36} style={{ opacity: 0.6 }} />
+            <div className="ds-fast-stock-photo-empty">
+              <Camera size={24} style={{ opacity: 0.8 }} />
               <div style={{ marginTop: "8px", fontWeight: 700 }}>Photo Kheecho</div>
             </div>
           )}
         </div>
 
-        {photo&&!isScanning&&<div className="field"><label htmlFor="fast-stock-name">Product name (review before sale)</label><input id="fast-stock-name" value={aiName} onChange={e=>setAiName(e.target.value)} maxLength={160}/></div>}
+        {photo&&!isScanning&&<div className="field"><label htmlFor="fast-stock-name">Product name (review)</label><input id="fast-stock-name" value={aiName} onChange={e=>setAiName(e.target.value)} maxLength={160}/></div>}
         <div className="field">
           <label htmlFor="fast-stock-qty">Quantity <span className="req">*</span></label>
           <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
@@ -355,7 +355,7 @@ export const QuickStockAddModal: React.FC<QuickStockAddModalProps> = ({
                 if (priceSuggestion.mrp) setMrp(priceSuggestion.mrp);
               }}
             >
-              <Sparkles size={13} /> AI: ₹{priceSuggestion.recommendedSellingPrice} (₹{priceSuggestion.priceRangeLow}–₹{priceSuggestion.priceRangeHigh}) — Tap to use
+              <Sparkles size={13} /> AI: ₹{priceSuggestion.recommendedSellingPrice} (₹{priceSuggestion.priceRangeLow}–₹{priceSuggestion.priceRangeHigh}) • Apply
             </button>
           )}
         </div>

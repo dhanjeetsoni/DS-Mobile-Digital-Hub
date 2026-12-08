@@ -203,3 +203,34 @@
   #app .bottom-tab-btn span { overflow-wrap: anywhere; max-width: 100%; }
   #app #page :is(input,select,textarea,button):focus { scroll-margin-block: 16px 112px; }
 }
+
+/* Compact shared commerce UI: real content reflow, never global hint hiding. */
+@media screen {
+ .ds-product-editor .ds-product-photo-empty {display:flex;flex-direction:column;align-items:center;gap:5px;padding:6px;}
+ .ds-product-editor .ds-product-photo-empty .btn {max-width:100%;}
+ .ds-product-editor .formgrid {gap:9px 12px;}
+ .ds-product-editor .field {gap:4px;}
+ .ds-product-editor .modal-head {margin-bottom:10px;padding-bottom:9px;}
+ .ds-optional-details {display:block;border:1px solid var(--line);border-radius:10px;padding:0;background:var(--paper);min-width:0;}
+ .ds-optional-details > summary {cursor:pointer;padding:12px;font-weight:700;min-height:44px;box-sizing:border-box;overflow-wrap:anywhere;}
+ .ds-optional-body {display:grid;gap:8px;padding:0 8px 8px;min-width:0;}
+ .ds-optional-body > * {min-width:0;max-width:100%;}
+ .ds-fast-stock-photo-empty {display:flex;align-items:center;justify-content:center;gap:8px;padding:6px 0;}
+ .ds-fast-stock-photo-empty > div {margin-top:0!important;}
+ @media(max-width:900px){
+  #app #page .section {margin-bottom:9px;padding:12px;}
+  #app #page .section-head {margin-bottom:10px;padding-bottom:8px;}
+  #app #page .formgrid,.modal .formgrid {gap:9px!important;}
+  .modal .modal-actions {gap:8px;padding-top:8px;}
+  .modal .ds-product-editor-grid {gap:10px!important;}
+  .ds-product-editor .modal-head h3 {font-size:16px;}
+  .ds-product-editor .modal-actions .btn {flex:1 1 100px!important;}
+  .ds-product-editor .field > div:has(>input + button),.ds-product-editor .field > div:has(>select + button) {flex-wrap:nowrap;}
+  .ds-product-editor .field > div > :is(input,select) {width:0;flex:1 1 0!important;min-width:0!important;}
+  .ds-product-editor .field > div > button {flex-shrink:0;}
+ }
+ @media(min-width:360px) and (max-width:900px){
+  .modal.ds-product-editor .formgrid {grid-template-columns:repeat(2,minmax(0,1fr))!important;}
+  .modal.ds-product-editor .formgrid > .ds-compact-pair {grid-column:auto!important;}
+ }
+}

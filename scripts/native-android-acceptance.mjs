@@ -176,6 +176,15 @@ for(const role of ["staff","manager"]){
        await p.getByText(/Add New Item|Add New Product|Add Product/).first().waitFor({timeout:10000});
        assert.equal(await p.getByText(/Original \/ Purchase Price|Confidential Price/,{exact:false}).count(),0,"Staff stock form exposed owner price fields");
        await checkMobileLayout(p,"staff-add-stock",true);
+       const details=p.locator(".ds-product-editor details.ds-optional-details");
+       assert.equal(await details.count(),1,"Optional product tools must remain available");
+       assert.equal(await details.evaluate(el=>el.open),false,"Advanced fields must start collapsed");
+       await details.locator("summary").click();
+       assert.equal(await details.evaluate(el=>el.open),true);
+       assert.equal(await details.getByText("Specifications",{exact:true}).count(),1);
+       await checkMobileLayout(p,"staff-add-stock-expanded",true);
+       await details.locator("summary").click();
+       assert.equal(await details.evaluate(el=>el.open),false);
        await p.screenshot({path:"visual-review/platforms/android-staff-stock.png",animations:"disabled"});
       }else{
        const search=p.getByRole("textbox",{name:"Search tools"});

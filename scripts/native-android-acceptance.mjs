@@ -17,13 +17,13 @@ const policy={policy:{allowed_sections:["sell","products","photoFinder","lowstoc
 // misses clipped children inside overflow containers). Tables and intentional
 // horizontal scrollers are excluded, but modal form controls never are.
 async function checkMobileLayout(p, feature, modal=false) {
- const scope=modal?p.locator(".overlay .modal:visible, .modal-backdrop .modal-content:visible").last():p.locator("#page");
+ const scope=modal?p.locator(".overlay .modal:visible, .modal-backdrop .modal:visible, .modal-backdrop .modal-content:visible").last():p.locator("#page");
  await scope.waitFor();
  for(const width of [await p.evaluate(()=>innerWidth)]){
   await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
   const failures=await scope.evaluate((root,modal)=>{
    const outer=root.getBoundingClientRect(), left=Math.max(0,outer.left),right=Math.min(innerWidth,outer.right),bad=[];
-   const selector=modal?".formgrid,.field,input:not([type=hidden]),select,textarea,.btn,.modal-head,.modal-actions,.hint":" .formgrid,.field,input:not([type=hidden]),select,textarea,.section-head,.card";
+   const selector=modal?".formgrid,.field,input:not([type=hidden]),select,textarea,button,.modal-head,.modal-actions,.hint":" .formgrid,.field,input:not([type=hidden]),select,textarea,.section-head,.card,.section,.cart-line,.seller-product-actions";
    for(const el of root.querySelectorAll(selector)){
     const b=el.getBoundingClientRect(),cs=getComputedStyle(el);
     if(!b.width||!b.height||cs.visibility==="hidden"||el.closest(".table-wrap,.invoice-paper,[aria-hidden=true]"))continue;
@@ -32,6 +32,12 @@ async function checkMobileLayout(p, feature, modal=false) {
      if(["auto","scroll"].includes(getComputedStyle(par).overflowX)&&par.scrollWidth>par.clientWidth+2){scroll=true;break;}
     }
     if(scroll&&!modal)continue;
+    for(let par=el.parentElement;par&&par!==root;par=par.parentElement){
+     const pc=getComputedStyle(par),pb=par.getBoundingClientRect();
+     if(["hidden","clip"].includes(pc.overflowX)&& (b.left<pb.left-2||b.right>pb.right+2)){
+      bad.push({reason:"clipped by ancestor",tag:el.tagName,cls:String(el.className).slice(0,100),ancestor:String(par.className).slice(0,100),text:(el.innerText||el.getAttribute("placeholder")||"").slice(0,70)});break;
+     }
+    }
     if(b.left<left-2||b.right>right+2)bad.push({tag:el.tagName,cls:String(el.className).slice(0,100),text:(el.innerText||el.getAttribute("placeholder")||"").slice(0,70),left:Math.round(b.left),right:Math.round(b.right)});
    }
    if(modal&&root.scrollWidth>root.clientWidth+2)bad.push({modalScroll:root.scrollWidth,client:root.clientWidth});
@@ -63,7 +69,7 @@ for(const role of ["staff","manager"]){
   }
   assert(socket,"Debug WebView CDP socket unavailable");
   adb("forward","tcp:9222","localabstract:"+socket);
-  browser=await chromium.connectOverCDP("http://127.0.0.1:9222");
+  browser=await chromium.connectOverCDP("http://127.0.0.1:9222",{noDefaults:true});
   ctx=browser.contexts()[0];assert(ctx);
   p=ctx.pages()[0];assert(p,"Native WebView page missing");
   const url=new URL(p.url()).origin;
@@ -143,6 +149,7 @@ for(const role of ["staff","manager"]){
      await p.locator("#pos-cart-section").getByRole("button",{name:"Held (1)",exact:true}).click();
      const held=p.getByRole("dialog",{name:"Draft / Parked Carts (Hold Ledger)"});
      await held.getByText("CI platform service",{exact:false}).first().waitFor();
+     await checkMobileLayout(p,role+"-held-cart",true);
      await held.getByRole("button",{name:"Resume & Bill (Restore)",exact:true}).click();
      await line.waitFor();
      assert.equal(await p.locator("#pos-cart-section select").first().inputValue(),"Cash");
@@ -163,6 +170,7 @@ for(const role of ["staff","manager"]){
         await nav.getByRole("button",{name:label,exact:true}).click();await p.locator('#page[data-current-page="'+key+'"]').waitFor();
         results.push({platform,role,feature:key,status:"rendered"});
         await checkMobileLayout(p,"staff-"+key);
+        await p.screenshot({path:"visual-review/platforms/staff-"+key+".png",animations:"disabled"});
        }
        await nav.getByRole("button",{name:"Add Stock",exact:true}).click();
        await p.getByText(/Add New Item|Add New Product|Add Product/).first().waitFor({timeout:10000});
@@ -207,7 +215,10 @@ for(const role of ["staff","manager"]){
        await p.locator('#page[data-current-page="'+key+'"]').waitFor();
        const geom=await p.evaluate(()=>({w:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,text:document.querySelector("#page").innerText.trim().length}));
        assert(geom.text>0&&geom.scroll<=geom.w+1,"Broken platform route "+platform+"/"+key+" "+JSON.stringify(geom));
-       if(mobile)await checkMobileLayout(p,"manager-"+key);
+       if(mobile){
+        await checkMobileLayout(p,"manager-"+key);
+        await p.screenshot({path:"visual-review/platforms/manager-"+key+".png",animations:"disabled"});
+       }
        results.push({platform,role,feature:key,status:"rendered"});
       }
       await p.screenshot({path:"visual-review/platforms/"+platform+"-manager.png",animations:"disabled"});

@@ -357,9 +357,9 @@ try{
  await large.getByRole("textbox",{name:"Search tools"}).fill("sell");
  await large.locator('[data-tool-key="sell"]').click();
  await large.getByRole("navigation",{name:"POS catalog pages"}).waitFor();
- assert.equal(await large.getByRole("button",{name:"+ Add to Bill",exact:true}).count(),60);
+ assert.equal(await large.getByRole("button",{name:"Add to Bill",exact:true}).count(),60);
  await large.getByRole("navigation",{name:"POS catalog pages"}).getByRole("button",{name:"Last",exact:true}).click();
- assert.equal(await large.getByRole("button",{name:"+ Add to Bill",exact:true}).count(),40);
+ assert.equal(await large.getByRole("button",{name:"Add to Bill",exact:true}).count(),40);
  const runtime=await large.evaluate(()=>({domNodes:document.querySelectorAll("*").length,heapBytes:performance.memory?.usedJSHeapSize??null}));
  writeFileSync("visual-review/large-catalog-performance.json",JSON.stringify({...fixtureInfo,timingsMs:largeTimings,runtime,environment:"CI Chromium desktop; synthetic local data; not native-device memory"},null,2));
  await large.close();

@@ -166,3 +166,40 @@
    #app #page .seller-product,#app #page .seller-product * {animation:none!important;transition:none!important;}
  }
 }
+
+/* Keep correction dialogs, long headings and nested controls reachable on phones.
+   Do not mask overflow by clipping content; preserve intentional table scrolling. */
+@media screen and (max-width: 900px) {
+  #app #page .section-head > *, #app #page .card > *,
+  #app #page .section > *, #app #page .cart-line > * {
+    min-width: 0; max-width: 100%; box-sizing: border-box;
+  }
+  #app #page .section-head h2, #app #page .cart-line .nm {
+    white-space: normal; overflow-wrap: anywhere;
+  }
+  #app #page .section-head > div { flex-wrap: wrap; }
+  .modal-backdrop > .modal, .modal-backdrop > .modal-content {
+    box-sizing: border-box; min-width: 0 !important; width: 100%;
+    max-width: 100% !important; max-height: 92vh; max-height: 92dvh;
+    overflow-y: auto; overscroll-behavior: contain;
+    padding-bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  }
+  .modal-backdrop .modal-content .formgrid {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+  .modal-backdrop .modal-content .formgrid > * {
+    grid-column: 1 / -1 !important; min-width: 0; max-width: 100%;
+  }
+  .modal-backdrop .modal-content :is(input,select,textarea,button) {
+    min-width: 0; max-width: 100%; box-sizing: border-box;
+  }
+  .modal-backdrop .modal-content .modal-actions { flex-wrap: wrap; }
+  .modal-backdrop .modal-content .modal-actions button {
+    white-space: normal; overflow-wrap: anywhere; min-height: 44px;
+  }
+  .modal .modal-head, .modal-backdrop .modal-content .modal-head {
+    min-width: 0; max-width: 100%; overflow-wrap: anywhere;
+  }
+  #app .bottom-tab-btn span { overflow-wrap: anywhere; max-width: 100%; }
+  #app #page :is(input,select,textarea,button):focus { scroll-margin-block: 16px 112px; }
+}

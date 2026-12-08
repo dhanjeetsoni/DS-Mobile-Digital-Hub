@@ -22,13 +22,15 @@ export interface ModelAutoSuggestInputProps {
   toast?: (msg: string, kind?: "green" | "red" | "amber") => void;
 }
 
+const EMPTY_MODELS:string[]=[];
+
 export const ModelAutoSuggestInput: React.FC<ModelAutoSuggestInputProps> = ({
   value,
   onChange,
   onSelectModel,
   onKeyDown,
-  customDbModels = [],
-  placeholder = "Type phone model (e.g. 'V' for Vivo Y20, 'Redmi Note 13', 'S24'…)",
+  customDbModels = EMPTY_MODELS,
+  placeholder = "Search phone model",
   required = false,
   autoFocus = false,
   disabled = false,
@@ -58,7 +60,7 @@ export const ModelAutoSuggestInput: React.FC<ModelAutoSuggestInputProps> = ({
     const matches = searchPhoneModels(value, customDbModels, 10);
     setSuggestions(matches);
     // Open dropdown if we have matches and the input doesn't already exactly equal the first suggestion
-    if (matches.length > 0) {
+    if (matches.length > 0 && !matches.some(m=>m.model.toLowerCase()===value.trim().toLowerCase())) {
       setIsOpen(true);
     } else {
       setIsOpen(false);
@@ -167,7 +169,7 @@ export const ModelAutoSuggestInput: React.FC<ModelAutoSuggestInputProps> = ({
             onChange={handleInputChange}
             onKeyDown={handleInputKeyDown}
             onFocus={() => {
-              if (value && suggestions.length > 0) {
+              if (value && suggestions.length > 0 && !suggestions.some(m=>m.model.toLowerCase()===value.trim().toLowerCase())) {
                 setIsOpen(true);
               }
             }}
@@ -230,7 +232,7 @@ export const ModelAutoSuggestInput: React.FC<ModelAutoSuggestInputProps> = ({
 
       {/* Auto-Suggest Dropdown */}
       {isOpen && suggestions.length > 0 && (
-        <div
+        <div className="ds-model-suggestions"
           style={{
             position: "absolute",
             top: "calc(100% + 4px)",
@@ -260,11 +262,9 @@ export const ModelAutoSuggestInput: React.FC<ModelAutoSuggestInputProps> = ({
           >
             <span style={{ display: "flex", alignItems: "center", gap: "4px" }}>
               <Smartphone size={12} style={{ color: "var(--brand, #0284c7)" }} />
-              Suggested Phone Models ({suggestions.length})
+              Models ({suggestions.length})
             </span>
-            <span style={{ fontSize: "10px", fontWeight: 500 }}>
-              ↑↓ navigate • Enter to select
-            </span>
+
           </div>
 
           {suggestions.map((item, idx) => {
@@ -273,7 +273,7 @@ export const ModelAutoSuggestInput: React.FC<ModelAutoSuggestInputProps> = ({
 
             return (
               <div
-                key={`${item.brand}-${item.model}-${idx}`}
+                key={`${item.brand}-${item.model}-${idx}`} data-model-option
                 onClick={() => handleSelect(item.model)}
                 onMouseEnter={() => setSelectedIndex(idx)}
                 style={{

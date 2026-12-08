@@ -20,6 +20,7 @@ export function applyAppearance(s: Visual): void {
 
   root.dataset.theme = s.themeId;
   root.dataset.mode = s.mode;
+  root.dataset.density = s.density;
   root.style.setProperty("--density", String(DENSITY_SCALE[s.density]));
   root.style.setProperty("--text-scale", String(TEXT_SCALE[s.textSize]));
 

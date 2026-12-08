@@ -234,3 +234,30 @@
   .modal.ds-product-editor .formgrid > .ds-compact-pair {grid-column:auto!important;}
  }
 }
+
+@media screen {
+ html[data-density=compact] {--workspace-pad:12px;--workspace-gap:8px;--workspace-card-pad:12px;}
+ html[data-density=cosy] {--workspace-pad:16px;--workspace-gap:12px;--workspace-card-pad:16px;}
+ html[data-density=roomy] {--workspace-pad:22px;--workspace-gap:16px;--workspace-card-pad:20px;}
+ html[data-density] #app #page .section {padding:var(--workspace-card-pad);margin-bottom:var(--workspace-gap);}
+ html[data-density] #app #page .section-head {margin-bottom:var(--workspace-gap);padding-bottom:var(--workspace-gap);}
+ html[data-density] #app #page .formgrid,html[data-density] .modal .formgrid {gap:var(--workspace-gap)!important;}
+ html[data-density] #app #page .card {padding:var(--workspace-card-pad);}
+ html[data-density=compact] #app #page .retail-hero {min-height:0;padding:12px 16px;}
+ html[data-density=compact] #app #page .retail-hero p {margin-block:4px;}
+ .ds-recent-products {display:flex;gap:6px;align-items:center;overflow-x:auto;max-width:100%;min-width:0;overscroll-behavior-x:contain;padding:4px 0 8px;}
+ .ds-recent-products > strong {flex-shrink:0;font-size:12px;}
+ .ds-recent-products > button {flex:0 0 auto;max-width:220px;white-space:normal;overflow-wrap:anywhere;text-align:start;}
+ .ds-model-suggestions {overscroll-behavior:contain;}
+ @media(min-width:901px){html[data-density] #app #page{padding:var(--workspace-pad) calc(var(--workspace-pad) + 8px) 48px;}}
+ @media(max-width:900px){
+  html[data-density] #app #page {padding-inline:min(var(--workspace-pad),12px);}
+  html[data-density=compact] #app #page .retail-hero-sell .retail-art,html[data-density=compact] #app #page .retail-hero-products .retail-art {display:none;}
+  .ds-recent-products > button {min-height:44px;}
+  .ds-model-suggestions {max-height:min(220px,35dvh)!important;}
+  .ds-model-suggestions [data-model-option] {min-height:44px;}
+  .ds-product-gallery {max-width:calc(100vw - 24px)!important;max-height:calc(100dvh - 44px)!important;overflow-y:auto;}
+  .ds-product-gallery > img {max-width:100%!important;max-height:calc(100dvh - 100px)!important;object-fit:contain;}
+  .ds-product-gallery > button {width:44px!important;height:44px!important;}
+ }
+}

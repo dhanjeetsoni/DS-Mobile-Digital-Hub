@@ -92,8 +92,7 @@ export function ThemePicker({ className }: { className?: string }) {
         <div>
           <h2 className="text-lg font-semibold">Appearance</h2>
           <p className="text-sm text-ink-muted">
-            Ten retail themes plus High Contrast, each in light and dark. The change applies instantly and is
-            remembered on this device.
+            11 themes • light/dark • saved on device.
           </p>
         </div>
         <div className="flex items-center gap-1 rounded-md border border-line bg-surface-2 p-0.5">
@@ -166,6 +165,7 @@ export function ThemePicker({ className }: { className?: string }) {
           options={DENSITIES}
           value={density}
           onChange={setDensity}
+          format={option=>({compact:"Compact",cosy:"Comfortable",roomy:"Spacious"}[option])}
         />
         <Segmented<TextSize>
           label="Text size"

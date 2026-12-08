@@ -297,6 +297,11 @@ try{
   }
  }
  console.log("PASS all 22 light/dark palettes and global tool search");
+ for(const [label,value] of [["Spacious","roomy"],["Comfortable","cosy"],["Compact","compact"]]){
+  await directory.getByRole("radio",{name:label,exact:true}).click();
+  assert.equal(await directory.locator("html").getAttribute("data-density"),value);
+ }
+ console.log("PASS all 3 device-wide density modes");
  await search.fill("products");await directory.locator('[data-tool-key="products"]').click();
  await directory.screenshot({path:"visual-review/windows-catalog.png",animations:"disabled"});
  await directory.getByRole("textbox",{name:"Search inventory"}).fill("zzzz-ci-no-matching-product");

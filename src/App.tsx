@@ -15,7 +15,8 @@ import {
 } from "./types";
 import { inr, round2, numberToWordsIndian, computeSaleTotals, computeDiscountPercent } from "./utils/indianCurrency";
 import { uid, todayStr, nowTimeStr, genSku, backfillMissingSkus, addStockBatch, consumeFIFO, fifoCostTotal, getAvailableStock } from "./utils/fifoEngine";
-import { naturalMatch } from "./utils/naturalSearch";
+import { createNaturalMatcher } from "./utils/naturalSearch";
+import { recentCounterProducts } from "./utils/quickCounter";
 import {preferExactCatalogMatches} from "./utils/catalogIdentitySearch";
 import { Sidebar, PRIMARY_NAV_ITEMS, SECONDARY_NAV_ITEMS } from "./components/Sidebar";
 import { RetailCommandBar, RetailQuickRail } from "./components/RetailCommandBar";
@@ -3429,6 +3430,9 @@ export default function App() {
           { id: "Cyber & Xerox", label: "🖨️ Cyber/Xerox" },
         ];
 
+        const matchesSell=createNaturalMatcher(sellSearchQuery);
+        const aiIds=new Set(aiSearchMatchIds);
+        const matchesProduct=(p:Product)=>matchesSell([p.name,p.brand,p.category,...(p.compatibleModels||[])].filter(Boolean).join(" "));
         const candidateProds = catalogProducts.filter((p) => {
           if (stockOf(p) <= 0) return false;
           // Phase 8: "search currently only searches within whatever
@@ -3449,9 +3453,7 @@ export default function App() {
             // flight, slow, or fails, this union just adds nothing and the
             // instant keyword results stand alone exactly as before.
             return (
-              naturalMatch(p.name, sellSearchQuery) ||
-              naturalMatch(p.brand, sellSearchQuery) ||
-              naturalMatch(p.category, sellSearchQuery) ||
+              matchesProduct(p) ||
               // Phase 8 fix (2026-09-09): a tempered glass/cover's own
               // name is usually generic ("Edge to Edge Curved Glass",
               // brand "Super X") — the actual phone models it fits live
@@ -3462,11 +3464,10 @@ export default function App() {
               // name. This was the single most-used search box in the
               // whole app (Sell/POS), so this was the highest-value place
               // to fix it — ModelSearchView already did this correctly.
-              (p.compatibleModels || []).some((m) => naturalMatch(m, sellSearchQuery)) ||
               p.sku.toLowerCase().includes(q) ||
               (p.barcode || "").toLowerCase().includes(q) ||
               (p.units || []).some((u) => (u.imei1||"").includes(q)||(u.imei2||"").includes(q)) ||
-              aiSearchMatchIds.includes(p.id)
+              aiIds.has(p.id)
             );
           }
           if (sellCategoryFilter !== "ALL") {
@@ -3481,9 +3482,10 @@ export default function App() {
 
         const filteredProds=preferExactCatalogMatches<Product>(candidateProds,sellSearchQuery);
         const sellSlice=boundedPage<Product>(filteredProds,sellPage,60);
+        const recent=!sellSearchQuery&&sellCategoryFilter==="ALL"?recentCounterProducts(db.sales,catalogProducts.filter(p=>stockOf(p)>0),6):[];
         return (
           <>
-          <RetailHero kind="sell" title="Your selling store" subtitle="Find products, add them to the customer’s cart and create a bill." detail={`${filteredProds.length} available items · ${cart.reduce((n,i)=>n+i.qty,0)} in cart`} onPrimary={()=>setIsCameraScannerOpen(true)} primaryLabel="Scan item"/>
+          <RetailHero kind="sell" title="Sell" subtitle="Search, add, bill." detail={`${filteredProds.length} available items · ${cart.reduce((n,i)=>n+i.qty,0)} in cart`} onPrimary={()=>setIsCameraScannerOpen(true)} primaryLabel="Scan item"/>
           <div className="grid cols-2 seller-marketplace" style={{ alignItems: "flex-start", gap: "16px" }}>
             {/* Catalog Selection */}
             <div className="section seller-catalog">
@@ -3537,6 +3539,7 @@ export default function App() {
                 />
               </div>
 
+              {recent.length>0&&<div className="ds-recent-products" aria-label="Recently sold products"><strong>Recent</strong>{recent.map(p=><button key={p.id} type="button" className="btn sm" aria-label={"Quick add "+p.name} onClick={()=>addToCart(p)}>{p.name} · {inr(p.sellingPrice)}</button>)}</div>}
               <RetailPageNav page={sellSlice} onChange={setSellPage} label="POS catalog"/>
               <div className="seller-product-grid">
                 {filteredProds.length === 0 ? (
@@ -3549,12 +3552,9 @@ export default function App() {
                     // once a query is typed) rather than decorative noise.
                     const isAiOnlyMatch =
                       !!sellSearchQuery &&
-                      aiSearchMatchIds.includes(p.id) &&
+                      aiIds.has(p.id) &&
                       !(
-                        naturalMatch(p.name, sellSearchQuery) ||
-                        naturalMatch(p.brand, sellSearchQuery) ||
-                        naturalMatch(p.category, sellSearchQuery) ||
-                        (p.compatibleModels || []).some((m) => naturalMatch(m, sellSearchQuery)) ||
+                        matchesProduct(p) ||
                         p.sku.toLowerCase().includes(sellSearchQuery.toLowerCase()) ||
                         (p.barcode || "").toLowerCase().includes(sellSearchQuery.toLowerCase())
                       );
@@ -4051,15 +4051,16 @@ export default function App() {
       case "products": {
         const categories=[...new Set(catalogProducts.map(p=>p.category).filter(Boolean))].sort();
         const query=inventoryQuery.trim();
+        const matchInventory=createNaturalMatcher(query);
         const candidates=catalogProducts.filter(p=>(!inventoryCategory||p.category===inventoryCategory)&&
           (inventoryStock==="all"||(inventoryStock==="available"&&stockOf(p)>0)||(inventoryStock==="low"&&stockOf(p)>0&&stockOf(p)<=p.minStock)||(inventoryStock==="out"&&stockOf(p)<=0))&&
-          (!query||[p.name,p.brand,p.category,p.sku,p.barcode,...(p.compatibleModels||[]),...(p.units||[]).flatMap(u=>[u.imei1,u.imei2])].some(value=>naturalMatch(value||"",query))))
+          (!query||(matchInventory([p.name,p.brand,p.category,...(p.compatibleModels||[])].filter(Boolean).join(" "))||[p.sku,p.barcode,...(p.units||[]).flatMap(u=>[u.imei1,u.imei2])].some(value=>(value||"").toLowerCase().includes(query.toLowerCase())))))
           .sort((x,y)=>inventorySort==="priceLow"?x.sellingPrice-y.sellingPrice:inventorySort==="priceHigh"?y.sellingPrice-x.sellingPrice:inventorySort==="stock"?stockOf(y)-stockOf(x):x.name.localeCompare(y.name));
         const shown=preferExactCatalogMatches<Product>(candidates,query);
         const inventorySlice=boundedPage<Product>(shown,inventoryPage,48);
         return (
           <div>
-            <RetailHero kind="products" title="Discover your inventory" subtitle="Browse product photos, prices and current stock. Open any item for full details." detail={`${catalogProducts.length} products`} onPrimary={ownerMode?()=>setIsAddProductOpen(true):undefined} primaryLabel="Add product"/>
+            <RetailHero kind="products" title="Inventory" subtitle="Products, prices and stock." detail={`${catalogProducts.length} products`} onPrimary={ownerMode?()=>setIsAddProductOpen(true):undefined} primaryLabel="Add product"/>
             <div className="section">
               <div className="section-head">
                 <h2>Product Catalog &amp; Inventory ({catalogProducts.length})</h2>

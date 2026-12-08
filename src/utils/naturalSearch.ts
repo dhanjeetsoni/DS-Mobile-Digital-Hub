@@ -94,47 +94,25 @@ export function expandSearchTerms(query: string): string[] {
   return Array.from(terms);
 }
 
-// Drop-in replacement for `haystack.toLowerCase().includes(query)` that
-// checks query synonyms, typo expansions, multi-token combinations, and fuzzy edit distance.
-export function naturalMatch(haystack: string, query: string): boolean {
-  const q = query.toLowerCase().trim();
-  if (!q) return true;
-  const hay = haystack.toLowerCase();
-  if (hay.includes(q)) return true;
-
-  // Direct check against expanded synonyms and typo aliases
-  const expansions = expandSearchTerms(q);
-  if (expansions.some((t) => t.length > 1 && hay.includes(t))) {
-    return true;
-  }
-
-  // Token-level check: if all tokens of query match somewhere in haystack (exact, synonym, or fuzzy <= 1 edit)
-  const queryTokens = q.split(/\s+/).filter((t) => t.length > 1);
-  if (queryTokens.length > 0) {
-    const hayTokens = hay.split(/[\s,()\-_/]+/).filter((t) => t.length > 1);
-    const allTokensMatch = queryTokens.every((qt) => {
-      // 1. Direct substring of any haystack token
-      if (hayTokens.some((ht) => ht.includes(qt))) return true;
-      // 2. Any expansion of qt matches
-      const qtExp = expandSearchTerms(qt);
-      if (qtExp.some((exp) => hayTokens.some((ht) => ht.includes(exp)))) return true;
-      // 3. Typo fuzzy distance (only for tokens >= 4 chars to avoid false positives)
-      if (qt.length >= 4) {
-        return hayTokens.some((ht) => {
-          if (Math.abs(ht.length - qt.length) <= 2) {
-            const dist = editDistance(qt, ht);
-            return dist <= (qt.length >= 7 ? 2 : 1);
-          }
-          return false;
-        });
-      }
-      return false;
-    });
-
-    if (allTokensMatch) return true;
-  }
-
-  // Symmetric check for test runners passing target as second arg
-  const hayWords = hay.split(/\s+/).filter((w) => w.length > 2);
-  return hayWords.some((hw) => q.includes(hw));
+// Require all meaningful terms; do not fuzzy-match model numbers.
+const FILLER=new Set(["wo","woh","ye","yeh","wala","wali","wale","ka","ki","ke","the","a","an","for","please","mujhe","chahiye"]);
+const tokenize=(s:string)=>s.toLowerCase().trim().split(/[\\s,()\\-_/]+/).filter(Boolean);
+export function createNaturalMatcher(query:string):(haystack:string)=>boolean {
+ const q=query.toLowerCase().trim();if(!q)return ()=>true;
+ const raw=tokenize(q), meaningful=raw.filter(t=>!FILLER.has(t));
+ const terms=(meaningful.length?meaningful:raw).map(t=>({t,aliases:expandSearchTerms(t)}));
+ return (haystack:string)=>{
+  const hay=(haystack||"").toLowerCase(),words=tokenize(hay);
+  return terms.every(({t,aliases})=>{
+   if(/\\d/.test(t))return words.some(w=>w===t||(!/\\d/.test(t[0])&&w.startsWith(t)&&!/^\\d/.test(w.slice(t.length))));
+   if(aliases.some(a=>hay.includes(a)))return true;
+   return /^[a-z]{4,}$/.test(t)&&words.some(w=>/^[a-z]+$/.test(w)&&Math.abs(w.length-t.length)<=1&&editDistance(t,w)<=1);
+  });
+ };
+}
+let lastQuery:string|undefined;
+let lastMatcher:(haystack:string)=>boolean=()=>true;
+export function naturalMatch(haystack:string,query:string):boolean {
+ if(lastQuery!==query){lastQuery=query;lastMatcher=createNaturalMatcher(query);}
+ return lastMatcher(haystack);
 }

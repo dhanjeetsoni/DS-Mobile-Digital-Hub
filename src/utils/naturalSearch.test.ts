@@ -39,3 +39,11 @@ describe("naturalSearch & typo-tolerant matching (Phase 8)", () => {
     expect(terms).toContain("red");
   });
 });
+
+it("requires all meaningful terms and protects model numbers",()=>{
+ expect(naturalMatch("Samsung Galaxy S24","Samsung S23")).toBe(false);
+ expect(naturalMatch("Redmi Note 13","Redmi Note 130")).toBe(false);
+ expect(naturalMatch("Realme red tempered glass","wo laal wala glass")).toBe(true);
+ expect(naturalMatch("Black case","red glass")).toBe(false);
+ expect(naturalMatch("Apple iPhone 15 Pro","iPhone 14 Pro")).toBe(false);
+});

@@ -72,10 +72,10 @@ export const ProductThumb: React.FC<ProductThumbProps> = ({ photo, photos, name,
           style={{ zIndex: 9999, background: "rgba(0,0,0,0.75)" }}
           onClick={() => setOpen(false)}
         >
-          <div style={{ position: "relative", maxWidth: "92vw", maxHeight: "88vh" }} onClick={(e) => e.stopPropagation()}>
+          <div className="ds-product-gallery" style={{ position: "relative", maxWidth: "92vw", maxHeight: "88vh" }} onClick={(e) => e.stopPropagation()}>
             <button
               className="btn sm"
-              style={{ position: "absolute", top: -14, right: -14, borderRadius: "50%", width: 30, height: 30, padding: 0 }}
+              style={{ position: "absolute", top: 4, right: 4, borderRadius: "50%", width: 30, height: 30, padding: 0 }}
               onClick={() => setOpen(false)} aria-label="Close photo gallery" autoFocus
             >
               <X size={16} />
@@ -83,7 +83,7 @@ export const ProductThumb: React.FC<ProductThumbProps> = ({ photo, photos, name,
             {gallery.length > 1 && (
               <button
                 className="btn sm"
-                style={{ position: "absolute", top: "50%", left: -14, transform: "translateY(-50%)", borderRadius: "50%", width: 30, height: 30, padding: 0 }}
+                style={{ position: "absolute", top: "50%", left: 4, transform: "translateY(-50%)", borderRadius: "50%", width: 30, height: 30, padding: 0 }}
                 aria-label="Previous photo" onClick={() => setIndex((i) => (i - 1 + gallery.length) % gallery.length)}
               >
                 <ChevronLeft size={16} />
@@ -97,7 +97,7 @@ export const ProductThumb: React.FC<ProductThumbProps> = ({ photo, photos, name,
             {gallery.length > 1 && (
               <button
                 className="btn sm"
-                style={{ position: "absolute", top: "50%", right: -14, transform: "translateY(-50%)", borderRadius: "50%", width: 30, height: 30, padding: 0 }}
+                style={{ position: "absolute", top: "50%", right: 4, transform: "translateY(-50%)", borderRadius: "50%", width: 30, height: 30, padding: 0 }}
                 aria-label="Next photo" onClick={() => setIndex((i) => (i + 1) % gallery.length)}
               >
                 <ChevronRight size={16} />

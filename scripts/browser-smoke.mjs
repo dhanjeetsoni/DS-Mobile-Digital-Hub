@@ -387,6 +387,10 @@ try{
  await mobile.screenshot({path:"visual-review/android-login.png",animations:"disabled"});
  await setupLocalOwner(mobile);
  await testCalculator(mobile,true);
+ const toolsToggle=mobile.getByRole("button",{name:"Tools",exact:true});await toolsToggle.waitFor();assert.equal(await toolsToggle.getAttribute("aria-expanded"),"false");
+ const topActions=mobile.locator("#ds-mobile-tools");await toolsToggle.click();assert.equal(await mobile.getByRole("button",{name:"Close tools",exact:true}).getAttribute("aria-expanded"),"true");
+ await topActions.getByRole("button",{name:"Calculator",exact:true}).waitFor();await mobile.getByRole("button",{name:"Close tools",exact:true}).click();assert.equal(await toolsToggle.getAttribute("aria-expanded"),"false");
+ console.log("PASS compact mobile toolbar expansion and retained counter actions");
  await mobile.getByRole("button",{name:"More",exact:true}).click();
  const mobileSearch=mobile.getByRole("textbox",{name:"Search tools"});
  await mobileSearch.fill("backup");

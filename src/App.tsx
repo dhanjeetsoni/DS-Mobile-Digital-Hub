@@ -400,6 +400,7 @@ export default function App() {
   // this state toggles, closing itself automatically on every navigation so
   // it never lingers open over the page like a modal would.
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
+  const [mobileToolsOpen,setMobileToolsOpen]=useState(false);
   const [confidentialPriceProduct, setConfidentialPriceProduct] = useState<Product | null>(null);
   const [isAddGiftOpen, setIsAddGiftOpen] = useState(false);
   const [isAddProductOpen, setIsAddProductOpen] = useState(false);
@@ -4104,7 +4105,7 @@ export default function App() {
                     </>
                   ) : (
                     <span className="hint" style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-                      <Lock size={12} /> Naya product / price sirf owner add-edit kar sakte hain
+                      <Lock size={12} /> Owner manages products &amp; prices
                     </span>
                   )}
                 </div>
@@ -5734,7 +5735,7 @@ export default function App() {
   };
   const navigateRetail=(key:string)=>{
     if(!allowedRetailTools.some(item=>item.key===key))return;
-    setCurrentPage(key);setIsMobileNavOpen(false);
+    setCurrentPage(key);setIsMobileNavOpen(false);setMobileToolsOpen(false);
   };
   return (
     <div id="app" className={privacyMode ? "privacy-shield-active" : ""}>
@@ -5799,7 +5800,7 @@ export default function App() {
         onOpenMore={() => setIsMobileNavOpen(true)}
       />
 
-      <div id="main">
+      <div id="main" data-mobile-tools={mobileToolsOpen?"open":"closed"}>
         <div id="topbar">
           <button
             className="mobile-hamburger"
@@ -5852,13 +5853,14 @@ export default function App() {
             </div>
           </div>
 
-          <div className="top-actions">
+          <button type="button" className="btn sm ds-mobile-tools-toggle" aria-expanded={mobileToolsOpen} aria-controls="ds-mobile-tools ds-mobile-quick-rail" onClick={()=>setMobileToolsOpen(v=>!v)}>{mobileToolsOpen?"Close tools":"Tools"}</button>
+          <div className="top-actions" id="ds-mobile-tools">
             {appUpdateInfo && (
-              <UpdateAvailablePill
+              <div className="ds-always-top"><UpdateAvailablePill
                 info={appUpdateInfo}
                 isAndroid={/Android/i.test(typeof navigator !== "undefined" ? navigator.userAgent : "")}
                 onDismiss={dismissAppUpdate}
-              />
+              /></div>
             )}
             {catalogProducts.filter(p => stockOf(p) <= p.minStock).length > 0 && (
               <div
@@ -5905,7 +5907,7 @@ export default function App() {
                 yahan sirf "abhi online hai ya offline" + zaroorat pade to Retry Sync.
                 Background auto-retry already startConnectivitySync() (repository.ts) se
                 chalta rehta hai, chahe koi button na dabaye. */}
-            <ConnectionStatusBadge
+            <div className="ds-always-top ds-connection-status"><ConnectionStatusBadge
               cloudStatus={cloudStatus as any}
               cloudConnected={Boolean(cloudProfile?.store_id&&cloudUser)}
               pendingSyncCount={pendingSyncCount}
@@ -5920,7 +5922,7 @@ export default function App() {
                   return { processed: 0, failed: 0 };
                 }
               }}
-            />
+            /></div>
             {cloudProfile?.id && pendingSyncCount>0 && <button className="btn sm" title="Export this account's pending local recovery data" onClick={async()=>{
               try{
                 const scope={profileId:cloudProfile.id,storeId:cloudProfile.store_id};
@@ -6054,7 +6056,7 @@ export default function App() {
         </div>
 
         <RetailCommandBar key={workspaceScope} scope={workspaceScope} tools={allowedRetailTools} currentPage={currentPage} onNavigate={navigateRetail} findRecords={searchRecords} onRecord={openRecord}/>
-        <RetailQuickRail tools={allowedRetailTools} currentPage={currentPage} onNavigate={navigateRetail}/>
+        <div id="ds-mobile-quick-rail" className="ds-quick-rail-wrap"><RetailQuickRail tools={allowedRetailTools} currentPage={currentPage} onNavigate={navigateRetail}/></div>
 
         <div id="page" data-current-page={currentPage}>
           {renderCurrentPage()}

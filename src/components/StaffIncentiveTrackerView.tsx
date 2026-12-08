@@ -204,11 +204,11 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
         <div>
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
             <Award size={24} color="#3b82f6" />
-            <h2 style={{ fontSize: "18px", fontWeight: 700, margin: 0, color: "var(--text, #f8fafc)" }}>
+            <h2 style={{ fontSize: "18px", fontWeight: 700, margin: 0, color: "var(--ink)" }}>
               Staff Commission & Target Incentive Tracker
             </h2>
           </div>
-          <p style={{ fontSize: "12px", color: "var(--text-muted, #94a3b8)", margin: "4px 0 0 0" }}>
+          <p style={{ fontSize: "12px", color: "var(--ink-soft)", margin: "4px 0 0 0" }}>
             Daily sales, repairs, accessories aur cyber targets par staff commission hisaab.
           </p>
         </div>
@@ -265,13 +265,13 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
             padding: "12px 14px",
           }}
         >
-          <div style={{ fontSize: "11px", color: "var(--text-muted, #94a3b8)", fontWeight: 600 }}>
+          <div style={{ fontSize: "11px", color: "var(--ink-soft)", fontWeight: 600 }}>
             TOTAL EARNED
           </div>
           <div style={{ fontSize: "20px", fontWeight: 700, color: "#60a5fa", marginTop: "4px" }}>
             {inr(totalEarned)}
           </div>
-          <div style={{ fontSize: "10px", color: "var(--text-muted, #64748b)", marginTop: "2px" }}>
+          <div style={{ fontSize: "10px", color: "var(--ink-soft)", marginTop: "2px" }}>
             {filteredIncentives.length} records logged
           </div>
         </div>
@@ -290,7 +290,7 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
           <div style={{ fontSize: "20px", fontWeight: 700, color: "#fbbf24", marginTop: "4px" }}>
             {inr(totalPending)}
           </div>
-          <div style={{ fontSize: "10px", color: "var(--text-muted, #64748b)", marginTop: "2px" }}>
+          <div style={{ fontSize: "10px", color: "var(--ink-soft)", marginTop: "2px" }}>
             Ready for owner payment
           </div>
         </div>
@@ -309,7 +309,7 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
           <div style={{ fontSize: "20px", fontWeight: 700, color: "#34d399", marginTop: "4px" }}>
             {inr(totalPaidOut)}
           </div>
-          <div style={{ fontSize: "10px", color: "var(--text-muted, #64748b)", marginTop: "2px" }}>
+          <div style={{ fontSize: "10px", color: "var(--ink-soft)", marginTop: "2px" }}>
             Settled to staff
           </div>
         </div>
@@ -328,7 +328,7 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
             <TrendingUp size={16} color="#3b82f6" />
-            <span style={{ fontSize: "13px", fontWeight: 600, color: "var(--text, #f8fafc)" }}>
+            <span style={{ fontSize: "13px", fontWeight: 600, color: "var(--ink)" }}>
               Monthly Sales Target & Tier Bonus
             </span>
           </div>
@@ -360,7 +360,7 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
             display: "flex",
             justifyContent: "space-between",
             fontSize: "11px",
-            color: "var(--text-muted, #94a3b8)",
+            color: "var(--ink-soft)",
             marginTop: "6px",
           }}
         >
@@ -392,7 +392,7 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
               fontWeight: selectedStaff === "all" ? 600 : 500,
               background: selectedStaff === "all" ? "rgba(59, 130, 246, 0.2)" : "transparent",
               border: `1px solid ${selectedStaff === "all" ? "#3b82f6" : "var(--border, rgba(255,255,255,0.1))"}`,
-              color: selectedStaff === "all" ? "#60a5fa" : "var(--text-muted, #94a3b8)",
+              color: selectedStaff === "all" ? "#60a5fa" : "var(--ink-soft)",
               cursor: "pointer",
             }}
           >
@@ -409,7 +409,7 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
                 fontWeight: selectedStaff === name ? 600 : 500,
                 background: selectedStaff === name ? "rgba(59, 130, 246, 0.2)" : "transparent",
                 border: `1px solid ${selectedStaff === name ? "#3b82f6" : "var(--border, rgba(255,255,255,0.1))"}`,
-                color: selectedStaff === name ? "#60a5fa" : "var(--text-muted, #94a3b8)",
+                color: selectedStaff === name ? "#60a5fa" : "var(--ink-soft)",
                 cursor: "pointer",
               }}
             >
@@ -454,10 +454,10 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
           }}
         >
           <Award size={36} color="#64748b" style={{ margin: "0 auto 12px auto" }} />
-          <div style={{ fontSize: "14px", fontWeight: 600, color: "var(--text, #f8fafc)" }}>
+          <div style={{ fontSize: "14px", fontWeight: 600, color: "var(--ink)" }}>
             Abhi tak koi commission ya incentive record nahi hai
           </div>
-          <div style={{ fontSize: "12px", color: "var(--text-muted, #94a3b8)", marginTop: "4px" }}>
+          <div style={{ fontSize: "12px", color: "var(--ink-soft)", marginTop: "4px" }}>
             Sales, repairs ya manual bonus add karne par yahan automatic incentive dikhega.
           </div>
         </div>
@@ -466,13 +466,13 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
           <table style={{ width: "100%", fontSize: "12px", borderCollapse: "collapse" }}>
             <thead>
               <tr style={{ borderBottom: "1px solid var(--border, rgba(255,255,255,0.08))", textAlign: "left" }}>
-                <th style={{ padding: "10px 8px", color: "var(--text-muted, #94a3b8)" }}>DATE & TIME</th>
-                <th style={{ padding: "10px 8px", color: "var(--text-muted, #94a3b8)" }}>STAFF</th>
-                <th style={{ padding: "10px 8px", color: "var(--text-muted, #94a3b8)" }}>TASK / SALE</th>
-                <th style={{ padding: "10px 8px", color: "var(--text-muted, #94a3b8)" }}>INCENTIVE</th>
-                <th style={{ padding: "10px 8px", color: "var(--text-muted, #94a3b8)" }}>STATUS</th>
+                <th style={{ padding: "10px 8px", color: "var(--ink-soft)" }}>DATE & TIME</th>
+                <th style={{ padding: "10px 8px", color: "var(--ink-soft)" }}>STAFF</th>
+                <th style={{ padding: "10px 8px", color: "var(--ink-soft)" }}>TASK / SALE</th>
+                <th style={{ padding: "10px 8px", color: "var(--ink-soft)" }}>INCENTIVE</th>
+                <th style={{ padding: "10px 8px", color: "var(--ink-soft)" }}>STATUS</th>
                 {activeRole === "owner" && (
-                  <th style={{ padding: "10px 8px", color: "var(--text-muted, #94a3b8)", textAlign: "right" }}>
+                  <th style={{ padding: "10px 8px", color: "var(--ink-soft)", textAlign: "right" }}>
                     ACTION
                   </th>
                 )}
@@ -487,15 +487,15 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
                   }}
                 >
                   <td style={{ padding: "10px 8px" }}>
-                    <div style={{ fontWeight: 600, color: "var(--text, #f8fafc)" }}>{item.date}</div>
-                    <div style={{ fontSize: "10px", color: "var(--text-muted, #64748b)" }}>{item.time}</div>
+                    <div style={{ fontWeight: 600, color: "var(--ink)" }}>{item.date}</div>
+                    <div style={{ fontSize: "10px", color: "var(--ink-soft)" }}>{item.time}</div>
                   </td>
                   <td style={{ padding: "10px 8px", fontWeight: 600, color: "#60a5fa" }}>
                     {item.staffName}
                   </td>
                   <td style={{ padding: "10px 8px" }}>
-                    <div style={{ fontWeight: 500, color: "var(--text, #f8fafc)" }}>{item.description}</div>
-                    <div style={{ fontSize: "10px", color: "var(--text-muted, #94a3b8)" }}>
+                    <div style={{ fontWeight: 500, color: "var(--ink)" }}>{item.description}</div>
+                    <div style={{ fontSize: "10px", color: "var(--ink-soft)" }}>
                       {item.sourceType} • Ref: {item.referenceId}
                     </div>
                   </td>
@@ -543,7 +543,7 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
                           Mark Paid
                         </button>
                       ) : (
-                        <span style={{ fontSize: "10px", color: "var(--text-muted, #64748b)" }}>
+                        <span style={{ fontSize: "10px", color: "var(--ink-soft)" }}>
                           Paid ✓
                         </span>
                       )}
@@ -567,7 +567,7 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
             <form onSubmit={handleAddManualIncentive}>
               <div style={{ display: "flex", flexDirection: "column", gap: "12px", marginTop: "12px" }}>
                 <div>
-                  <label style={{ fontSize: "12px", fontWeight: 600, color: "var(--text-muted, #94a3b8)" }}>
+                  <label style={{ fontSize: "12px", fontWeight: 600, color: "var(--ink-soft)" }}>
                     Staff Member
                   </label>
                   <select
@@ -582,7 +582,7 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
                 </div>
 
                 <div>
-                  <label style={{ fontSize: "12px", fontWeight: 600, color: "var(--text-muted, #94a3b8)" }}>
+                  <label style={{ fontSize: "12px", fontWeight: 600, color: "var(--ink-soft)" }}>
                     Source Type
                   </label>
                   <select
@@ -598,7 +598,7 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
                 </div>
 
                 <div>
-                  <label style={{ fontSize: "12px", fontWeight: 600, color: "var(--text-muted, #94a3b8)" }}>
+                  <label style={{ fontSize: "12px", fontWeight: 600, color: "var(--ink-soft)" }}>
                     Incentive Amount (₹)
                   </label>
                   <input
@@ -612,7 +612,7 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
                 </div>
 
                 <div>
-                  <label style={{ fontSize: "12px", fontWeight: 600, color: "var(--text-muted, #94a3b8)" }}>
+                  <label style={{ fontSize: "12px", fontWeight: 600, color: "var(--ink-soft)" }}>
                     Reason / Task Description
                   </label>
                   <input

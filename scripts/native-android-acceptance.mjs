@@ -59,21 +59,27 @@ for(const role of ["staff","manager"]){
   assert.match(adb("shell","pm","clear",packageName),/Success/);
   const activity=adb("shell","cmd","package","resolve-activity","--brief",packageName).split("\n").at(-1).trim();
   adb("shell","am","start","-W","-n",activity);
-  let socket;
-  for(let i=0;i<60;i++){
-   const pid=adb("shell","pidof",packageName).split(/\s+/)[0];
-   const sockets=adb("shell","cat","/proc/net/unix");
-   socket=sockets.match(new RegExp("@(webview_devtools_remote_"+pid+")\\b"))?.[1];
-   if(socket)break;
+  // A DevTools socket may exist while Chromium has no page target yet.
+  // Wait on /json/list before attaching and refresh the forward if PID changes.
+  const originPattern=/^https?:\/\/(tauri\.localhost|localhost)(:\d+)?(\/|$)/;
+  let socket,forwarded="",targets=[];
+  for(let i=0;i<90;i++){
+   try{
+    const pid=adb("shell","pidof",packageName).split(/\s+/)[0];
+    const sockets=adb("shell","cat","/proc/net/unix");
+    socket=sockets.match(new RegExp("@(webview_devtools_remote_"+pid+")\\b"))?.[1];
+    if(socket){
+     if(forwarded!==socket){adb("forward","tcp:9222","localabstract:"+socket);forwarded=socket;}
+     const res=await fetch("http://127.0.0.1:9222/json/list",{signal:AbortSignal.timeout(2000)});
+     if(res.ok){targets=await res.json();if(targets.some(t=>t.type==="page"&&originPattern.test(t.url)))break;}
+    }
+   }catch(err){console.log("Waiting for WebView target:",String(err).slice(0,150));}
    await new Promise(r=>setTimeout(r,1000));
   }
-  assert(socket,"Debug WebView CDP socket unavailable");
-  adb("forward","tcp:9222","localabstract:"+socket);
+  assert(targets.some(t=>t.type==="page"&&originPattern.test(t.url)),"No app target in WebView CDP: "+JSON.stringify(targets.map(t=>({type:t.type,url:t.url}))));
   browser=await chromium.connectOverCDP("http://127.0.0.1:9222",{noDefaults:true});
-  // The DevTools socket can appear before the WebView page target.
   for(let i=0;i<60;i++){
-   ctx=browser.contexts()[0];
-   p=ctx?.pages().find(page=>/^https?:\/\/(tauri\.localhost|localhost)(:\d+)?(\/|$)/.test(page.url()));
+   ctx=browser.contexts()[0];p=ctx?.pages().find(page=>originPattern.test(page.url()));
    if(p)break;
    await new Promise(r=>setTimeout(r,500));
   }
@@ -240,6 +246,18 @@ for(const role of ["staff","manager"]){
        if(mobile){
         await checkMobileLayout(p,"manager-"+key);
         await p.screenshot({path:"visual-review/platforms/manager-"+key+".png",animations:"disabled"});
+        if(key==="products"){
+         await p.getByRole("button",{name:"Add product",exact:true}).click();
+         const editor=p.locator(".ds-product-editor");await editor.waitFor();
+         await checkMobileLayout(p,"manager-add-product",true);
+         const options=editor.locator("details.ds-optional-details");
+         assert.equal(await options.evaluate(el=>el.open),false);
+         await options.locator("summary").click();
+         await checkMobileLayout(p,"manager-add-product-expanded",true);
+         await options.locator("summary").click();
+         await p.screenshot({path:"visual-review/platforms/manager-add-product.png",animations:"disabled"});
+         await editor.getByRole("button",{name:"Cancel",exact:true}).click();await editor.waitFor({state:"detached"});
+        }
        }
        results.push({platform,role,feature:key,status:"rendered"});
       }

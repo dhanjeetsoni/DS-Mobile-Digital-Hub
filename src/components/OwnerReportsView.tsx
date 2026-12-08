@@ -144,7 +144,7 @@ export const OwnerReportsView: React.FC<OwnerReportsViewProps> = ({ db, toast })
           <div>
             <h2>💼 Owner Executive Financial Reports &amp; Balance Sheet</h2>
             <span style={{ fontSize: "12px", color: "var(--ink-soft)" }}>
-              Confidential balance sheet, real-time inventory valuation, and net business capital overview
+              Balance sheet, inventory and capital
             </span>
           </div>
 
@@ -175,7 +175,7 @@ export const OwnerReportsView: React.FC<OwnerReportsViewProps> = ({ db, toast })
           <div className="card">
             <h3>Market Khata Receivable</h3>
             <div className="big">{inr(totalCustomerUdhaar)}</div>
-            <div className="foot">Owed by {db.customers.filter((c) => c.dueAmount > 0).length} Customers</div>
+            <div className="foot">Owed by {db.customers.filter((c) => (c.totalDue||0) > 0).length} Customers</div>
           </div>
           <div className="card">
             <h3>Net Business Net Worth</h3>

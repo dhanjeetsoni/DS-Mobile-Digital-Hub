@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Layers, Plus, RotateCcw, CheckCircle2, Printer, Zap, Sparkles, Settings as SettingsIcon, Trash2, Lock, Pencil, TrendingUp } from "lucide-react";
 import { Database, XeroxEntry, CybercafeService } from "../types";
+import {rankRecentServices} from "../utils/quickCounter";
 import { inr } from "../utils/indianCurrency";
 import { uid, todayStr, nowTimeStr } from "../utils/fifoEngine";
 import { xeroxCost, xeroxProfit } from "../utils/profitEngine";
@@ -34,6 +35,8 @@ export const DEFAULT_CYBERCAFE_SERVICES: CybercafeService[] = [
 
 export const XeroxGrid: React.FC<XeroxGridProps> = ({ db, onUpdate, toast, ownerMode }) => {
   const [copiesCount, setCopiesCount] = useState<number>(1);
+  const [serviceQuery,setServiceQuery]=useState("");
+  const [frequentFirst,setFrequentFirst]=useState(false);
   const [payMethod, setPayMethod] = useState<"Cash" | "UPI">("Cash");
   const [isRateEditorOpen, setIsRateEditorOpen] = useState(false);
   const [draftServices, setDraftServices] = useState<CybercafeService[]>([]);
@@ -52,6 +55,7 @@ export const XeroxGrid: React.FC<XeroxGridProps> = ({ db, onUpdate, toast, owner
       ? db.cybercafeServices
       : DEFAULT_CYBERCAFE_SERVICES;
 
+  const visibleServices=(frequentFirst?rankRecentServices(SERVICES,db.xeroxEntries||[]):SERVICES).filter(s=>(s.label+" "+s.serviceType).toLowerCase().includes(serviceQuery.trim().toLowerCase()));
   const openRateEditor = () => {
     if (!ownerMode) {
       toast("Sirf owner rates change kar sakte hain", "red");
@@ -275,19 +279,21 @@ export const XeroxGrid: React.FC<XeroxGridProps> = ({ db, onUpdate, toast, owner
           </div>
         )}
 
+        <div className="ds-inline-filter"><input aria-label="Search cybercafe services" placeholder="Search services" value={serviceQuery} onChange={e=>setServiceQuery(e.target.value)}/><button className={`btn sm ${frequentFirst?"primary":""}`} type="button" aria-pressed={frequentFirst} onClick={()=>setFrequentFirst(v=>!v)}>Frequent first</button></div>
+        {visibleServices.length===0&&<div className="empty">No matching services.</div>}
         {/* Fast 1-Tap Touch Grid */}
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))",
+            gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 160px), 1fr))",
             gap: "12px",
           }}
         >
-          {SERVICES.map((srv, idx) => {
+          {visibleServices.map((srv) => {
             const totalForSelectedQty = srv.rate * copiesCount;
             return (
               <button
-                key={idx}
+                key={srv.id}
                 onClick={() => handle1TapAdd(srv)}
                 style={{
                   background: "var(--card)",

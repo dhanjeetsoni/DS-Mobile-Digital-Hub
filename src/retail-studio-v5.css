@@ -261,3 +261,5 @@
   .ds-product-gallery > button {width:44px!important;height:44px!important;}
  }
 }
+
+@media screen {.ds-inline-filter{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0 12px;}.ds-inline-filter input{flex:1 1 160px;min-width:0;max-width:100%;}.ds-inline-filter button{flex-shrink:0;}@media(max-width:900px){.ds-inline-filter button{min-height:44px;}}}

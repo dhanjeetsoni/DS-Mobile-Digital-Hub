@@ -14,3 +14,10 @@ export function findLikelyDuplicate<T extends Pick<Product,"name"|"brand"|"categ
  const name=normal(draft.name),brand=normal(draft.brand),category=normal(draft.category);if(name.length<2||!brand||!category)return undefined;
  return products.find(p=>normal(p.name)===name&&normal(p.brand)===brand&&normal(p.category)===category);
 }
+
+/** Rank currently configured service rates by actual matching transaction count. */
+export function rankRecentServices<T extends {serviceType:string;rate:number}>(services:readonly T[],entries:readonly {serviceType:string;ratePerUnit:number}[]):T[]{
+ const key=(type:string,rate:number)=>JSON.stringify([type,rate]);const counts=new Map<string,number>();
+ for(const e of entries){const k=key(e.serviceType,e.ratePerUnit);counts.set(k,(counts.get(k)||0)+1);}
+ return [...services].sort((a,b)=>(counts.get(key(b.serviceType,b.rate))||0)-(counts.get(key(a.serviceType,a.rate))||0));
+}

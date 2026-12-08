@@ -427,6 +427,15 @@ try{
    await mobile.locator('#page[data-current-page="dashboard"]').waitFor();
    await mobile.screenshot({path:"visual-review/android-compact-dashboard-"+mode.toLowerCase()+".png",animations:"disabled"});
  }
+ await mobile.setViewportSize({width:844,height:390});
+ for(const key of ["sell","products","dashboard"]){
+  await mobile.getByRole("button",{name:"Open global tool search"}).click();await mobile.getByRole("textbox",{name:"Find a tool"}).fill(key);await mobile.locator(`[data-command-key="${key}"]`).click();await mobile.locator(`#page[data-current-page="${key}"]`).waitFor();
+  const g=await mobile.evaluate(()=>({width:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,height:document.querySelector("#page").getBoundingClientRect().height}));assert(g.width+1>=g.scroll&&g.height>80,"Landscape layout "+key+" "+JSON.stringify(g));await mobile.screenshot({path:`visual-review/landscape-${key}.png`,animations:"disabled"});
+ }
+ await mobile.setViewportSize({width:390,height:420});
+ await mobile.getByRole("button",{name:"Open global tool search"}).click();await mobile.getByRole("textbox",{name:"Find a tool"}).fill("sell");await mobile.locator(`[data-command-key="sell"]`).click();await mobile.getByRole("button",{name:"+ Custom Service",exact:true}).click();
+ const shortDialog=mobile.getByRole("dialog",{name:"Quick Miscellany & Service Key"});await shortDialog.getByRole("textbox",{name:/Service \/ Job Title/}).fill("CI compact viewport");await shortDialog.getByRole("button",{name:/Add to Cart/}).scrollIntoViewIfNeeded();const shortBounds=await shortDialog.getByRole("button",{name:/Add to Cart/}).boundingBox();assert(shortBounds&&shortBounds.y>=0&&shortBounds.y+shortBounds.height<=421,"Short viewport action inaccessible");await mobile.screenshot({path:"visual-review/short-viewport-service.png",animations:"disabled"});
+ console.log("PASS landscape and short viewport smoke");
  writeFileSync("visual-review/compact-mobile-routes.json",JSON.stringify(mobileRouteAudit,null,2));
  console.log("PASS compact Android owner route renders:",mobileRouteAudit.length);
  for(const key of ["dashboard","sell"]){

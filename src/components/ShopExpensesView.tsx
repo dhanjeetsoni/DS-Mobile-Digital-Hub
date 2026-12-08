@@ -48,7 +48,7 @@ export const ShopExpensesView: React.FC<ShopExpensesViewProps> = ({
 
   const handleAddExpense = (e: React.FormEvent) => {
     e.preventDefault();
-    if (amount <= 0) {
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 1000000000 || Math.abs(Math.round(amount*100)-amount*100)>0.00001) {
       toast("Sahi expense amount daalein", "red");
       return;
     }
@@ -79,6 +79,9 @@ export const ShopExpensesView: React.FC<ShopExpensesViewProps> = ({
     setAmount(0);
   };
 
+  const repeatExpense = (expense: Expense) => {
+    setExpenseDate(todayStr());setCategory(expense.category || EXPENSE_CATEGORIES[0]);setDescription(expense.description || "");setAmount(expense.amount);setPaymentMethod(expense.method.startsWith("Cash")?"Cash":expense.method);setIsAddModalOpen(true);
+  };
   const handleDeleteExpense = (id: string) => {
     if (confirm("Pakka is expense record ko delete karna hai?")) {
       db.expenses.shop = db.expenses.shop.filter((e) => e.id !== id);
@@ -117,7 +120,7 @@ export const ShopExpensesView: React.FC<ShopExpensesViewProps> = ({
         <div className="card">
           <h3>Paid from Counter Cash</h3>
           <div className="big">
-            {inr(shopExpenses.filter((e) => e.method === "Cash").reduce((a, e) => a + e.amount, 0))}
+            {inr(shopExpenses.filter((e) => e.method.startsWith("Cash")).reduce((a, e) => a + e.amount, 0))}
           </div>
           <div className="foot">Deducted from daily cash balance</div>
         </div>
@@ -128,10 +131,10 @@ export const ShopExpensesView: React.FC<ShopExpensesViewProps> = ({
           <div>
             <h2>💸 Shop Operational Expenses</h2>
             <span style={{ fontSize: "12px", color: "var(--ink-soft)" }}>
-              Track electricity, rent, wages, tea/snacks, paper and operating costs for accurate P&amp;L
+              Rent, wages, utilities &amp; operating costs
             </span>
           </div>
-          <button className="btn primary sm" onClick={() => setIsAddModalOpen(true)}>
+          <button className="btn primary sm" onClick={() => {setExpenseDate(todayStr());setCategory(EXPENSE_CATEGORIES[0]);setDescription("");setAmount(0);setPaymentMethod("Cash");setIsAddModalOpen(true);}}>
             <Plus size={14} /> + Record Shop Expense
           </button>
         </div>
@@ -189,6 +192,7 @@ export const ShopExpensesView: React.FC<ShopExpensesViewProps> = ({
                     </td>
                     <td><b style={{ color: "var(--red)" }}>{inr(e.amount)}</b></td>
                     <td>
+                      <button type="button" className="btn sm" onClick={()=>repeatExpense(e)}>Repeat</button>
                       <button
                         className="btn sm danger"
                         onClick={() => handleDeleteExpense(e.id)}
@@ -240,8 +244,8 @@ export const ShopExpensesView: React.FC<ShopExpensesViewProps> = ({
                   <label>Amount (₹) <span className="req">*</span></label>
                   <input
                     type="number"
-                    min="1"
-                    step="1"
+                    min="0.01"
+                    step="0.01"
                     value={amount || ""}
                     onChange={(e) => setAmount(Number(e.target.value) || 0)}
                     placeholder="0"
@@ -252,7 +256,7 @@ export const ShopExpensesView: React.FC<ShopExpensesViewProps> = ({
                 <div className="field full">
                   <label>Paid Via (Payment Method)</label>
                   <select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>
-                    <option>Cash (Deducted from Counter Galla)</option>
+                    <option value="Cash">Cash (Counter Galla)</option>
                     <option>UPI / Online Transfer</option>
                     <option>Bank Account / Cheque</option>
                   </select>

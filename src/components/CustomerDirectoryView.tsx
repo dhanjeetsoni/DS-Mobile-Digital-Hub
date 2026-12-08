@@ -56,6 +56,7 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
 }) => {
   const [search, setSearch] = useState("");
   const [rangeMode, setRangeMode] = useState<RangeMode>("all");
+  const [customerSort,setCustomerSort]=useState<"recent"|"due"|"name">("recent");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
   const [isPrintOpen, setIsPrintOpen] = useState(false);
@@ -143,8 +144,8 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
       );
     }
 
-    return list.sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-  }, [db.customers, rangeMode, customFrom, customTo, search, monthStart]);
+    return list.sort((a,b)=>customerSort==="due"?(b.totalDue||0)-(a.totalDue||0):customerSort==="name"?a.name.localeCompare(b.name):(b.createdAt||"").localeCompare(a.createdAt||""));
+  }, [db.customers, rangeMode, customFrom, customTo, search, monthStart,customerSort]);
 
   const rangeLabel =
     rangeMode === "today"
@@ -282,7 +283,7 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
             <div style={{ position: "relative", flex: 1 }}>
               <input
                 type="text"
-                placeholder="🔍 Search name, phone number, village / address..."
+                placeholder="Name, phone or address"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 style={{ paddingLeft: "34px", width: "100%" }}
@@ -320,6 +321,7 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
             <button className={rangeMode === "custom" ? "on" : ""} onClick={() => setRangeMode("custom")}>Custom</button>
           </div>
 
+          <select aria-label="Sort customers" value={customerSort} onChange={e=>setCustomerSort(e.target.value as typeof customerSort)}><option value="recent">Newest</option><option value="due">Highest dues</option><option value="name">Name A–Z</option></select>
           {rangeMode === "custom" && (
             <>
               <input type="date" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} />

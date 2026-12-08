@@ -14,6 +14,7 @@ interface SupplierKhataViewProps {
 
 export const SupplierKhataView: React.FC<SupplierKhataViewProps> = ({ db, onUpdate, toast }) => {
   const [searchQuery, setSearchQuery] = useState("");
+  const [pendingOnly,setPendingOnly]=useState(false);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [selectedSupplier, setSelectedSupplier] = useState<Supplier | null>(null);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
@@ -37,8 +38,8 @@ export const SupplierKhataView: React.FC<SupplierKhataViewProps> = ({ db, onUpda
 
   const totalPayableAll = db.suppliers.reduce((a, s) => a + (s.totalPayable || 0), 0);
   const filteredSuppliers = db.suppliers.filter((s) =>
-    (s.name + " " + s.phone + " " + s.category).toLowerCase().includes(searchQuery.toLowerCase())
-  );
+    (s.name + " " + s.phone + " " + s.category).toLowerCase().includes(searchQuery.toLowerCase())&&(!pendingOnly||(s.totalPayable||0)>0)
+  ).sort((a,b)=>pendingOnly?(b.totalPayable||0)-(a.totalPayable||0):a.name.localeCompare(b.name));
 
   const handleAddSupplier = (e: React.FormEvent) => {
     e.preventDefault();
@@ -142,10 +143,11 @@ export const SupplierKhataView: React.FC<SupplierKhataViewProps> = ({ db, onUpda
 
         <div className="searchbar">
           <input
-            placeholder="Search by supplier name, mobile, or category..."
+            placeholder="Supplier, phone or category"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
           />
+          <button type="button" className={`btn sm ${pendingOnly?"primary":""}`} aria-pressed={pendingOnly} onClick={()=>setPendingOnly(v=>!v)}>Pending only</button>
         </div>
 
         <div className="table-wrap">

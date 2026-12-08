@@ -27,13 +27,13 @@ export default function AppearanceStudioView() {
       <div className="section-head">
         <h2>
           <Sparkles size={16} style={{ display: "inline", marginRight: 8, verticalAlign: -2 }} />
-          Appearance Studio (New Design Kit)
+          Appearance
         </h2>
       </div>
       <p className="hint">Theme, density, text and motion • auto-saved on device.</p>
       <h3>3D effects & motion</h3>
       <div className="retail-motion-options">
-        {([{id:"cinematic",label:"Cinematic 3D",description:"Floating graphics and staged cards"},{id:"balanced",label:"Balanced",description:"Smooth, lightweight interactions"},{id:"quiet",label:"Minimal motion",description:"Static graphics and fewer effects"}] as const).map(option=><button key={option.id} type="button" className={"btn "+(motion===option.id?"primary":"")} aria-pressed={motion===option.id} onClick={()=>{setMotion(option.id);applyRetailMotion(option.id);}}>{option.label}<span>{option.description}</span></button>)}
+        {([{id:"cinematic",label:"Cinematic 3D",description:"Full effects"},{id:"balanced",label:"Balanced",description:"Smooth effects"},{id:"quiet",label:"Minimal motion",description:"Static graphics"}] as const).map(option=><button key={option.id} type="button" className={"btn "+(motion===option.id?"primary":"")} aria-pressed={motion===option.id} onClick={()=>{setMotion(option.id);applyRetailMotion(option.id);}}>{option.label}<span>{option.description}</span></button>)}
       </div>
       <p className="hint">System reduced-motion overrides effects. CSS-based 3D.</p>
 

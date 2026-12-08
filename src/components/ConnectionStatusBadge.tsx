@@ -97,7 +97,7 @@ export function ConnectionStatusBadge({ cloudStatus, pendingSyncCount, onRetry, 
     // runs regardless either way; this is just a manual nudge, same as the
     // owner's version.
     if (!hasRealIssue) {
-      return <span className={`status-dot ${dotClass}`} title={hint}></span>;
+      return <span className={`status-dot ${dotClass}`} role="status" aria-label={label} title={hint}></span>;
     }
     return (
       <button

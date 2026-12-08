@@ -269,3 +269,29 @@
 @media screen {.ds-service-tile{position:relative;min-width:0;}.ds-service-tile>button:first-child{width:100%;height:100%;padding-top:34px!important;}.ds-service-pin{position:absolute;top:3px;right:3px;min-width:44px;min-height:44px;}.ds-favorite{min-width:44px;min-height:44px;}.ds-repair-history{margin:6px 0;}.ds-repair-history summary{cursor:pointer;padding:6px 0;font-weight:700;}}
 
 @media screen and (max-width:900px){.modal.ds-product-editor .modal-actions,.modal .modal-actions:has(button[type=submit]){position:sticky;bottom:0;z-index:3;background:var(--card);padding-block:8px;box-shadow:0 -6px 12px var(--shadow-soft,rgba(0,0,0,.08));}.personalized-metrics .metric-custom-grid{grid-template-columns:repeat(2,minmax(0,1fr));}.metric-toolbar{flex-wrap:wrap;gap:6px;}.metric-edit-controls{flex-wrap:wrap;}}
+
+/* Real 320px emulator captures showed repeated tool strips and clipped retry buttons. Keep sync/update visible; expand all existing tools on demand. */
+@media screen {
+ #app .ds-mobile-tools-toggle{display:none;}
+ #app .ds-quick-rail-wrap{display:contents;}
+ #app .retail-motion-options{grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));}
+ #app .retail-motion-options button{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;white-space:normal;overflow-wrap:normal;word-break:normal;text-align:start;gap:3px;min-width:0;}
+ #app .retail-motion-options button span{display:block;max-width:100%;overflow-wrap:normal;word-break:normal;}
+ @media(max-width:600px){
+  #app #topbar{column-gap:6px;row-gap:4px;padding-inline:8px;}
+  #app #topbar .topbar-title{flex:1 1 0;min-width:0;}
+  #app #topbar h1,#app #topbar .sub{max-width:100%;white-space:normal;overflow-wrap:anywhere;overflow:visible;}
+  #app .ds-mobile-tools-toggle{display:inline-flex;align-items:center;justify-content:center;min-height:44px;flex:0 0 auto;}
+  #app #topbar .top-actions{display:flex;flex:1 0 100%;max-width:100%;flex-wrap:wrap;gap:5px;overflow-x:hidden;overflow-y:auto;max-height:28dvh;padding-block:2px;}
+  #app #main[data-mobile-tools=closed] .top-actions>*:not(.ds-always-top){display:none!important;}
+  #app #main[data-mobile-tools=closed] .ds-quick-rail-wrap{display:none;}
+  #app #main[data-mobile-tools=open] .ds-quick-rail-wrap{display:block;flex-shrink:0;max-height:18dvh;overflow-y:auto;}
+  #app .ds-connection-status{min-width:0;max-width:100%;}
+  #app .ds-connection-status>div{flex-wrap:wrap;}
+  #app .ds-connection-status .btn{min-height:32px;white-space:normal;}
+  #app .top-actions>button{max-width:100%;min-height:44px;white-space:normal;overflow-wrap:anywhere;}
+  #app .retail-quick-rail{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));overflow:visible;}
+  #app .retail-quick-rail button{width:100%;min-width:0;max-width:none;min-height:44px;flex-direction:row;white-space:normal;text-align:start;justify-content:flex-start;}
+  #app .retail-quick-rail button>span:last-child{min-width:0;overflow-wrap:anywhere;}
+ }
+}

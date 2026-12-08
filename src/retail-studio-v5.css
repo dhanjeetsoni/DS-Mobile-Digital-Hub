@@ -110,17 +110,11 @@
 }
 
 
-/* Marketplace seller experience — shared across roles, Windows and Android.
-   DS identity, theme-aware surfaces and existing permission gates are retained. */
+/* DS original retail experience — marketplace usability, own theme identity. */
 @media screen {
- #app { --seller-blue:#2459c4; --seller-yellow:#ffdc57; --seller-cta:#b94708; }
- #app #topbar { background:var(--seller-blue); color:white; border-bottom:0; }
- #app #topbar .topbar-title h1,#app #topbar .topbar-title .sub {color:white!important;}
- #app #topbar .topbar-title h1 span {color:var(--seller-yellow)!important;}
- #app #topbar .mobile-hamburger {color:white;border-color:#ffffff66;background:transparent;}
- #app #page .retail-hero {background:linear-gradient(115deg,#1748a8,#2868d5 75%,#487fe6);border-radius:12px;}
- #app #page .retail-hero .retail-action-primary {background:var(--seller-yellow);color:#17223b;}
- #app #page .section {border-radius:9px;box-shadow:0 2px 8px #0f172a0b;}
+ #app { --seller-blue:var(--brand,var(--accent)); --seller-cta:var(--accent); }
+ #app #page .retail-hero {border-radius:18px;}
+ #app #page .section {border-radius:16px;box-shadow:var(--shadow-sm,var(--shadow));}
  #app #page .seller-marketplace {grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);gap:16px;}
  #app #page .seller-catalog {min-width:0;}
  #app #page .seller-search {display:flex;align-items:center;gap:10px;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:0 12px;min-height:48px;margin:8px 0 16px;color:var(--accent);}
@@ -130,28 +124,25 @@
  #app #page .seller-categories button {min-height:44px;flex:0 0 auto;padding:8px 16px!important;border-radius:8px!important;font-size:13px!important;}
  #app #page .seller-product-grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,180px),1fr));gap:12px;align-items:stretch;min-width:0;}
  #app #page .seller-product-grid .empty {grid-column:1/-1;}
- #app #page .seller-product {display:flex;flex-direction:column;min-width:0;max-width:100%;border:1px solid var(--line);border-radius:9px;overflow:hidden;background:var(--card);padding:0;gap:0;}
- #app #page .seller-product .product-card-photo {position:relative;width:100%;height:auto;aspect-ratio:5/4;background:#f4f6fa;display:flex;align-items:center;justify-content:center;padding:12px;}
+ #app #page .seller-product {display:flex;flex-direction:column;min-width:0;max-width:100%;border:1px solid var(--line);border-radius:16px;overflow:hidden;background:var(--card);padding:0;gap:0;}
+ #app #page .seller-product .product-card-photo {position:relative;width:100%;height:auto;aspect-ratio:5/4;background:var(--surface-2,var(--paper));display:flex;align-items:center;justify-content:center;padding:12px;}
  #app #page .seller-product .product-card-photo img {width:100%;height:100%;object-fit:contain;}
- #app #page .seller-ai-label {position:absolute;top:6px;right:6px;background:#1748a8;color:white;border-radius:4px;font-size:10px;padding:4px 6px;}
+ #app #page .seller-ai-label {position:absolute;top:6px;right:6px;background:var(--accent);color:white;border-radius:4px;font-size:10px;padding:4px 6px;}
  #app #page .seller-product-copy {padding:12px 10px 8px;min-width:0;flex:1;overflow-wrap:anywhere;}
  #app #page .seller-product .product-card-name {display:block;white-space:normal;overflow:visible;text-overflow:clip;line-height:1.4;font-size:14px;font-weight:750;}
  #app #page .seller-product .product-card-sub {white-space:normal;overflow-wrap:anywhere;font-size:12px;margin:4px 0 8px;}
  #app #page .seller-price {color:var(--ink);font-size:20px;font-weight:850;line-height:1.6;}
  #app #page .seller-product-actions {display:flex;flex-wrap:wrap;gap:6px;padding:0 10px 12px;margin-top:auto;}
  #app #page .seller-product-actions .btn {white-space:normal;min-height:44px;min-width:0;justify-content:center;}
- #app #page .seller-product-actions .seller-add {flex:1 1 120px;background:var(--seller-yellow);border-color:var(--seller-yellow);color:#17223b;font-weight:800;box-shadow:none;}
- #app #page .seller-product-actions .seller-add:hover {background:#f6cc36;}
+ #app #page .seller-product-actions .seller-add {flex:1 1 120px;font-weight:800;}
  #app #page #pos-cart-section {min-width:0;border-top:3px solid var(--seller-blue);}
- #app #page .pos-checkout-btn,#app .mobile-cart-bar {background:var(--seller-cta);color:white;border-color:var(--seller-cta);}
- #app #page .product-card-grid .product-card {border-radius:9px;}
+ #app #page .product-card-grid .product-card {border-radius:16px;}
  #app #page .product-card-grid .product-card-name {white-space:normal;overflow-wrap:anywhere;}
  #app .bottom-tab-bar {background:var(--card);border-top:1px solid var(--line);}
  #app .bottom-tab-btn {min-width:0;min-height:56px;gap:4px;}
  #app .bottom-tab-btn.active {color:var(--accent);background:var(--blue-light);}
  #app .bottom-tab-btn span {white-space:normal;line-height:1.2;text-align:center;}
  #app .nav button.navitem {border-radius:7px;}
- #app .modal,.modal-content {border-radius:12px;}
  @media(max-width:900px){
    #app #page .seller-marketplace {grid-template-columns:minmax(0,1fr)!important;}
    #app #page .seller-product-grid {grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}

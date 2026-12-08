@@ -20,6 +20,7 @@ import { recentCounterProducts } from "./utils/quickCounter";
 import {favoriteRows} from "./utils/scopedFavorites";
 import {useScopedFavorites} from "./hooks/useScopedFavorites";
 import {appendRepairStatus,REPAIR_STAGES} from "./utils/repairProgress";
+import {applyRepaymentDraft,type RepaymentInput} from "./utils/repaymentDraft";
 import {preferExactCatalogMatches} from "./utils/catalogIdentitySearch";
 import { Sidebar, PRIMARY_NAV_ITEMS, SECONDARY_NAV_ITEMS } from "./components/Sidebar";
 import { RetailCommandBar, RetailQuickRail } from "./components/RetailCommandBar";
@@ -2923,27 +2924,27 @@ export default function App() {
   const [khataPaymentTarget, setKhataPaymentTarget] = useState<Customer | null>(null);
   const [khataPaymentForm, setKhataPaymentForm] = useState({ amount: 0, method: "Cash" as "Cash" | "UPI" | "Bank Transfer", note: "" });
 
-  const handleRecordKhataPayment = () => {
-    if (!khataPaymentTarget) return;
-    const amt = Number(khataPaymentForm.amount);
-    if (!amt || amt <= 0) {
-      showToast("Sahi payment amount daalein", "red");
-      return;
-    }
-    const updated: Database = structuredClone(db);
-    const cust = updated.customers.find((c) => c.id === khataPaymentTarget.id);
-    if (!cust) return;
-    cust.totalDue = round2(Math.max(0, (cust.totalDue || 0) - amt));
-    if (!cust.payments) cust.payments = [];
-    cust.payments.push({ date: todayStr(), amount: amt, note: khataPaymentForm.note, method: khataPaymentForm.method });
+  const recordCustomerRepayment = (customerId:string,input:RepaymentInput):Customer|null => {
+    if(!ownerMode||cloudProfile?.role==="staff"){showToast("Owner access required","red");return null;}
+    const updated:Database=structuredClone(dbRef.current);
+    const index=updated.customers.findIndex(c=>c.id===customerId);
+    if(index<0){showToast("Customer not found","red");return null;}
+    const customer=applyRepaymentDraft(updated.customers[index],input,todayStr());
+    if(!customer){showToast("Enter a positive amount within current dues (two decimal places).","red");return null;}
+    updated.customers[index]=customer;
     saveState(updated);
-    queueOfflineOperation("customer", "customer_payments", {
-      kind: "payment",
-      payment: { customerId: cust.id, customerName: cust.name, customerPhone: cust.phone, amount: amt, method: khataPaymentForm.method, note: khataPaymentForm.note },
-    }).catch(() => {});
-    showToast(`${inr(amt)} payment ${cust.name} se record ho gayi`, "green");
+    queueOfflineOperation("customer","customer_payments",{
+      kind:"payment",payment:{customerId:customer.id,customerName:customer.name,customerPhone:customer.phone,amount:input.amount,method:input.method,note:input.note}
+    }).catch(()=>{showToast("Payment saved locally; verify cloud sync before retrying.","amber");});
+    return customer;
+  };
+  const handleRecordKhataPayment = () => {
+    if(!khataPaymentTarget)return;
+    const customer=recordCustomerRepayment(khataPaymentTarget.id,khataPaymentForm);
+    if(!customer)return;
+    showToast(`${inr(khataPaymentForm.amount)} payment recorded locally`,"green");
     setKhataPaymentTarget(null);
-    setKhataPaymentForm({ amount: 0, method: "Cash", note: "" });
+    setKhataPaymentForm({amount:0,method:"Cash",note:""});
   };
 
   const openCorrectionModal = (s: Sale) => {
@@ -4456,7 +4457,7 @@ export default function App() {
         );
 
       case "customerDirectory":
-        return <><CustomerShareStudio settings={db.settings} products={catalogProducts}/><CustomerDirectoryView key={parkedScope+":"+customerFocusRevision} scope={parkedScope} db={db} toast={showToast} focusCustomerId={focusCustomerId} /></>;
+        return <><CustomerShareStudio settings={db.settings} products={catalogProducts}/><CustomerDirectoryView key={parkedScope+":"+customerFocusRevision} scope={parkedScope} db={db} toast={showToast} focusCustomerId={focusCustomerId} onRepayment={recordCustomerRepayment} /></>;
 
       case "jobs": {
         const steps=REPAIR_STAGES.slice(0,4);

@@ -36,7 +36,10 @@ import {
 } from "../utils/customerTier";
 import { pickContactFromPhone, isContactPickerSupported } from "../utils/clipboardHelper";
 
+import type {RepaymentInput} from "../utils/repaymentDraft";
+
 interface CustomerDirectoryViewProps {
+  onRepayment?:(id:string,input:RepaymentInput)=>Customer|null;
   scope?:string;
   db: Database;
   toast: (msg: string, type?: "green" | "red" | "amber") => void;
@@ -54,7 +57,7 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
   db,
   toast,
   onViewInvoiceByNo,
-  focusCustomerId,scope="",
+  focusCustomerId,scope="",onRepayment,
 }) => {
   const favorites=useScopedFavorites(scope,"customers");
   const [favoritesOnly,setFavoritesOnly]=useState(false);
@@ -964,7 +967,7 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
           customer={selectedUpiCustomer}
           db={db}
           onClose={() => setSelectedUpiCustomer(null)}
-          showToast={toast}
+          showToast={toast} onRepayment={onRepayment}
         />
       )}
 
@@ -974,9 +977,8 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
           db={db}
           isOpen={true}
           onClose={() => setRepayCustomer(null)}
-          onSuccess={(updated) => {
-            // Updated in DB by modal
-          }}
+          onRepayment={onRepayment}
+          onSuccess={()=>{}}
           toast={toast}
         />
       )}

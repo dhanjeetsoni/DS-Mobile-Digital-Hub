@@ -1,11 +1,12 @@
 // Udhaar Repayment Quick Modal (5-Second Fast Entry)
 // Only 2 fields: [ Amount Paid ] + [ Cash / UPI / Bank ] + 1-Tap Full Settlement
 
-import React, { useState } from "react";
+import React, { useState,useRef } from "react";
 import { CheckCircle2, DollarSign, Smartphone, Banknote, QrCode, X, Sparkles, MessageCircle } from "lucide-react";
 import { Customer, Database } from "../types";
 import { inr } from "../utils/indianCurrency";
-import { todayStr, uid } from "../utils/fifoEngine";
+import { todayStr } from "../utils/fifoEngine";
+import type {RepaymentInput} from "../utils/repaymentDraft";
 import { openWhatsApp } from "../services/whatsapp";
 
 interface QuickKhataRepaymentModalProps {
@@ -14,6 +15,7 @@ interface QuickKhataRepaymentModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: (updatedCustomer: Customer) => void;
+  onRepayment?:(id:string,input:RepaymentInput)=>Customer|null;
   toast: (msg: string, kind?: string) => void;
 }
 
@@ -22,51 +24,28 @@ export const QuickKhataRepaymentModal: React.FC<QuickKhataRepaymentModalProps> =
   db,
   isOpen,
   onClose,
-  onSuccess,
+  onSuccess,onRepayment,
   toast,
 }) => {
   const currentDue = customer.totalDue || 0;
   const [amountPaid, setAmountPaid] = useState<number | "">(currentDue > 0 ? currentDue : "");
   const [paymentMode, setPaymentMode] = useState<"Cash" | "UPI" | "Bank Transfer">("Cash");
   const [note, setNote] = useState("");
-  const [sendWhatsAppReceipt, setSendWhatsAppReceipt] = useState(true);
+  const [sendWhatsAppReceipt, setSendWhatsAppReceipt] = useState(false);
+  const submitted=useRef(false);
 
   if (!isOpen) return null;
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    const paidNum = Number(amountPaid) || 0;
-    if (paidNum <= 0) {
-      toast("Please enter a valid amount paid", "amber");
-      return;
-    }
-
-    const newDue = Math.max(0, currentDue - paidNum);
-
-    // Create payment entry in customer ledger
-    const paymentRecord = {
-      id: uid("pay"),
-      date: todayStr(),
-      time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-      amount: paidNum,
-      paymentMode,
-      note: note.trim() || "Khata Udhaar Repayment",
-      balanceAfter: newDue,
-    };
-
-    // Update customer in DB
-    const custIndex = (db.customers || []).findIndex((c) => c.id === customer.id);
-    const updatedCustomer: Customer = {
-      ...customer,
-      totalDue: newDue,
-    };
-
-    if (custIndex >= 0) {
-      db.customers[custIndex] = updatedCustomer;
-    }
-
-    toast(`✅ ₹${paidNum} repayment recorded for ${customer.name}! New Due: ${inr(newDue)}`, "green");
-
+    if(submitted.current)return;
+    if(!onRepayment){toast("Repayment unavailable in this view","amber");return;}
+    const paidNum=Number(amountPaid);
+    submitted.current=true;
+    const updatedCustomer=onRepayment(customer.id,{amount:paidNum,method:paymentMode,note:note.trim()||"Khata repayment"});
+    if(!updatedCustomer){submitted.current=false;return;}
+    const newDue=updatedCustomer.totalDue;
+    toast("Payment recorded locally • "+inr(paidNum),"green");
     // Optional instant WhatsApp confirmation
     if (sendWhatsAppReceipt && customer.phone) {
       const msg =
@@ -153,8 +132,9 @@ export const QuickKhataRepaymentModal: React.FC<QuickKhataRepaymentModalProps> =
             </div>
             <input
               type="number"
-              min="1"
-              step="1"
+              min="0.01"
+              step="0.01"
+              max={currentDue}
               value={amountPaid}
               onChange={(e) => setAmountPaid(e.target.value === "" ? "" : Number(e.target.value))}
               placeholder="Enter amount paid"
@@ -233,7 +213,7 @@ export const QuickKhataRepaymentModal: React.FC<QuickKhataRepaymentModalProps> =
               onChange={(e) => setSendWhatsAppReceipt(e.target.checked)}
             />
             <span style={{ fontWeight: 700, color: "#166534" }}>
-              💬 Send instant WhatsApp receipt message to customer
+              💬 Open WhatsApp receipt
             </span>
           </label>
 
@@ -247,7 +227,7 @@ export const QuickKhataRepaymentModal: React.FC<QuickKhataRepaymentModalProps> =
               className="btn primary"
               style={{ background: "#16a34a", color: "#ffffff", border: "none", fontWeight: 800 }}
             >
-              <CheckCircle2 size={15} /> Save Repayment (5 sec)
+              <CheckCircle2 size={15} /> Save Repayment
             </button>
           </div>
         </form>

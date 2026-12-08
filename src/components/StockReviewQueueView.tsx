@@ -73,11 +73,7 @@ export const StockReviewQueueView: React.FC<StockReviewQueueViewProps> = ({ db, 
         <div className="section-head">
           <h2>📋 Stock Review Queue ({pending.length})</h2>
         </div>
-        <div className="hint" style={{ marginBottom: "14px" }}>
-          Phone se "Fast Stock Add" ke through jo bhi items add hue hain, wo
-          yahan pending rehte hain — jab tak verify/approve nahi karoge, ye
-          Sell ya Today's Stock mein kahin nahi dikhenge.
-        </div>
+        <div className="hint" style={{ marginBottom: "14px" }}>Fast Stock items appear in Sell / Stock only after approval.</div>
 
         {pending.length === 0 ? (
           <div style={{ textAlign: "center", padding: "40px 0", opacity: 0.7 }}>

@@ -30,12 +30,12 @@ export default function AppearanceStudioView() {
           Appearance Studio (New Design Kit)
         </h2>
       </div>
-      <p className="hint">Personalize the app's themes, density, text and retail animation style. Your device preference is saved automatically.</p>
+      <p className="hint">Theme, density, text and motion • auto-saved on device.</p>
       <h3>3D effects & motion</h3>
       <div className="retail-motion-options">
         {([{id:"cinematic",label:"Cinematic 3D",description:"Floating graphics and staged cards"},{id:"balanced",label:"Balanced",description:"Smooth, lightweight interactions"},{id:"quiet",label:"Minimal motion",description:"Static graphics and fewer effects"}] as const).map(option=><button key={option.id} type="button" className={"btn "+(motion===option.id?"primary":"")} aria-pressed={motion===option.id} onClick={()=>{setMotion(option.id);applyRetailMotion(option.id);}}>{option.label}<span>{option.description}</span></button>)}
       </div>
-      <p className="hint">System reduced-motion preferences override animation effects. The 3D graphics use CSS, not a heavy graphics engine.</p>
+      <p className="hint">System reduced-motion overrides effects. CSS-based 3D.</p>
 
       <div
         className="ds-scope"

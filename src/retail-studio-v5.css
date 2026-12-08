@@ -226,7 +226,7 @@
   .ds-product-editor .modal-head h3 {font-size:16px;}
   .ds-product-editor .modal-actions .btn {flex:1 1 100px!important;}
   .ds-product-editor .field > div:has(>input + button),.ds-product-editor .field > div:has(>select + button) {flex-wrap:nowrap;}
-  .ds-product-editor .field > div > :is(input,select) {width:0;flex:1 1 0!important;min-width:0!important;}
+  .ds-product-editor .field > div:has(>input + button) > input,.ds-product-editor .field > div:has(>select + button) > select {width:0;flex:1 1 0!important;min-width:0!important;}
   .ds-product-editor .field > div > button {flex-shrink:0;}
  }
  @media(min-width:360px) and (max-width:900px){

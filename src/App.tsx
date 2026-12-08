@@ -3972,9 +3972,7 @@ export default function App() {
                 <Plus size={14} /> Buy Used Phone from Customer (New KYC)
               </button>
             </div>
-            <p className="hint" style={{ marginBottom: "14px" }}>
-              Log genuine used phone purchases with Seller ID proof, IMEI tracking, and generate printable Legal Undertaking vouchers.
-            </p>
+            <p className="hint" style={{ marginBottom: "14px" }}>Used-phone purchase, seller ID, IMEI &amp; undertaking.</p>
 
             <div className="table-wrap">
               {db.secondHandKYCs.length === 0 ? (
@@ -4738,9 +4736,7 @@ export default function App() {
                   <div style={{ fontSize: "32px", fontWeight: 800 }}>{inr(todaysSalesTotal)}</div>
                 </div>
               </div>
-              <div className="hint" style={{ marginTop: "14px" }}>
-                Yeh sirf aaj ki bikri ka count aur total hai — profit/margin/cost yahan kabhi nahi dikhta.
-              </div>
+              <div className="hint" style={{ marginTop: "14px" }}>Today's sales only • no cost or profit.</div>
             </div>
           </div>
         );
@@ -4825,9 +4821,7 @@ export default function App() {
             <div className="section-head">
               <h2>Backup, Restore &amp; Standalone HTML Export</h2>
             </div>
-            <p className="hint">
-              You can export your database as JSON, restore backups, or download the self-contained Standalone HTML file that runs locally in any browser offline!
-            </p>
+            <p className="hint">Export, restore or download offline HTML.</p>
 
             <div style={{ display: "flex", gap: "12px", flexWrap: "wrap", marginTop: "16px" }}>
               <button
@@ -4872,10 +4866,10 @@ export default function App() {
                 <Download size={14} /> Download JSON Backup
               </button>
             </div>
-            <p className="hint">Cloud export uses a verified server business checkpoint. It does not include photo files, Auth credentials or project secrets. Keep a separate encrypted copy.</p>
+            <p className="hint">Verified cloud checkpoint. Excludes photos, Auth and secrets. Keep a separate encrypted copy.</p>
             {(!cloudProfile||cloudProfile.role==="owner")&&<EncryptedBackupPanel storeId={cloudProfile?.store_id} profileId={cloudProfile?.id}/>}
             {cloudProfile?.store_id || localStorage.getItem("dsmdh_cloud_identity_seen") ? (
-              <p className="hint">Cloud restore/reset is available only through the controlled operator recovery procedure. A device JSON file cannot overwrite the shared business ledger.</p>
+              <p className="hint">Operator-controlled cloud recovery only. Local JSON cannot overwrite the shared ledger.</p>
             ) : <div style={{marginTop:24}}>
               <label className="hint">Restore a local JSON snapshot:</label><br/>
               <input type="file" accept="application/json" onChange={async(e)=>{
@@ -5040,9 +5034,7 @@ export default function App() {
                       </button>
                     )}
                   </div>
-                  <div className="hint" style={{ marginTop: "4px" }}>
-                    Chhota, saaf logo best rehta hai (jaise square icon). Ye har invoice/receipt ke top par dikhega.
-                  </div>
+                  <div className="hint" style={{ marginTop: "4px" }}>Square logo recommended • printed on receipts.</div>
                 </div>
                 <div className="field">
                   <label>UPI ID (For Instant QR Code on Bills)</label>
@@ -5055,11 +5047,7 @@ export default function App() {
                 <div className="field full">
                   <label>My PIN (personal, this account only)</label>
                   <div className="card" style={{ padding: 12, display: "grid", gap: 8 }}>
-                    <span className="hint" style={{ margin: 0 }}>
-                      Har account (aap, ya har staff) ka apna alag 4-digit PIN hota hai — app dobara khulne par isi
-                      se jaldi unlock hota hai, aapka Cloud email/password baar-baar nahi maangta. Yeh PIN is
-                      device par offline bhi kaam karta hai.
-                    </span>
+                    <span className="hint" style={{ margin: 0 }}>Individual 4-digit device PIN • works offline.</span>
                     {!cloudProfile?.id ? (
                       <span className="hint" style={{ margin: 0, color: "#f59e0b" }}>Pehle Cloud Sign In karein PIN set karne ke liye.</span>
                     ) : (
@@ -5139,9 +5127,7 @@ export default function App() {
                       <div style={{ fontWeight: 700, fontSize: "14px", color: "var(--ink)" }}>
                         📜 Product-Specific Invoice Rules &amp; Feel-Good Quotes (AI-Driven)
                       </div>
-                      <div className="hint" style={{ marginTop: "2px" }}>
-                        Bill par ab sirf wahi rules print hote hain jo customer ne asal mein khareede hain (e.g. tempered glass par sirf glass policies, phone par brand warranty &amp; DOA terms, earphones par testing period). Har invoice par category-matched feel-good line bhi print hoti hai.
-                      </div>
+                      <div className="hint" style={{ marginTop: "2px" }}>Bills include purchased-item policies and a matching quote.</div>
                     </div>
                   </div>
 
@@ -5224,20 +5210,13 @@ export default function App() {
                     value={db.settings.saleCorrectionWindowDays ?? 10}
                     onChange={(e) => setDb({ ...db, settings: { ...db.settings, saleCorrectionWindowDays: Math.max(0, Number(e.target.value)) } })}
                   />
-                  <span className="hint">
-                    Kitne din tak owner ek sale ko edit/cancel kar sakta hai (galti se galat sale hone par). Iske baad
-                    wo sale permanently lock ho jaati hai. Default 10 din.
-                  </span>
+                  <span className="hint">Owner edit/cancel window. Sales lock after expiry (default 10 days).</span>
                 </div>
                 {cloudUser && ownerMode && (
                   <div className="field full">
                     <label>Daily Sales Digest (Telegram)</label>
                     <div className="card" style={{ padding: 12, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-                      <span className="hint" style={{ margin: 0 }}>
-                        Har din raat 9 baje (agar us din koi sale/expense hui ho) AI ek chhota Hinglish summary
-                        banakar aapke connected Telegram par bhej deta hai — kitni sale hui, kaunsa item sabse zyada
-                        bika, aur kitne item low-stock mein hain.
-                      </span>
+                      <span className="hint" style={{ margin: 0 }}>9 PM Telegram summary on days with sales or expenses.</span>
                       <button
                         type="button"
                         className={`btn sm ${aiDigestEnabled ? "primary" : ""}`}
@@ -5315,10 +5294,7 @@ export default function App() {
 
             <AiKeyPoolPanel />
 
-            <p className="hint" style={{ marginTop: "20px" }}>
-              Storage Usage Meter ab "System Status Dashboard" (Owner-only, sidebar mein) ke andar milega — poore
-              system health ke saath ek hi jagah.
-            </p>
+            <p className="hint" style={{ marginTop: "20px" }}>Owner → System Status Dashboard → Storage.</p>
           </div>
         );
 
@@ -5436,7 +5412,7 @@ export default function App() {
                 <div className="icon-wrap"><ShieldAlert size={24} /></div>
                 <h3>Owner Confidential Area</h3>
                 <p>Full access — purchase cost, reports, settings &amp; backups. Passcode protected.</p>
-                <p className="hint" style={{ marginTop: 4 }}>Yeh ek chhota device PIN hai (Settings mein set hota hai) — aapke Cloud account password se alag.</p>
+                <p className="hint" style={{ marginTop: 4 }}>Device PIN, not your cloud password.</p>
                 <div className="gate-warning-strip"><Lock size={12} /> Restricted &amp; Monitored</div>
                 <ArrowRightIcon size={18} className="go-arrow" color="#f87171" />
               </button>
@@ -6780,9 +6756,7 @@ export default function App() {
                       onChange={(e) => setJobForm({ ...jobForm, otherCost: Number(e.target.value) })}
                       placeholder="e.g. 350 for FRP unlock tool / outsourced flashing"
                     />
-                    <div className="hint" style={{ marginTop: "4px" }}>
-                      Spare part cost apne aap add ho jaata hai (agar upar select kiya ho). Yahan sirf extra cost dalein — jaise FRP bypass/unlock tool ka charge, ya bahar se karwaya gaya kaam. Profit = Charge − Spare Part Cost − yeh amount.
-                    </div>
+                    <div className="hint" style={{ marginTop: "4px" }}>Enter extra costs only. Profit = charge − parts − extra costs.</div>
                   </div>
                 )}
               </div>

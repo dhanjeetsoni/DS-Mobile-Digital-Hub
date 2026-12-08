@@ -60,3 +60,13 @@ describe("account-scoped offline catalog", () => {
     expect(getCachedOfflineCatalog(staff)?.length).toBe(1);
   });
 });
+
+describe("offline catalog extended recovery",()=>{
+ it("downloads ten thousand rows in bounded pages and retains prior cache on overflow",async()=>{
+  vi.resetAllMocks();const local=new Map<string,string>();vi.stubGlobal("localStorage",{getItem:(k:string)=>local.get(k)??null,setItem:(k:string,v:string)=>local.set(k,v)});
+  mocks.getSession.mockResolvedValue({data:{session:{user:{id:owner.profileId}}},error:null});const q={select:()=>q,eq:()=>q,order:()=>q,range:mocks.range};mocks.from.mockReturnValue(q);
+  try{mocks.range.mockImplementation(async(from:number)=>({data:Array.from({length:Math.max(0,Math.min(500,10000-from))},(_,i)=>product(from+i)),error:null}));expect(await downloadFullCatalogForOffline(owner)).toMatchObject({success:true,itemCount:10000});expect(mocks.range).toHaveBeenCalledTimes(21);
+  mocks.range.mockImplementation(async(from:number)=>({data:Array.from({length:500},(_,i)=>product(from+i)),error:null}));expect((await downloadFullCatalogForOffline(owner)).success).toBe(false);expect(getOfflineCatalogMeta(owner).itemCount).toBe(10000);
+  }finally{vi.unstubAllGlobals();}
+ });
+});

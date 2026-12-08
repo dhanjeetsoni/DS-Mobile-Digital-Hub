@@ -4741,23 +4741,10 @@ export default function App() {
               <div className="section-head">
                 <h2>Aaj ki Sales</h2>
               </div>
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "1fr 1fr",
-                  gap: "12px",
-                  maxWidth: "480px",
-                }}
-              >
-                <div className="card" style={{ padding: "20px", textAlign: "center" }}>
-                  <div style={{ fontSize: "12px", color: "var(--ink-soft)", marginBottom: "6px" }}>Bills Aaj</div>
-                  <div style={{ fontSize: "32px", fontWeight: 800 }}>{todaysSalesCount}</div>
-                </div>
-                <div className="card" style={{ padding: "20px", textAlign: "center" }}>
-                  <div style={{ fontSize: "12px", color: "var(--ink-soft)", marginBottom: "6px" }}>Total (₹)</div>
-                  <div style={{ fontSize: "32px", fontWeight: 800 }}>{inr(todaysSalesTotal)}</div>
-                </div>
-              </div>
+              <PersonalizedMetrics key={parkedScope+":shift"} scope={parkedScope+":shift"} metrics={[
+                {id:"bills",label:"Bills today",value:String(todaysSalesCount),caption:"Authorized shift invoices",className:"blue"},
+                {id:"sales",label:"Sales today",value:inr(todaysSalesTotal),caption:"Authorized shift total",className:"green"}
+              ]}/>
               <div className="hint" style={{ marginTop: "14px" }}>Today's sales only • no cost or profit.</div>
             </div>
           </div>
@@ -5735,7 +5722,7 @@ export default function App() {
     if(!ownerMode)return ["sell","photoFinder"].includes(item.key);
     return true;
   });
-  const workspaceScope=(cloudProfile?.id||"local")+":"+(ownerMode&&!isStaffIdentity?"owner":"staff");
+  const workspaceScope=JSON.stringify([cloudProfile?.store_id||"local",cloudProfile?.id||"local",ownerMode&&!isStaffIdentity?"owner":"staff"]);
   const allowedRecordRoutes=new Set(allowedRetailTools.map(t=>t.key));
   const privateSearch=ownerMode&&!isStaffIdentity;
   const searchRecords=(query:string)=>findWorkspaceRecords(query,{products:catalogProducts,customers:privateSearch?db.customers:[],sales:privateSearch?visibleSales:[],imei:privateSearch?[...(db.imeiRegistry||[]),...db.products.flatMap(p=>p.units||[])]:[]},allowedRecordRoutes,privateSearch);

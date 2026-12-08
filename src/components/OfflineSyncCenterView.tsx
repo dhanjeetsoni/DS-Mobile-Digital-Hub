@@ -114,8 +114,8 @@ export const OfflineSyncCenterView: React.FC<OfflineSyncCenterViewProps> = ({
           </div>
           <p style={{ fontSize: "12px", color: "var(--text-muted, #94a3b8)", margin: "4px 0 0 0" }}>
             {isOnline
-              ? "Network available. Check cloud status and pending operations below."
-              : "Offline Mode Active: Internet band hone par bhi billing aur Xerox full speed me chalega."}
+              ? "Network available • check sync status."
+              : "Offline • pending operations need sync."}
           </p>
         </div>
 
@@ -123,7 +123,7 @@ export const OfflineSyncCenterView: React.FC<OfflineSyncCenterViewProps> = ({
           <button
             className="btn primary"
             onClick={handleManualSync}
-            disabled={isSyncing}
+            disabled={isSyncing||!isOnline||!onSyncNow}
             style={{
               fontSize: "12px",
               padding: "8px 14px",
@@ -133,7 +133,7 @@ export const OfflineSyncCenterView: React.FC<OfflineSyncCenterViewProps> = ({
             }}
           >
             <RefreshCw size={14} className={isSyncing ? "spin" : ""} />
-            <span>{isSyncing ? "Syncing..." : "Sync Cloud Now"}</span>
+            <span>{isSyncing ? "Syncing..." : "Sync now"}</span>
           </button>
           <button
             className="btn"

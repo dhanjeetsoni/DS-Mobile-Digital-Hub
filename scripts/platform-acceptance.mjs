@@ -147,6 +147,18 @@ try{
        assert.deepEqual(await nav.getByRole("button").allTextContents(),["Sell","Add Stock","Stock","Alerts","Sales"]);
        for(const [label,key] of [["Sell","sell"],["Stock","products"],["Alerts","lowstock"],["Sales","salesToday"]]){
         await nav.getByRole("button",{name:label,exact:true}).click();await p.locator('#page[data-current-page="'+key+'"]').waitFor();
+        if(key==="salesToday"){
+         await p.getByRole("button",{name:"Customize dashboard",exact:true}).click();
+         await p.getByRole("button",{name:"Hide Bills today",exact:true}).click();
+         await p.getByRole("button",{name:"Done",exact:true}).click();
+         assert.equal(await p.locator('[data-metric-id="bills"]').count(),0);
+         assert.equal(await p.locator('[data-metric-id="cash"],[data-metric-id="due"],[data-metric-id="repairs"]').count(),0);
+         await p.getByRole("button",{name:"Customize dashboard",exact:true}).click();
+         await p.getByRole("button",{name:"Reset layout",exact:true}).click();
+         await p.getByRole("button",{name:"Done",exact:true}).click();
+         assert.equal(await p.locator('[data-metric-id="bills"]').count(),1);
+         results.push({platform,role,feature:"staff-safe-dashboard",status:"functional"});
+        }
         results.push({platform,role,feature:key,status:"rendered"});
         await checkMobileLayout(p,"staff-"+key);
        }
@@ -210,6 +222,21 @@ try{
        const geom=await p.evaluate(()=>({w:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,text:document.querySelector("#page").innerText.trim().length}));
        assert(geom.text>0&&geom.scroll<=geom.w+1,"Broken platform route "+platform+"/"+key+" "+JSON.stringify(geom));
        if(mobile)await checkMobileLayout(p,"manager-"+key);
+       if(mobile){
+        const popupTriggers={jobs:/New Repair Ticket/,supplierKhata:/Add New Supplier \/ Distributor/,expShop:/Record Shop Expense/};
+        const name=popupTriggers[key];
+        if(name){
+         await p.getByRole("button",{name}).first().click();
+         const dialog=p.locator(".overlay .modal:visible,.modal-backdrop .modal:visible,.modal-backdrop .modal-content:visible").last();
+         await dialog.waitFor();
+         await checkMobileLayout(p,"manager-popup-"+key,true);
+         await p.screenshot({path:"visual-review/platforms/"+platform+"-popup-"+key+".png",animations:"disabled"});
+         const cancel=dialog.getByRole("button",{name:"Cancel",exact:true});
+         if(await cancel.count())await cancel.first().click();else await dialog.locator(".modal-head button").last().click();
+         await dialog.waitFor({state:"hidden"});
+         results.push({platform,role,feature:"popup-"+key,status:"functional"});
+        }
+       }
        results.push({platform,role,feature:key,status:"rendered"});
       }
       await p.screenshot({path:"visual-review/platforms/"+platform+"-manager.png",animations:"disabled"});

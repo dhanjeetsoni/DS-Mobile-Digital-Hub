@@ -20,7 +20,7 @@ interface ProductThumbProps {
 // placeholder icon when a product has no photo yet (older items added
 // before this feature existed). Click to view full-size (or a gallery, when
 // more than one photo was provided for this product).
-export const ProductThumb: React.FC<ProductThumbProps> = ({ photo, photos, name, size = 44, fullSize=false }) => {
+export const ProductThumb: React.FC<ProductThumbProps> = React.memo(({ photo, photos, name, size = 44, fullSize=false }) => {
   const [open, setOpen] = useState(false);
   const [index, setIndex] = useState(0);
 
@@ -113,4 +113,4 @@ export const ProductThumb: React.FC<ProductThumbProps> = ({ photo, photos, name,
       )}
     </>
   );
-};
+});

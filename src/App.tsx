@@ -3483,10 +3483,10 @@ export default function App() {
         const sellSlice=boundedPage<Product>(filteredProds,sellPage,60);
         return (
           <>
-          <RetailHero kind="sell" title="New sale" subtitle="Search, scan, add items and create a customer invoice." detail={`${filteredProds.length} available items · ${cart.reduce((n,i)=>n+i.qty,0)} in cart`} onPrimary={()=>setIsCameraScannerOpen(true)} primaryLabel="Scan item"/>
-          <div className="grid cols-2" style={{ alignItems: "flex-start", gap: "16px" }}>
+          <RetailHero kind="sell" title="Your selling store" subtitle="Find products, add them to the customer’s cart and create a bill." detail={`${filteredProds.length} available items · ${cart.reduce((n,i)=>n+i.qty,0)} in cart`} onPrimary={()=>setIsCameraScannerOpen(true)} primaryLabel="Scan item"/>
+          <div className="grid cols-2 seller-marketplace" style={{ alignItems: "flex-start", gap: "16px" }}>
             {/* Catalog Selection */}
-            <div className="section">
+            <div className="section seller-catalog">
               <div className="section-head">
                 <h2>Product Catalog</h2>
                 <button className="btn sm" onClick={() => setIsCameraScannerOpen(true)}>
@@ -3495,7 +3495,7 @@ export default function App() {
               </div>
 
               {/* 1-Tap Category Filter Chips */}
-              <div className="hscroll-fade" style={{ display: "flex", gap: "6px", overflowX: "auto", paddingBottom: "8px", marginBottom: "8px" }}>
+              <div className="hscroll-fade seller-categories" style={{ display: "flex", gap: "6px", overflowX: "auto", paddingBottom: "8px", marginBottom: "8px" }}>
                 {CATEGORY_TABS.map((cat) => {
                   // While actively searching, results span every category
                   // (see filteredProds above) -- show "ALL" as the visually
@@ -3527,9 +3527,10 @@ export default function App() {
                 })}
               </div>
 
-              <div className="searchbar">
-                <input
-                  placeholder="🔍 Type product name, brand, model, SKU or scan IMEI..."
+              <div className="searchbar seller-search">
+                <Search size={20} aria-hidden="true"/>
+                <input aria-label="Search products to sell"
+                  placeholder="Search products, brand, model, SKU or IMEI"
                   value={sellSearchQuery}
                   onChange={(e) => setSellSearchQuery(e.target.value)}
                   autoFocus
@@ -3537,7 +3538,7 @@ export default function App() {
               </div>
 
               <RetailPageNav page={sellSlice} onChange={setSellPage} label="POS catalog"/>
-              <div style={{ maxHeight: "420px", overflowY: "auto" }}>
+              <div className="seller-product-grid">
                 {filteredProds.length === 0 ? (
                   <div className="empty">No in-stock products found matching query.</div>
                 ) : (
@@ -3558,34 +3559,35 @@ export default function App() {
                         (p.barcode || "").toLowerCase().includes(sellSearchQuery.toLowerCase())
                       );
                     return (
-                    <div key={p.id} className="cart-line">
-                      <div className="nm">
-                        <b>{p.name}</b> <span className="hint">({p.category})</span>
+                    <article key={p.id} className="seller-product product-card">
+                      <div className="product-card-photo"><ProductThumb photo={p.photo} photos={p.photos} name={p.name} fullSize/>{p.photoIsAiGenerated && <span className="seller-ai-label">AI Photo</span>}</div>
+                      <div className="seller-product-copy">
+                        <div className="product-card-name">{p.name}</div><div className="product-card-sub">{[p.brand,p.category].filter(Boolean).join(" · ")}</div>
                         {isAiOnlyMatch && (
                           <span className="hint" style={{ marginLeft: "6px", color: "var(--glow)", fontWeight: 600 }} title="Keyword se match nahi hua, lekin AI ko lagta hai ye relevant hai (jaise compatible model list mein)">
                             🤖 AI match
                           </span>
                         )}
                         <div className="hint">
-                          Stock: <b style={{ color: stockOf(p) <= p.minStock ? "var(--red)" : "inherit" }}>{stockOf(p)}</b> • {inr(p.sellingPrice)}
+                          <span className="seller-price">{inr(p.sellingPrice)}</span> {p.mrp && p.mrp>p.sellingPrice ? <s className="product-card-mrp">{inr(p.mrp)}</s>:null}<br/>Stock: <b style={{ color: stockOf(p) <= p.minStock ? "var(--red)" : "var(--green)" }}>{stockOf(p)}</b>
                           {p.warrantyEnabled ? ` • ${p.warrantyMonths}m Warranty` : ""}
                         </div>
                       </div>
-                      <div style={{ display: "flex", gap: "6px" }}>
+                      <div className="seller-product-actions">
                         {!ownerMode && (
                           <button
                             className="btn sm ghost"
-                            title="Confidential Price maangein (Owner approval zaroori)"
+                            aria-label="Request confidential price" title="Confidential Price maangein (Owner approval zaroori)"
                             onClick={() => setConfidentialPriceProduct(p)}
                           >
                             🔒
                           </button>
                         )}
-                        <button className="btn sm primary" onClick={() => addToCart(p)}>
-                          + Add to Bill
+                        <button className="btn sm primary seller-add" onClick={() => addToCart(p)}>
+                          <Plus size={15}/> Add to Bill
                         </button>
                       </div>
-                    </div>
+                    </article>
                     );
                   })
                 )}

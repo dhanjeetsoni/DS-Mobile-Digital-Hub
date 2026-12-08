@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { Sparkles, RefreshCw, AlertCircle } from "lucide-react";
 import { Database } from "../types";
 import { getBusinessInsights, getStaffAdvice } from "../utils/aiInsights";
+import {todayStr as localToday} from "../utils/fifoEngine";
 import { round2 } from "../utils/indianCurrency";
 
 interface AiAdviceCardProps {
@@ -20,8 +21,8 @@ export const AiAdviceCard: React.FC<AiAdviceCardProps> = ({ db, ownerMode }) => 
   const [advice, setAdvice] = useState("");
   const [error, setError] = useState("");
 
-  const monthKey = new Date().toISOString().slice(0, 7);
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = localToday();
+  const monthKey = todayStr.slice(0,7);
 
   const lowStockProducts = db.products
     .filter((p) => p.stock <= p.minStock)
@@ -31,7 +32,8 @@ export const AiAdviceCard: React.FC<AiAdviceCardProps> = ({ db, ownerMode }) => 
   const topProductQty: Record<string, number> = {};
   db.sales.filter(s=>s.status!=="Cancelled").forEach((s) => {
     s.items.forEach((i) => {
-      topProductQty[i.name] = (topProductQty[i.name] || 0) + i.qty;
+      if(i.isGift||i.isService)return;
+      topProductQty[i.name] = (topProductQty[i.name] || 0) + Math.max(0,i.qty-(i.returnedQty||0));
     });
   });
   const topSellingProducts = Object.entries(topProductQty)
@@ -106,8 +108,8 @@ export const AiAdviceCard: React.FC<AiAdviceCardProps> = ({ db, ownerMode }) => 
           </h2>
           <span style={{ fontSize: "11.5px", color: "var(--ink-soft)" }}>
             {ownerMode
-              ? "Is mahine ka hisaab, byaj savings aur reorder suggestions"
-              : "Aaj sales badhane ke liye kya karein — AI se puchein"}
+              ? "Monthly business insights"
+              : "Today’s counter suggestions"}
           </span>
         </div>
         <button className="btn primary sm" onClick={handleClick} disabled={loading}>
@@ -116,6 +118,7 @@ export const AiAdviceCard: React.FC<AiAdviceCardProps> = ({ db, ownerMode }) => 
         </button>
       </div>
 
+      {!advice&&!loading&&lowStockProducts.length>0&&<div className="hint">Stock check: {lowStockProducts.slice(0,2).map(p=>p.name+" ("+p.stock+")").join(" · ")}</div>}
       {error && (
         <div className="alert red">
           <AlertCircle size={14} />

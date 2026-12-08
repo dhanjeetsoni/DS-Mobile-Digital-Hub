@@ -1,0 +1,5 @@
+import {it,expect} from "vitest";
+import {nextExpenseDate,recurringDue} from "./recurringExpense";
+import type {Expense} from "../types";
+it("keeps end-of-month anchor and weekly cadence",()=>{expect(nextExpenseDate("2026-01-31","2026-01-31","monthly")).toBe("2026-02-28");expect(nextExpenseDate("2026-01-31","2026-02-28","monthly")).toBe("2026-03-31");expect(nextExpenseDate("2026-01-31","2026-01-31","weekly")).toBe("2026-02-07");expect(nextExpenseDate("2026-02-30","2026-02-30","weekly")).toBeNull();});
+it("only exposes next unrecorded due draft and never posts an expense",()=>{const source={id:"rent",date:"2026-01-31",description:"Rent",amount:500,method:"Cash",recurringFrequency:"monthly"} as Expense;const paid={...source,id:"feb",recurringFrequency:undefined,recurringSourceId:"rent",recurringDueDate:"2026-02-28"};expect(recurringDue([source],"2026-02-27")).toEqual([]);expect(recurringDue([source],"2026-02-28")[0].due).toBe("2026-02-28");expect(recurringDue([source,paid],"2026-02-28")).toEqual([]);expect(recurringDue([source,paid],"2026-03-31")[0].due).toBe("2026-03-31");});

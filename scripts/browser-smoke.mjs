@@ -293,10 +293,14 @@ try{
    },{names,expected});
    for(const token of verified)assert(token.actual&&token.actual===token.expected,"Palette mismatch "+id+"/"+mode+": "+JSON.stringify(token));
    await directory.screenshot({path:"visual-review/theme-"+id+"-"+mode.toLowerCase()+".png",animations:"disabled"});
+   for(const [label,value] of [["Spacious","roomy"],["Comfortable","cosy"],["Compact","compact"]]){
+    await directory.getByRole("radio",{name:label,exact:true}).click();assert.equal(await directory.locator("html").getAttribute("data-density"),value);
+    const size=await directory.evaluate(()=>({w:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth}));assert(size.scroll<=size.w+1,"Theme density overflow "+id+"/"+mode+"/"+value);
+   }
    console.log("PASS rendered palette:",id,mode,JSON.stringify(verified.map(v=>v.actual)));
   }
  }
- console.log("PASS all 22 light/dark palettes and global tool search");
+ console.log("PASS all 66 theme/density combinations and global tool search");
  for(const [label,value] of [["Spacious","roomy"],["Comfortable","cosy"],["Compact","compact"]]){
   await directory.getByRole("radio",{name:label,exact:true}).click();
   assert.equal(await directory.locator("html").getAttribute("data-density"),value);
@@ -438,6 +442,11 @@ try{
  console.log("PASS landscape and short viewport smoke");
  writeFileSync("visual-review/compact-mobile-routes.json",JSON.stringify(mobileRouteAudit,null,2));
  console.log("PASS compact Android owner route renders:",mobileRouteAudit.length);
+ for(const [width,height] of [[768,1024],[1024,768],[1280,720],[1920,1080]]){
+  await directory.setViewportSize({width,height});
+  for(const key of ["dashboard","sell","products"]){await directory.getByRole("button",{name:"Open global tool search"}).click();await directory.getByRole("textbox",{name:"Find a tool"}).fill(key);await directory.locator(`[data-command-key="${key}"]`).click();await directory.locator(`#page[data-current-page="${key}"]`).waitFor();const g=await directory.evaluate(()=>({w:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth}));assert(g.scroll<=g.w+1,"Resolution overflow "+width+"/"+key);await directory.screenshot({path:`visual-review/resolution-${width}-${key}.png`,animations:"disabled"});}
+ }
+ await directory.setViewportSize({width:1440,height:900});
  for(const key of ["dashboard","sell"]){
   await search.fill(key);await directory.locator('[data-tool-key="'+key+'"]').click();
   await directory.locator('#page[data-current-page="'+key+'"]').waitFor();

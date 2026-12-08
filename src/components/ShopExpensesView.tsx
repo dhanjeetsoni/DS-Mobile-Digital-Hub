@@ -1,7 +1,8 @@
-import React, { useState } from "react";
+import React, { useState,useRef } from "react";
 import { DollarSign, Plus, CheckCircle2, Search, Trash2, Calendar, Tag } from "lucide-react";
 import { Database, Expense } from "../types";
 import { inr } from "../utils/indianCurrency";
+import {recurringDue} from "../utils/recurringExpense";
 import { todayStr, uid } from "../utils/fifoEngine";
 
 interface ShopExpensesViewProps {
@@ -31,6 +32,8 @@ export const ShopExpensesView: React.FC<ShopExpensesViewProps> = ({
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("ALL");
+  const [recurringDraft,setRecurringDraft]=useState<{sourceId:string;due:string}|null>(null);
+  const saving=useRef(false);
 
   // Form State
   const [expenseDate, setExpenseDate] = useState(todayStr());
@@ -40,6 +43,7 @@ export const ShopExpensesView: React.FC<ShopExpensesViewProps> = ({
   const [paymentMethod, setPaymentMethod] = useState("Cash");
 
   const shopExpenses = db.expenses?.shop || [];
+  const dueDrafts=recurringDue(shopExpenses,todayStr());
   const totalShopExpenses = shopExpenses.reduce((a, e) => a + e.amount, 0);
 
   const thisMonthExpenses = shopExpenses
@@ -48,11 +52,14 @@ export const ShopExpensesView: React.FC<ShopExpensesViewProps> = ({
 
   const handleAddExpense = (e: React.FormEvent) => {
     e.preventDefault();
+    if(saving.current)return;
+    if(recurringDraft&&!recurringDue(shopExpenses,todayStr()).some(x=>x.source.id===recurringDraft.sourceId&&x.due===recurringDraft.due)){toast("This scheduled draft is no longer due. Refresh the expense list.","amber");return;}
     if (!Number.isFinite(amount) || amount <= 0 || amount > 1000000000 || Math.abs(Math.round(amount*100)-amount*100)>0.00001) {
       toast("Sahi expense amount daalein", "red");
       return;
     }
 
+    saving.current=true;
     const newExpense: Expense = {
       id: uid("exp_shop"),
       date: expenseDate,
@@ -60,6 +67,7 @@ export const ShopExpensesView: React.FC<ShopExpensesViewProps> = ({
       description: description || category,
       amount,
       method: paymentMethod,
+      ...(recurringDraft?{recurringSourceId:recurringDraft.sourceId,recurringDueDate:recurringDraft.due}:{})
     };
 
     if (!db.expenses) {
@@ -72,7 +80,7 @@ export const ShopExpensesView: React.FC<ShopExpensesViewProps> = ({
     db.expenses.shop.push(newExpense);
     onUpdate();
     toast(`Recorded expense: ${inr(amount)} for ${category}`, "green");
-    setIsAddModalOpen(false);
+    setIsAddModalOpen(false);setRecurringDraft(null);
 
     // Reset
     setDescription("");
@@ -80,7 +88,7 @@ export const ShopExpensesView: React.FC<ShopExpensesViewProps> = ({
   };
 
   const repeatExpense = (expense: Expense) => {
-    setExpenseDate(todayStr());setCategory(expense.category || EXPENSE_CATEGORIES[0]);setDescription(expense.description || "");setAmount(expense.amount);setPaymentMethod(expense.method.startsWith("Cash")?"Cash":expense.method);setIsAddModalOpen(true);
+    saving.current=false;setRecurringDraft(null);setExpenseDate(todayStr());setCategory(expense.category || EXPENSE_CATEGORIES[0]);setDescription(expense.description || "");setAmount(expense.amount);setPaymentMethod(expense.method.startsWith("Cash")?"Cash":expense.method);setIsAddModalOpen(true);
   };
   const handleDeleteExpense = (id: string) => {
     if (confirm("Pakka is expense record ko delete karna hai?")) {
@@ -134,11 +142,12 @@ export const ShopExpensesView: React.FC<ShopExpensesViewProps> = ({
               Rent, wages, utilities &amp; operating costs
             </span>
           </div>
-          <button className="btn primary sm" onClick={() => {setExpenseDate(todayStr());setCategory(EXPENSE_CATEGORIES[0]);setDescription("");setAmount(0);setPaymentMethod("Cash");setIsAddModalOpen(true);}}>
+          <button className="btn primary sm" onClick={() => {saving.current=false;setRecurringDraft(null);setExpenseDate(todayStr());setCategory(EXPENSE_CATEGORIES[0]);setDescription("");setAmount(0);setPaymentMethod("Cash");setIsAddModalOpen(true);}}>
             <Plus size={14} /> + Record Shop Expense
           </button>
         </div>
 
+        {dueDrafts.length>0&&<div className="section"><div className="section-head"><h2>Recurring expenses due ({dueDrafts.length})</h2></div>{dueDrafts.map(({source,due})=><div className="ds-inline-filter" key={source.id}><span>{source.description} · {due} · {inr(source.amount)}</span><button type="button" className="btn sm" onClick={()=>{repeatExpense(source);setRecurringDraft({sourceId:source.id,due});}}>Review payment</button></div>)}<p className="hint">Scheduled drafts only; no automatic cash deduction.</p></div>}
         {/* Filter Bar */}
         <div style={{ display: "flex", gap: "10px", alignItems: "center", marginBottom: "14px", flexWrap: "wrap" }}>
           <select
@@ -193,6 +202,7 @@ export const ShopExpensesView: React.FC<ShopExpensesViewProps> = ({
                     <td><b style={{ color: "var(--red)" }}>{inr(e.amount)}</b></td>
                     <td>
                       <button type="button" className="btn sm" onClick={()=>repeatExpense(e)}>Repeat</button>
+                      {!e.recurringSourceId&&<select aria-label={"Repeat schedule for "+e.description} value={e.recurringFrequency||""} onChange={ev=>{const frequency=ev.target.value;e.recurringFrequency=frequency==="weekly"||frequency==="monthly"?frequency:undefined;onUpdate();}}><option value="">No schedule</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option></select>}
                       <button
                         className="btn sm danger"
                         onClick={() => handleDeleteExpense(e.id)}
@@ -210,10 +220,10 @@ export const ShopExpensesView: React.FC<ShopExpensesViewProps> = ({
 
       {/* Add Expense Modal */}
       {isAddModalOpen && (
-        <div className="overlay">
-          <div className="modal">
+        <div className="overlay show">
+          <div className="modal" role="dialog" aria-label="Record shop expense">
             <div className="modal-head">
-              <h3>💸 Record Shop Expense</h3>
+              <h3>{recurringDraft?"Review scheduled expense":"Record Shop Expense"}</h3>
               <button onClick={() => setIsAddModalOpen(false)}>✕</button>
             </div>
 

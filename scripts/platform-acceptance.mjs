@@ -157,9 +157,16 @@ try{
        const details=p.locator(".ds-product-editor details.ds-optional-details");
        assert.equal(await details.count(),1,"Optional product tools must remain available");
        assert.equal(await details.evaluate(el=>el.open),false,"Advanced fields must start collapsed");
+       const editor=p.locator(".ds-product-editor");
+       const photoHeight=await editor.locator(".ds-product-photo-empty").evaluate(el=>el.getBoundingClientRect().height);
+       assert(photoHeight<=140,"Empty photo area too tall: "+photoHeight);
+       const collapsedHeight=await editor.evaluate(el=>el.scrollHeight);
        await details.locator("summary").click();
        assert.equal(await details.evaluate(el=>el.open),true);
        assert.equal(await details.getByText("Specifications",{exact:true}).count(),1);
+       const expandedHeight=await editor.evaluate(el=>el.scrollHeight);
+       assert(expandedHeight>collapsedHeight,"Optional details did not reduce form scroll height");
+       results.push({platform,role,feature:"compact-product-entry",photoHeight,collapsedHeight,expandedHeight,status:"functional"});
        await checkMobileLayout(p,"staff-add-stock-expanded",true);
        await details.locator("summary").click();
        assert.equal(await details.evaluate(el=>el.open),false);

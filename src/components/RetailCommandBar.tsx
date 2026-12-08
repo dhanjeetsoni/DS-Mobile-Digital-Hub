@@ -14,6 +14,7 @@ export function RetailCommandBar({tools,currentPage,onNavigate,scope="local",fin
  const close=()=>{setOpen(false);setQuery("");requestAnimationFrame(()=>opener.current?.focus());};
  useEffect(()=>{const key=(e:KeyboardEvent)=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"&&!document.querySelector(".modal")){e.preventDefault();setOpen(v=>!v);setQuery("");}};window.addEventListener("keydown",key);return()=>window.removeEventListener("keydown",key);},[]);
  useEffect(()=>{if(open)input.current?.focus();},[open]);
+ useEffect(()=>{setPins(readPins(scope));setRecent([]);setOpen(false);setQuery("");},[scope]);
  useEffect(()=>{if(currentPage)setRecent(old=>[currentPage,...old.filter(k=>k!==currentPage)].slice(0,8));},[currentPage]);
  const normalized=query.trim().toLowerCase();
  const results=[...tools].sort((a,b)=>Number(pins.includes(b.key))-Number(pins.includes(a.key))||Number(recent.includes(b.key))-Number(recent.includes(a.key))).filter(t=>!normalized||t.label.toLowerCase().includes(normalized)||t.key.toLowerCase().includes(normalized));
@@ -23,7 +24,7 @@ export function RetailCommandBar({tools,currentPage,onNavigate,scope="local",fin
  const pin=(key:string)=>{const next=pins.includes(key)?pins.filter(k=>k!==key):[...pins,key].slice(0,20);setPins(next);try{localStorage.setItem(PIN_KEY+":"+scope,JSON.stringify(next));}catch{}};
  return <div className="retail-command-bar">
    <div className="retail-page-title"><span>WORKSPACE</span><strong>{active?.label||"Counter"}</strong></div>
-   <button type="button" ref={opener} className="retail-command-trigger" aria-label="Open global tool search" onClick={()=>{setOpen(true);setQuery("");}}><Search size={18}/><span>Search products, invoices and tools</span><kbd>Ctrl K</kbd></button>
+   <button type="button" ref={opener} className="retail-command-trigger" aria-label="Open global tool search" onClick={()=>{setOpen(true);setQuery("");}}><Search size={18}/><span>Search tools & records</span><kbd>Ctrl K</kbd></button>
    <button type="button" className="retail-theme-toggle" aria-label={mode==="light"?"Switch to dark mode":"Switch to light mode"} onClick={toggle}>{mode==="light"?<Moon size={19}/>:<Sun size={19}/>}</button>
    {open&&<div className="retail-command-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)close();}}>
     <div ref={dialog} className="retail-command-dialog" role="dialog" aria-modal="true" aria-label="Global tool search" onKeyDown={e=>{

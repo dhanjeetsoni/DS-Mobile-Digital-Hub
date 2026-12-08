@@ -70,8 +70,14 @@ for(const role of ["staff","manager"]){
   assert(socket,"Debug WebView CDP socket unavailable");
   adb("forward","tcp:9222","localabstract:"+socket);
   browser=await chromium.connectOverCDP("http://127.0.0.1:9222",{noDefaults:true});
-  ctx=browser.contexts()[0];assert(ctx);
-  p=ctx.pages()[0];assert(p,"Native WebView page missing");
+  // The DevTools socket can appear before the WebView page target.
+  for(let i=0;i<60;i++){
+   ctx=browser.contexts()[0];
+   p=ctx?.pages().find(page=>/^https?:\/\/(tauri\.localhost|localhost)(:\d+)?(\/|$)/.test(page.url()));
+   if(p)break;
+   await new Promise(r=>setTimeout(r,500));
+  }
+  assert(ctx&&p,"Native WebView app page missing after startup wait");
   const url=new URL(p.url()).origin;
   assert(/^https?:\/\/(tauri\.localhost|localhost)(:\d+)?$/.test(url),"Unexpected native origin "+url);
     let signInCount=0,hasPin=false,disabled=false;const unexpected=[],errors=[],rpcCalls=[];
@@ -179,9 +185,16 @@ for(const role of ["staff","manager"]){
        const details=p.locator(".ds-product-editor details.ds-optional-details");
        assert.equal(await details.count(),1,"Optional product tools must remain available");
        assert.equal(await details.evaluate(el=>el.open),false,"Advanced fields must start collapsed");
+       const editor=p.locator(".ds-product-editor");
+       const photoHeight=await editor.locator(".ds-product-photo-empty").evaluate(el=>el.getBoundingClientRect().height);
+       assert(photoHeight<=140,"Empty photo area too tall: "+photoHeight);
+       const collapsedHeight=await editor.evaluate(el=>el.scrollHeight);
        await details.locator("summary").click();
        assert.equal(await details.evaluate(el=>el.open),true);
        assert.equal(await details.getByText("Specifications",{exact:true}).count(),1);
+       const expandedHeight=await editor.evaluate(el=>el.scrollHeight);
+       assert(expandedHeight>collapsedHeight,"Optional details did not reduce form scroll height");
+       results.push({platform,role,feature:"compact-product-entry",photoHeight,collapsedHeight,expandedHeight,status:"functional"});
        await checkMobileLayout(p,"staff-add-stock-expanded",true);
        await details.locator("summary").click();
        assert.equal(await details.evaluate(el=>el.open),false);

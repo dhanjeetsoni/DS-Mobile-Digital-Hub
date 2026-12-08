@@ -1,5 +1,6 @@
 import {stockDraftError} from "../utils/counterValidation";
-import React, { useRef, useState } from "react";
+import {findLikelyDuplicate} from "../utils/quickCounter";
+import React, { useRef, useState, useMemo } from "react";
 import { Sparkles, Upload, CheckCircle2, AlertCircle, X, Plus, RefreshCw, Barcode, ShieldCheck, Search, FileText } from "lucide-react";
 import { Database, Product, StockBatch } from "../types";
 import { uid, genSku, genBarcode, todayStr } from "../utils/fifoEngine";
@@ -121,6 +122,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   // stops offering — it should help before a choice is made, never fight
   // a choice that's already been made.
   const [categoryTouched, setCategoryTouched] = useState(false);
+  const duplicate=useMemo(()=>findLikelyDuplicate(db.products,{name,brand,category}),[db.products,name,brand,category]);
   const [isAddingCategory, setIsAddingCategory] = useState(false);
   const [newCategoryInput, setNewCategoryInput] = useState("");
   const [compatibleModels, setCompatibleModels] = useState<string[]>([]);
@@ -1007,6 +1009,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                   required
                   toast={toast}
                 />
+                {duplicate&&<div className="hint" role="status" style={{color:"var(--amber)"}}>Similar item exists. Check stock before adding.</div>}
               </div>
 
               <div className="field">

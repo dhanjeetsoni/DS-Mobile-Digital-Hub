@@ -270,7 +270,7 @@ export const XeroxGrid: React.FC<XeroxGridProps> = ({ db, onUpdate, toast, owner
               style={{ width: "170px", padding: "4px 8px", borderRadius: "6px", border: "1px solid var(--line)" }}
             />
             <span className="hint">
-              Khaali chhodne par service ka set default cost (agar Manage Rates mein hai) use hoga, warna ₹0 — profit poora amount maana jayega.
+              Blank = default cost, or ₹0.
             </span>
           </div>
         )}
@@ -430,7 +430,7 @@ export const XeroxGrid: React.FC<XeroxGridProps> = ({ db, onUpdate, toast, owner
             </div>
 
             <p className="hint" style={{ marginBottom: "12px" }}>
-              Yahan se price badlein, naya product/service jodein, icon ya category badlein, ya hata dein. Save karte hi staff ko naye rates 1-Tap grid par turant dikhenge.
+              Manage service rates, icons and categories. Saved rates apply to staff.
             </p>
 
             <div className="table-wrap" style={{ maxHeight: "360px", overflowY: "auto" }}>

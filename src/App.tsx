@@ -994,6 +994,8 @@ export default function App() {
 
   // Repair ticket states
   const [isJobModalOpen, setIsJobModalOpen] = useState(false);
+  const [repairQuery,setRepairQuery]=useState("");
+  const [repairStatusFilter,setRepairStatusFilter]=useState("all");
   // AI first-look diagnosis for the "Reported Issue" text with rich diagnostics & bench checklist
   const [jobAiDiagnosis, setJobAiDiagnosis] = useState<{ loading: boolean; text: string; detailed?: DetailedRepairDiagnostics; error: string }>({ loading: false, text: "", error: "" });
   const [jobForm, setJobForm] = useState({
@@ -4447,7 +4449,9 @@ export default function App() {
       case "customerDirectory":
         return <><CustomerShareStudio settings={db.settings} products={catalogProducts}/><CustomerDirectoryView key={customerFocusRevision} db={db} toast={showToast} focusCustomerId={focusCustomerId} /></>;
 
-      case "jobs":
+      case "jobs": {
+        const steps=["Received","In Progress","Ready","Delivered"];
+        const repairRows=db.jobs.filter(j=>(repairStatusFilter==="all"||j.status===repairStatusFilter)&&[j.jobNo,j.customerName,j.phone,j.device,j.issue].join(" ").toLowerCase().includes(repairQuery.trim().toLowerCase()));
         return (
           <div>
             <div className="section">
@@ -4466,8 +4470,10 @@ export default function App() {
                 </div>
               </div>
 
+              <div className="ds-inline-filter"><input aria-label="Search repairs" placeholder="Ticket, customer, phone or device" value={repairQuery} onChange={e=>setRepairQuery(e.target.value)}/><select aria-label="Filter repair status" value={repairStatusFilter} onChange={e=>setRepairStatusFilter(e.target.value)}><option value="all">All statuses</option>{steps.map(s=><option key={s}>{s}</option>)}</select></div>
+              {repairRows.length===0&&<div className="empty">No matching repairs.</div>}
               <div className="grid cols-3" style={{ gap: "12px" }}>
-                {db.jobs.map((j) => (
+                {repairRows.map((j) => (
                   <div key={j.id} className="job-card">
                     <div className="jc-head">
                       <div>
@@ -4476,6 +4482,7 @@ export default function App() {
                       </div>
                       <span className={`badge ${j.status === "Delivered" ? "ok" : "partial"}`}>{j.status}</span>
                     </div>
+                    <div className="ds-repair-progress" aria-label={"Current repair stage: "+j.status}>{steps.map(step=><span key={step} className={step===j.status?"current":""} aria-current={step===j.status?"step":undefined}>{step}</span>)}</div>
                     {j.serviceType && (
                       <span className="badge" style={{ background: "var(--red-light, #fee2e2)", color: "var(--red, #dc2626)", marginTop: "6px", display: "inline-block" }}>
                         🔓 {MOBILE_LOCK_SERVICES.find((s) => s.key === j.serviceType)?.label || "Unlock Service"}
@@ -4526,6 +4533,7 @@ export default function App() {
           </div>
         );
 
+      }
       case "gallaClosing":
         return (
           <div>

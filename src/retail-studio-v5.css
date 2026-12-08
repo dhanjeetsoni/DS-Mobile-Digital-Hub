@@ -263,3 +263,5 @@
 }
 
 @media screen {.ds-inline-filter{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0 12px;}.ds-inline-filter input{flex:1 1 160px;min-width:0;max-width:100%;}.ds-inline-filter button{flex-shrink:0;}@media(max-width:900px){.ds-inline-filter button{min-height:44px;}}}
+
+@media screen {.ds-repair-progress{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;margin:8px 0;}.ds-repair-progress span{font-size:10px;padding:5px 2px;border-top:3px solid var(--line);overflow-wrap:anywhere;text-align:center;}.ds-repair-progress span.current{border-color:var(--brand);color:var(--ink);font-weight:800;}.ds-inline-filter select{max-width:100%;min-width:0;}}

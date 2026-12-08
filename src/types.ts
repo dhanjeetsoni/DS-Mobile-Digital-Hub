@@ -498,6 +498,7 @@ export interface RepairJob {
   otherCostNote?: string;
   laborProfit?: number;
   costEditedAt?: string;
+  statusHistory?:{from:RepairJob["status"];to:RepairJob["status"];at:string}[];
   deliveredDate?: string;
   deliveryPaymentMethod?: string;
   deliveryNotes?: string;

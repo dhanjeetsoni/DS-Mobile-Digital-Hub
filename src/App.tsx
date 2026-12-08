@@ -17,6 +17,9 @@ import { inr, round2, numberToWordsIndian, computeSaleTotals, computeDiscountPer
 import { uid, todayStr, nowTimeStr, genSku, backfillMissingSkus, addStockBatch, consumeFIFO, fifoCostTotal, getAvailableStock } from "./utils/fifoEngine";
 import { createNaturalMatcher } from "./utils/naturalSearch";
 import { recentCounterProducts } from "./utils/quickCounter";
+import {favoriteRows} from "./utils/scopedFavorites";
+import {useScopedFavorites} from "./hooks/useScopedFavorites";
+import {appendRepairStatus,REPAIR_STAGES} from "./utils/repairProgress";
 import {preferExactCatalogMatches} from "./utils/catalogIdentitySearch";
 import { Sidebar, PRIMARY_NAV_ITEMS, SECONDARY_NAV_ITEMS } from "./components/Sidebar";
 import { RetailCommandBar, RetailQuickRail } from "./components/RetailCommandBar";
@@ -975,6 +978,7 @@ export default function App() {
   }, [sunlightMode]);
 
   const parkedScope=gateUnlocked&&cloudReady?heldCartScope(cloudProfile,ownerMode,Boolean(localStorage.getItem("dsmdh_cloud_identity_seen"))):"";
+  const posFavorites=useScopedFavorites(parkedScope,"pos");
   const refreshParkedCount=()=>{try{setParkedCartsCount(parkedScope?getParkedCarts(parkedScope).length:0);}catch{setParkedCartsCount(0);}};
 
   useEffect(() => {
@@ -2803,6 +2807,8 @@ export default function App() {
   const handleUpdateJobStatus = (jobId: string, newStatus: any) => {
     const j = db.jobs.find((x) => x.id === jobId);
     if (!j) return;
+    if(!REPAIR_STAGES.includes(newStatus)||j.status===newStatus)return;
+    j.statusHistory=appendRepairStatus(j,newStatus,new Date().toISOString());
     j.status = newStatus;
     if (newStatus === "Delivered") {
       j.deliveredDate = todayStr();
@@ -3484,7 +3490,8 @@ export default function App() {
 
         const filteredProds=preferExactCatalogMatches<Product>(candidateProds,sellSearchQuery);
         const sellSlice=boundedPage<Product>(filteredProds,sellPage,60);
-        const recent=!sellSearchQuery&&sellCategoryFilter==="ALL"?recentCounterProducts<Product>(db.sales,catalogProducts.filter(p=>stockOf(p)>0),6):[];
+        const recent=!sellSearchQuery&&sellCategoryFilter==="ALL"?recentCounterProducts<Product>(visibleSales,catalogProducts.filter(p=>stockOf(p)>0),6):[];
+        const favorites=!sellSearchQuery&&sellCategoryFilter==="ALL"?favoriteRows<Product>(posFavorites.ids,candidateProds,8):[];
         return (
           <>
           <RetailHero kind="sell" title="Sell" subtitle="Search, add, bill." detail={`${filteredProds.length} available items · ${cart.reduce((n,i)=>n+i.qty,0)} in cart`} onPrimary={()=>setIsCameraScannerOpen(true)} primaryLabel="Scan item"/>
@@ -3541,6 +3548,7 @@ export default function App() {
                 />
               </div>
 
+              {favorites.length>0&&<div className="ds-recent-products" aria-label="Favorite products"><strong>Favorites</strong>{favorites.map(p=><button key={p.id} type="button" className="btn sm" onClick={()=>addToCart(p)}>{p.name} · {inr(p.sellingPrice)}</button>)}</div>}
               {recent.length>0&&<div className="ds-recent-products" aria-label="Recently sold products"><strong>Recent</strong>{recent.map(p=><button key={p.id} type="button" className="btn sm" aria-label={"Quick add "+p.name} onClick={()=>addToCart(p)}>{p.name} · {inr(p.sellingPrice)}</button>)}</div>}
               <RetailPageNav page={sellSlice} onChange={setSellPage} label="POS catalog"/>
               <div className="seller-product-grid">
@@ -3576,6 +3584,7 @@ export default function App() {
                         </div>
                       </div>
                       <div className="seller-product-actions">
+                        {posFavorites.enabled&&<button type="button" className="btn sm ghost ds-favorite" aria-label={(posFavorites.ids.includes(p.id)?"Unpin ":"Pin ")+p.name} aria-pressed={posFavorites.ids.includes(p.id)} onClick={()=>{if(!posFavorites.toggle(p.id))showToast("Could not save favorite","amber");}}>{posFavorites.ids.includes(p.id)?"★":"☆"}</button>}
                         {!ownerMode && (
                           <button
                             className="btn sm ghost"
@@ -4026,7 +4035,7 @@ export default function App() {
         );
 
       case "xeroxGrid":
-        return <XeroxGrid db={db} onUpdate={() => saveState({ ...db })} toast={showToast} ownerMode={ownerMode} />;
+        return <XeroxGrid key={parkedScope} scope={parkedScope} db={db} onUpdate={() => saveState({ ...db })} toast={showToast} ownerMode={ownerMode} />;
 
       case "simTracker":
         return <SimTrackerView db={db} onUpdate={() => saveState({ ...db })} toast={showToast} />;
@@ -4447,10 +4456,10 @@ export default function App() {
         );
 
       case "customerDirectory":
-        return <><CustomerShareStudio settings={db.settings} products={catalogProducts}/><CustomerDirectoryView key={customerFocusRevision} db={db} toast={showToast} focusCustomerId={focusCustomerId} /></>;
+        return <><CustomerShareStudio settings={db.settings} products={catalogProducts}/><CustomerDirectoryView key={parkedScope+":"+customerFocusRevision} scope={parkedScope} db={db} toast={showToast} focusCustomerId={focusCustomerId} /></>;
 
       case "jobs": {
-        const steps=["Received","In Progress","Ready","Delivered"];
+        const steps=REPAIR_STAGES.slice(0,4);
         const repairRows=db.jobs.filter(j=>(repairStatusFilter==="all"||j.status===repairStatusFilter)&&[j.jobNo,j.customerName,j.phone,j.device,j.issue].join(" ").toLowerCase().includes(repairQuery.trim().toLowerCase()));
         return (
           <div>
@@ -4470,7 +4479,7 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="ds-inline-filter"><input aria-label="Search repairs" placeholder="Ticket, customer, phone or device" value={repairQuery} onChange={e=>setRepairQuery(e.target.value)}/><select aria-label="Filter repair status" value={repairStatusFilter} onChange={e=>setRepairStatusFilter(e.target.value)}><option value="all">All statuses</option>{steps.map(s=><option key={s}>{s}</option>)}</select></div>
+              <div className="ds-inline-filter"><input aria-label="Search repairs" placeholder="Ticket, customer, phone or device" value={repairQuery} onChange={e=>setRepairQuery(e.target.value)}/><select aria-label="Filter repair status" value={repairStatusFilter} onChange={e=>setRepairStatusFilter(e.target.value)}><option value="all">All statuses</option>{REPAIR_STAGES.map(s=><option key={s}>{s}</option>)}</select></div>
               {repairRows.length===0&&<div className="empty">No matching repairs.</div>}
               <div className="grid cols-3" style={{ gap: "12px" }}>
                 {repairRows.map((j) => (
@@ -4483,6 +4492,7 @@ export default function App() {
                       <span className={`badge ${j.status === "Delivered" ? "ok" : "partial"}`}>{j.status}</span>
                     </div>
                     <div className="ds-repair-progress" aria-label={"Current repair stage: "+j.status}>{steps.map(step=><span key={step} className={step===j.status?"current":""} aria-current={step===j.status?"step":undefined}>{step}</span>)}</div>
+                    {j.statusHistory?.length? <details className="ds-repair-history"><summary>History ({j.statusHistory.length})</summary>{j.statusHistory.slice().reverse().map((entry,i)=><div key={i} className="hint">{new Date(entry.at).toLocaleString()} · {entry.from} → {entry.to}</div>)}</details>:null}
                     {j.serviceType && (
                       <span className="badge" style={{ background: "var(--red-light, #fee2e2)", color: "var(--red, #dc2626)", marginTop: "6px", display: "inline-block" }}>
                         🔓 {MOBILE_LOCK_SERVICES.find((s) => s.key === j.serviceType)?.label || "Unlock Service"}

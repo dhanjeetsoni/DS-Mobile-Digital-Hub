@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { ShieldCheck, Download, Printer, TrendingUp, DollarSign, Package, PieChart, Layers, Send } from "lucide-react";
-import { Database } from "../types";
+import { Database,Product } from "../types";
 import { inr, round2 } from "../utils/indianCurrency";
 import { AiAdviceCard } from "./AiAdviceCard";
 import { RetailFinancePreview } from "./RetailFinancePreview";
@@ -136,7 +136,7 @@ export const OwnerReportsView: React.FC<OwnerReportsViewProps> = ({ db, toast })
       giftSellingValueTotal += (i.giftSellingPrice || 0) * i.qty;
     });
   });
-  const categoryProducts=boundedPage(db.products.filter(p=>detailCategory&&(p.category||"General")===detailCategory),detailPage,25);
+  const categoryProducts=boundedPage<Product>(db.products.filter(p=>detailCategory&&(p.category||"General")===detailCategory),detailPage,25);
   giftOriginalCostTotal = round2(giftOriginalCostTotal);
   giftSellingValueTotal = round2(giftSellingValueTotal);
 

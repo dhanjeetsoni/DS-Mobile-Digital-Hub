@@ -369,6 +369,12 @@ try{
  assert.equal(await large.getByRole("button",{name:"Add to Bill",exact:true}).count(),60);
  await large.getByRole("navigation",{name:"POS catalog pages"}).getByRole("button",{name:"Last",exact:true}).click();
  assert.equal(await large.getByRole("button",{name:"Add to Bill",exact:true}).count(),40);
+ await large.getByRole("button",{name:"Pin CI Product 09999",exact:true}).click();
+ await large.getByRole("button",{name:"Unpin CI Product 09999",exact:true}).waitFor();
+ const rail=large.locator('[aria-label="Favorite products"]');await rail.getByRole("button",{name:/CI Product 09999/}).waitFor();
+ await large.getByRole("textbox",{name:"Search tools"}).fill("products");await large.locator('[data-tool-key="products"]').click();
+ await large.getByRole("textbox",{name:"Search tools"}).fill("sell");await large.locator('[data-tool-key="sell"]').click();await rail.getByRole("button",{name:/CI Product 09999/}).waitFor();
+ console.log("PASS POS favorites across navigation");
  const runtime=await large.evaluate(()=>({domNodes:document.querySelectorAll("*").length,heapBytes:performance.memory?.usedJSHeapSize??null}));
  writeFileSync("visual-review/large-catalog-performance.json",JSON.stringify({...fixtureInfo,timingsMs:largeTimings,runtime,environment:"CI Chromium desktop; synthetic local data; not native-device memory"},null,2));
  await large.close();

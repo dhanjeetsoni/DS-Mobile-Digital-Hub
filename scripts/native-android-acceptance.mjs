@@ -58,7 +58,8 @@ for(const role of ["staff","manager"]){
   adb("shell","am","force-stop",packageName);
   assert.match(adb("shell","pm","clear",packageName),/Success/);
   const activity=adb("shell","cmd","package","resolve-activity","--brief",packageName).split("\n").at(-1).trim();
-  adb("shell","am","start","-W","-n",activity);
+  const launchStart=performance.now();
+  const launchOutput=adb("shell","am","start","-W","-n",activity);
   // A DevTools socket may exist while Chromium has no page target yet.
   // Wait on /json/list before attaching and refresh the forward if PID changes.
   const originPattern=/^https?:\/\/(tauri\.localhost|localhost)(:\d+)?(\/|$)/;
@@ -132,6 +133,7 @@ for(const role of ["staff","manager"]){
      await submit.click();await p.getByRole("alert").getByText("Login ID aur Password dono bharo.").waitFor();assert.equal(signInCount,0);
      await login.fill(role);await password.fill("invalid");await submit.click();await p.getByText("Galat Login ID ya Password.",{exact:true}).waitFor();assert.equal(signInCount,1);
      await password.fill("CI-synthetic-only");await submit.click();await p.locator("#app").waitFor({timeout:30000});
+     results.push({platform,role,feature:"cold-launch-login",elapsedMs:Math.round(performance.now()-launchStart),launchOutput,status:"measured"});
      assert.equal(signInCount,2);
      assert.equal(await p.locator("#staff-gate-password").count(),0);
      // Operate the actual POS in each platform/role, with the network
@@ -143,7 +145,22 @@ for(const role of ["staff","manager"]){
      await p.getByRole("button",{name:"+ Custom Service",exact:true}).click();
      const service=p.getByRole("dialog",{name:"Quick Miscellany & Service Key"});
      if(mobile)await checkMobileLayout(p,role+"-quick-service",true);
-     await service.getByRole("textbox",{name:/Service \/ Job Title/}).fill("CI platform service");
+     const serviceTitle=service.getByRole("textbox",{name:/Service \/ Job Title/});
+     await serviceTitle.click();
+     let imeVisible=false;
+     for(let i=0;i<8;i++){
+      const ime=adb("shell","dumpsys","input_method");
+      imeVisible=/mInputShown=true|mIsInputViewShown=true/.test(ime);
+      if(imeVisible)break;await new Promise(r=>setTimeout(r,250));
+     }
+     if(imeVisible){
+      const viewport=await serviceTitle.evaluate(el=>({top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,height:window.visualViewport?.height||innerHeight,offset:window.visualViewport?.offsetTop||0,focused:document.activeElement===el}));
+      assert(viewport.focused&&viewport.top>=viewport.offset-2&&viewport.bottom<=viewport.height+viewport.offset+2,"Focused field obscured by soft keyboard "+JSON.stringify(viewport));
+      writeFileSync("visual-review/platforms/"+role+"-native-keyboard.png",execFileSync("adb",["exec-out","screencap","-p"]));
+      results.push({platform,role,feature:"actual-soft-keyboard",status:"functional",viewport});
+      adb("shell","input","keyevent","4");
+     }else results.push({platform,role,feature:"actual-soft-keyboard",status:"not-tested",reason:"IME not confirmed by Android"});
+     await serviceTitle.fill("CI platform service");
      await service.getByLabel("Customer Charge (₹) *",{exact:true}).fill("49.75");
      assert.equal(await service.locator("form").evaluate(form=>form.checkValidity()),true);
      await service.getByRole("button",{name:/Add to Cart/}).click();
@@ -263,6 +280,7 @@ for(const role of ["staff","manager"]){
       }
       await p.screenshot({path:"visual-review/platforms/"+platform+"-manager.png",animations:"disabled"});
      }
+     writeFileSync("visual-review/platforms/"+role+"-memory.txt",adb("shell","dumpsys","meminfo",packageName));
      assert.deepEqual(errors,[],"Uncaught errors for "+platform+"/"+role);
      console.log("PASS variant "+platform+" "+role+" login and route coverage; mocked cloud only");
     }finally{

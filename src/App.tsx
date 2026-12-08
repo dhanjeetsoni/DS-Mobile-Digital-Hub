@@ -377,7 +377,7 @@ export default function App() {
   // to see pending items.
   const catalogProducts = useMemo(
     () => db.products.filter((p) => p.reviewStatus !== "pending_review").map(catalogOf),
-    [db.products, liveCatalogByClientId, liveCatalogBySku]
+    [db, liveCatalogByClientId, liveCatalogBySku]
   );
   // For child components confirmed to only ever READ db.products (list/
   // filter/display — never db.products.push/find-then-mutate-then-save).
@@ -895,10 +895,12 @@ export default function App() {
   // itself never waits on a network call; ids here get UNIONED into
   // filteredProds once they arrive, they never narrow/replace anything the
   // instant filter already found.
-  const [aiSearchMatchIds, setAiSearchMatchIds] = useState<string[]>([]);
+  const aiScope=JSON.stringify([cloudProfile?.store_id||"local",cloudProfile?.id||"local",ownerMode]);
+  const [aiSearchResult,setAiSearchResult]=useState<{query:string;scope:string;ids:string[]}|null>(null);
+  const aiSearchMatchIds=aiSearchResult?.query===sellSearchQuery.trim()&&aiSearchResult.scope===aiScope?aiSearchResult.ids:[];
   useEffect(() => {
     const query = sellSearchQuery.trim();
-    if (query.length < 2) { setAiSearchMatchIds([]); return; }
+    if (!gateUnlocked||currentPage!=="sell"||query.length<2) {setAiSearchResult(null);return;}
     let cancelled = false;
     const timer = setTimeout(() => {
       const items = catalogProducts
@@ -906,12 +908,12 @@ export default function App() {
         .slice(0, 400)
         .map((p) => ({ id: p.id, name: p.name, brand: p.brand, category: p.category, compatibleModels: p.compatibleModels }));
       void findAiSearchMatches(query, items).then((ids) => {
-        if (!cancelled) setAiSearchMatchIds(ids);
-      });
+        if (!cancelled) setAiSearchResult({query,scope:aiScope,ids});
+      }).catch(()=>{if(!cancelled)setAiSearchResult(null);});
     }, 500);
     return () => { cancelled = true; clearTimeout(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sellSearchQuery]);
+  }, [sellSearchQuery,aiScope,gateUnlocked,currentPage]);
   const [sellCategoryFilter, setSellCategoryFilter] = useState<string>("ALL");
   useEffect(()=>setSellPage(1),[sellSearchQuery,sellCategoryFilter]);
   // Step 4.2: the old flat, unconstrained "Discount (₹)" cart field has been

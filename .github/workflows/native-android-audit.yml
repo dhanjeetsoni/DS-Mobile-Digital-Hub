@@ -20,14 +20,13 @@ on:
       - '.github/workflows/native-android-audit.yml'
 permissions:
   contents: read
+concurrency:
+  group: native-ui-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
-  native-ui:
+  debug-apk:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        width: [320, 360, 390, 412, 480]
     env:
       VITE_SUPABASE_URL: https://dsmdh-ci.invalid
       VITE_SUPABASE_PUBLISHABLE_KEY: synthetic-test-public-key
@@ -51,11 +50,50 @@ jobs:
         with:
           packages: platform-tools
       - run: npm ci
-      - run: npm install --no-save --package-lock=false playwright@1.60.0
       - run: npm run build
       - run: npx tauri android init --config src-tauri/tauri.mobile-android.conf.json
-      - name: Build isolated debug APK (never publish)
-        run: npx tauri android build --debug --target x86_64 --config src-tauri/tauri.mobile-android.conf.json
+      - name: Build isolated debug APK once (never publish)
+        shell: bash
+        run: |
+          set -o pipefail
+          for attempt in 1 2 3; do
+            log="$RUNNER_TEMP/native-debug-$attempt.log"
+            if npx tauri android build --debug --target x86_64 --config src-tauri/tauri.mobile-android.conf.json 2>&1 | tee "$log"; then break; fi
+            if [ "$attempt" = "3" ] || ! grep -Eqi 'status code (429|502|503|504)|Too Many Requests|Connection reset|Read timed out|checksum failed' "$log"; then exit 1; fi
+            sleep $((60 * attempt))
+          done
+          mkdir -p ci-debug-apk
+          apk="$(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*debug*.apk' | sort | head -n1)"
+          test -n "$apk"
+          cp "$apk" ci-debug-apk/app-debug.apk
+      - uses: actions/upload-artifact@v6
+        with:
+          name: isolated-debug-apk
+          path: ci-debug-apk/app-debug.apk
+          retention-days: 2
+          if-no-files-found: error
+  native-ui:
+    needs: debug-apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        width: [320, 360, 390, 412, 480]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+      - run: npm ci
+      - run: npm install --no-save --package-lock=false playwright@1.60.0
+      - uses: actions/download-artifact@v7
+        with:
+          name: isolated-debug-apk
+          path: src-tauri/gen/android/app/build/outputs/apk
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

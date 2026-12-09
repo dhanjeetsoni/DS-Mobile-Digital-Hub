@@ -125,7 +125,7 @@ async function readAllLiveProductRows(storeId:string,columns:string):Promise<any
  });
 }
 export async function fetchLiveStock(storeId: string): Promise<Record<string, number>> {
-  return stockMapFromRows(await readAllLiveProductRows(storeId,"id,client_id,stock_qty"));
+  return stockMapFromRows(await readAllLiveProductRows(storeId,"id,client_id,sku,stock_qty"));
 }
 
 /**
@@ -140,21 +140,21 @@ export async function fetchLiveStock(storeId: string): Promise<Record<string, nu
  * SELECT, so a staff session subscribing directly to `products` never
  * receives a single event (no error either — it just silently never fires).
  */
-export function subscribeToLiveStock(storeId: string, onChange: (productId: string, stockQty: number) => void) {
+export function subscribeToLiveStock(storeId: string, onChange: (productId: string, stockQty: number) => void,onReady?:()=>void) {
   const channel = supabase
     .channel(`live-stock-${storeId}`)
     .on(
       "postgres_changes",
       { event: "*", schema: "public", table: "products_staff_view", filter: `store_id=eq.${storeId}` },
       (payload: any) => {
-        if(payload.eventType==="DELETE")return;
+        if(payload.eventType==="DELETE"){if(payload.old?.id)onChange(payload.old.id,0);return;}
         const row=payload.new;
         if(!row?.id||row.stock_qty==null||!Number.isFinite(Number(row.stock_qty)))return;
         onChange(row.id,Number(row.stock_qty));
         if(row.client_id&&row.client_id!==row.id)onChange(row.client_id,Number(row.stock_qty));
       }
     )
-    .subscribe();
+    .subscribe(status=>{if(status==="SUBSCRIBED")onReady?.();});
   return channel;
 }
 
@@ -602,9 +602,10 @@ async function processOperation(row: any, storeId: string) {
     });
     if (resolveError) throw resolveError;
 
-    const { data: movementId, error } = await supabase.rpc("atomic_apply_stock_adjustment", {
+    const { data: movementId, error } = await supabase.rpc("atomic_apply_stock_adjustment_checked", {
       p_store_id: storeId,
       p_product_id: realProductId,
+      p_expected_stock:adj.expectedStock??adj.stockQty??null,
       p_delta: adj.delta,
       p_reason: adj.reason || null,
       p_idempotency_key: row.operation_id,
@@ -887,7 +888,8 @@ async function flushOfflineQueueInner() {
       }
     }catch(err:any){
       failed++;
-      await markSync(row.id,{status:"failed",last_error:String(err?.message||err)},profile,lease);
+      const message=String(err?.message||err);
+      await markSync(row.id,{status:/STOCK_CHANGED|LOCAL_STOCK_REVIEW_REQUIRED/.test(message)?"abandoned":"failed",last_error:message},profile,lease);
     }
   }
   return { processed, failed };

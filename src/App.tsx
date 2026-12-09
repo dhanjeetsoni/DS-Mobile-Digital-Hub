@@ -128,7 +128,8 @@ import {scopedQueueRows, scopeMatches, chooseSnapshotRecovery} from "./services/
 import { saveSnapshotRecovery, readSnapshotRecovery, clearSnapshotRecovery, archiveSnapshotRecovery } from "./services/repository";
 import {EncryptedBackupPanel} from "./components/EncryptedBackupPanel";
 import {TelegramBillMonitor} from "./components/TelegramBillMonitor";
-import {emitSyncEvent,QUEUE_CHANGED,STATE_DIRTY} from "./services/syncWake";
+import {emitSyncEvent,QUEUE_CHANGED,STATE_DIRTY,createSyncWake} from "./services/syncWake";
+import {availableStock,combineStockCaps,emptyStockView,pendingSaleCaps,reconcileStockRead,readScopedStock,cacheScopedStock,skuStockKey,type StockView} from "./utils/stockConsistency";
 import { openTelegramConnection, pollTelegramConnection, sendTelegramTest, sendTelegramSecurityAlert } from "./services/telegram";
 import { getRepairDiagnosis, getDetailedRepairDiagnostics, DetailedRepairDiagnostics } from "./services/aiOps";
 import { findAiSearchMatches } from "./services/aiSearch";
@@ -323,9 +324,11 @@ export default function App() {
   // sale/purchase/adjustment) rather than the JSON blob's cached number.
   // Seeded once via fetchLiveStock() on bootstrap, then kept current by
   // subscribeToLiveStock()'s realtime feed — see the bootstrap effect below.
-  const [liveStock, setLiveStock] = useState<Record<string, number>>({});
-  const stockOf = (product: Product): number =>
-    product.id in liveStock ? liveStock[product.id] : product.stock;
+  const stockScope=cloudProfile?.id&&cloudProfile?.store_id?JSON.stringify([cloudProfile.store_id,cloudProfile.id]):"";
+  const [stockView,setStockView]=useState<StockView>(()=>emptyStockView());
+  const stockViewRef=useRef(stockView),stockEpoch=useRef(0);
+  const publishStock=(next:StockView)=>{stockViewRef.current=next;setStockView(next);};
+  const stockOf=(product:Product)=>availableStock(product,stockViewRef.current,stockScope);
 
   // Phase 1 completion (2026-09-06): same shape as liveStock/stockOf above,
   // for the rest of the catalog. Read-only merge — NEVER mutates the
@@ -377,8 +380,8 @@ export default function App() {
   // "stockReview" page is the only screen that reads db.products directly
   // to see pending items.
   const catalogProducts = useMemo(
-    () => db.products.filter((p) => p.reviewStatus !== "pending_review").map(catalogOf),
-    [db, liveCatalogByClientId, liveCatalogBySku]
+    () => db.products.filter((p) => p.reviewStatus !== "pending_review").map(p=>({...catalogOf(p),stock:stockOf(p)})),
+    [db, liveCatalogByClientId, liveCatalogBySku,stockView,stockScope]
   );
   // For child components confirmed to only ever READ db.products (list/
   // filter/display — never db.products.push/find-then-mutate-then-save).
@@ -1039,7 +1042,7 @@ export default function App() {
     // state and invalidate all callbacks captured by the revoked session.
     cloudBaseRef.current=null;offlineBootstrapRef.current=false;snapshotReviewRef.current=false;
     const empty=defaultDB();dbRef.current=empty;setDb(empty);resetCounterDraft();setIsParkedCartsOpen(false);
-    setLiveStock({});setLiveCatalogByClientId({});setLiveCatalogBySku({});
+    stockEpoch.current++;publishStock(emptyStockView());setLiveCatalogByClientId({});setLiveCatalogBySku({});
   };
   const normalizeCloudState=(state:Database):Database=>{
     const defaults=defaultDB();
@@ -1089,7 +1092,6 @@ export default function App() {
     let staffStatePoll: number|undefined;
     let staffResume:(()=>void)|undefined;
     let channel: any = null;
-    let stockChannel: any = null;
     let catalogChannel: any = null;
     const bootstrap = async () => {
       try {
@@ -1220,19 +1222,6 @@ export default function App() {
         if(!active||!scopeMatches(cloudBaseRef.current,{profileId:profile.id,storeId:profile.store_id}))return;
         const stillCurrent=()=>active&&scopeMatches(cloudBaseRef.current,{profileId:profile.id,storeId:profile.store_id});
         cacheCloudIdentity(profile);
-        // Phase 1 (data architecture fix): seed the live-stock map once,
-        // then keep it current via realtime — independent of the (slower,
-        // conflict-prone) store_state blob save/load cycle above.
-        try {
-          const stock=await fetchLiveStock(profile.store_id);
-          if(stillCurrent())setLiveStock(stock);
-        } catch (e) {
-          console.warn("Live stock initial fetch failed; falling back to blob stock until realtime catches up", e);
-        }
-        if(!stillCurrent())return;
-        stockChannel = subscribeToLiveStock(profile.store_id, (productId, stockQty) => {
-          if(stillCurrent())setLiveStock(prev => ({ ...prev, [productId]: stockQty }));
-        });
         // Phase 1 completion (2026-09-06): same pattern as liveStock above,
         // but for the rest of the catalog (photo, MRP, warranty, notes,
         // compatible models, screen size) — the "read side still reads from
@@ -1309,8 +1298,46 @@ export default function App() {
     bootstrap();
     const reconnect=async()=>{if(offlineBootstrapRef.current){const base=cloudBaseRef.current;if(!base||await cacheCloudSnapshot(base,dbRef.current))window.location.reload();else showToast("Local recovery cache unavailable; reconnect reload paused to protect unsynced records.","red");}};
     window.addEventListener("online",reconnect);
-    return () => { window.removeEventListener("online",reconnect); active = false; if(staffStatePoll!==undefined)window.clearInterval(staffStatePoll); if(staffResume){window.removeEventListener("online",staffResume);document.removeEventListener("visibilitychange",staffResume);} if (channel) supabase.removeChannel(channel); if (stockChannel) supabase.removeChannel(stockChannel); if (catalogChannel) supabase.removeChannel(catalogChannel); };
+    return () => { window.removeEventListener("online",reconnect); active = false; if(staffStatePoll!==undefined)window.clearInterval(staffStatePoll); if(staffResume){window.removeEventListener("online",staffResume);document.removeEventListener("visibilitychange",staffResume);} if (channel) supabase.removeChannel(channel); if (catalogChannel) supabase.removeChannel(catalogChannel); };
   }, []);
+
+  // Realtime is an invalidation signal, not an ordering guarantee. Always
+  // re-read scoped authoritative stock after a change, on resume and periodically.
+  useEffect(()=>{
+    if(!cloudReady||!stockScope||!cloudProfile?.store_id||!cloudProfile?.id)return;
+    const scope={profileId:String(cloudProfile.id),storeId:String(cloudProfile.store_id)};
+    let active=true,timer:number|undefined;
+    const current=()=>active&&scopeMatches(cloudBaseRef.current,scope);
+    stockEpoch.current++;publishStock(readScopedStock(stockScope));
+    const pump=createSyncWake(async()=>{
+      const epoch=stockEpoch.current;
+      try{
+        const rows=scopedQueueRows(await sqliteList(),scope);
+        const pending=pendingSaleCaps(rows,deviceId);
+        if(!current()||epoch!==stockEpoch.current)return;
+        if(!navigator.onLine){
+          const view=stockViewRef.current;
+          publishStock({...view,caps:combineStockCaps(view.caps,pending)});return;
+        }
+        const fresh=await fetchLiveStock(scope.storeId);
+        if(!current()||epoch!==stockEpoch.current)return;
+        const next=reconcileStockRead(stockViewRef.current,fresh,pending,stockScope);
+        if(!sameState(next,stockViewRef.current)){publishStock(next);cacheScopedStock(next);}
+      }catch(error){console.warn("Stock refresh deferred; last confirmed stock retained",error);}
+    },current);
+    const wake=()=>{void pump.wake();};
+    const invalidate=()=>{stockEpoch.current++;window.clearTimeout(timer);timer=window.setTimeout(wake,100);};
+    const resume=()=>{if(!document.hidden)invalidate();};
+    const stockChannel=subscribeToLiveStock(scope.storeId,invalidate,invalidate);
+    window.addEventListener("online",invalidate);window.addEventListener("offline",invalidate);
+    window.addEventListener("focus",resume);document.addEventListener("visibilitychange",resume);
+    window.addEventListener(QUEUE_CHANGED,invalidate);window.addEventListener(STATE_DIRTY,invalidate);
+    // Large stores avoid repeatedly scanning tens of thousands of rows on a short interval.
+    let lastPoll=0;
+    const interval=window.setInterval(()=>{const delay=dbRef.current.products.length>1000?15000:5000;if(!document.hidden&&navigator.onLine&&Date.now()-lastPoll>=delay){lastPoll=Date.now();wake();}},5000);
+    wake();
+    return()=>{active=false;stockEpoch.current++;pump.stop();window.clearTimeout(timer);window.clearInterval(interval);window.removeEventListener("online",invalidate);window.removeEventListener("offline",invalidate);window.removeEventListener("focus",resume);document.removeEventListener("visibilitychange",resume);window.removeEventListener(QUEUE_CHANGED,invalidate);window.removeEventListener(STATE_DIRTY,invalidate);supabase.removeChannel(stockChannel);};
+  },[cloudReady,stockScope]);
 
   useEffect(() => {
     if (!cloudReady || !cloudProfile?.store_id || !gateUnlocked) return;
@@ -2156,7 +2183,9 @@ export default function App() {
     const subtotal = cart.reduce((a, i) => a + i.price * i.qty, 0);
     if(!Number.isFinite(subtotal)||!Number.isFinite(cartDiscount)||cartDiscount<0||cartDiscount>subtotal){showToast("Invalid bill amount or discount.","red");return;}
     const { taxAmount, total } = computeSaleTotals(subtotal, cartDiscount, db.settings.gstEnabled, db.settings.gstPercent);
-    const workingDb: Database = structuredClone(db);
+    const checkoutScope=cloudBaseRef.current;
+    const checkoutBase:Database=structuredClone(dbRef.current);
+    const workingDb: Database = structuredClone(checkoutBase);
     const idempotencyKey = crypto.randomUUID();
     // Online: the server reserves the authoritative invoice number atomically.
     // Offline: use a temporary number; sync replaces it with the server number.
@@ -2272,12 +2301,14 @@ export default function App() {
     // only to have the server's atomic_complete_sale reject it at the very
     // last step with a raw "insufficient inventory" error. Catching it here
     // first gives a clear, friendly message before any of that runs.
+    const saleCaps:Record<string,number>={};
     for (const item of cart) {
       const prod = workingDb.products.find((p) => p.id === item.productId);
-      if (prod && stockOf(prod) < item.qty) {
-        showToast(`${prod.name}: sirf ${stockOf(prod)} bache hain (live), ${item.qty} nahi mil sakte.`, "red");
-        return;
-      }
+      if(!prod)continue;
+      const required=cartStockQuantity(cart,prod.id),available=stockOf(prod);
+      if(available<required){showToast(`${prod.name}: ${available} available, ${required} required.`,"red");return;}
+      const remaining=Math.max(0,available-required);
+      saleCaps[prod.id]=remaining;if(prod.sku)saleCaps[skuStockKey(prod.sku)]=remaining;
     }
 
     // Process items on a cloned working state. FIFO can throw if local stock/batches
@@ -2355,6 +2386,7 @@ export default function App() {
         minStock: prod?.minStock ?? 0,
         costPrice: prod?.purchasePrice ?? avgCost,
         stockAtSale: prod ? prod.stock + item.qty : item.qty,
+        stockAfterSale:prod?saleCaps[prod.id]:undefined,
       };
     });
     } catch (error) {
@@ -2476,13 +2508,31 @@ export default function App() {
       createdAt: new Date().toISOString(),
     };
 
+    workingDb.sales.push(saleRecord);
+    // An account change while awaiting the server must not publish the sale
+    // into another store or account. Preserve scoped recovery instead.
+    if(checkoutScope?!scopeMatches(cloudBaseRef.current,checkoutScope):!!cloudBaseRef.current){
+      if(checkoutScope)try{await archiveSnapshotRecovery({scope:{profileId:checkoutScope.profileId,storeId:checkoutScope.storeId},base:checkoutBase,local:workingDb,version:checkoutScope.version,conflicts:["checkout-account-changed"]});}catch(error){console.warn("Checkout recovery requires review",error);}
+      showToast("Account changed. Verify the original invoice before retrying.","amber");return;
+    }
     // Only enqueue customer metadata after sale commit or safe offline queueing.
     if(customerId&&!db.customers.some(c=>c.id===customerId)){
       const cust=workingDb.customers.find(c=>c.id===customerId);
       if(cust)void queueOfflineOperation("customer","customers",{kind:"upsert",customer:{id:cust.id,name:cust.name,phone:cust.phone,address:cust.address,openingDue:dueAmount}}).catch(()=>{});
     }
-    workingDb.sales.push(saleRecord);
-    saveState({ ...workingDb });
+    if(stockScope&&stockViewRef.current.scope===stockScope){stockEpoch.current++;publishStock({...stockViewRef.current,caps:combineStockCaps(stockViewRef.current.caps,saleCaps)});}
+    // A cloud response may arrive while checkout awaits the atomic RPC. Never
+    // overwrite unrelated changes with the pre-checkout clone.
+    const mergedCheckout=mergeStoreState(checkoutBase,workingDb,dbRef.current);
+    if(mergedCheckout.conflicts.length){
+      const scope=cloudBaseRef.current;
+      if(scope){try{await archiveSnapshotRecovery({scope:{profileId:scope.profileId,storeId:scope.storeId},base:checkoutBase,local:workingDb,version:scope.version,conflicts:mergedCheckout.conflicts});}catch(error){console.warn("Concurrent checkout recovery write failed",error);}if(!scopeMatches(cloudBaseRef.current,scope))return;snapshotReviewRef.current=true;setCloudStatus("sync-error");}
+      // Preserve the committed sale in the current view without inventing a
+      // conflicting stock/FIFO history. The recovery copy keeps all local edits.
+      const latest=dbRef.current;
+      saveState({...latest,sales:latest.sales.some(s=>s.syncOperationId===idempotencyKey)?latest.sales:[...latest.sales,saleRecord]});
+      showToast("Sale recorded; concurrent changes need stock reconciliation.","amber");
+    }else saveState(mergedCheckout.state);
     resetCounterDraft();
 
     // Counter Audio Chime & Fun Visual Celebration

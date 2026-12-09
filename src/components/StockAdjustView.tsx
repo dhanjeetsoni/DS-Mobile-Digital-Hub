@@ -21,7 +21,7 @@ interface StockAdjustViewProps {
 // fail again on retry — queuing those would spam the offline queue forever.
 // Only network/availability errors get queued for the background worker.
 function isBusinessRejection(message: string): boolean {
-  return /invalid quantity|not authorized|unknown product|insufficient inventory|hardening_nonnegative_stock|hardening_valid_fifo_qty/i.test(message);
+  return /invalid quantity|not authorized|unknown product|insufficient inventory|hardening_nonnegative_stock|hardening_valid_fifo_qty|STOCK_CHANGED|LOCAL_STOCK_REVIEW_REQUIRED/i.test(message);
 }
 
 export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
@@ -32,6 +32,7 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
   toast,
 }) => {
   const [selectedProductId, setSelectedProductId] = useState("");
+  const [expectedAtSelection,setExpectedAtSelection]=useState<number|null>(null);
   const [adjustType, setAdjustType] = useState<"SET_EXACT" | "ADD" | "SUBTRACT">("SET_EXACT");
   const [quantityInput, setQuantityInput] = useState<number>(0);
   const [reason, setReason] = useState("Physical Inventory Audit Count");
@@ -39,13 +40,15 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
   const [filterSearch, setFilterSearch] = useState("");
 
   const selectedProduct = db.products.find((p) => p.id === selectedProductId);
+  const currentStock=catalogProducts?.find(p=>p.id===selectedProductId)?.stock??selectedProduct?.stock??0;
+  const cloudCountChanged=!!storeId&&expectedAtSelection!==null&&currentStock!==expectedAtSelection;
 
   const calculateNewStock = () => {
     if (!selectedProduct) return 0;
     if (adjustType === "SET_EXACT") return Math.max(0, quantityInput);
-    if (adjustType === "ADD") return selectedProduct.stock + Math.max(0, quantityInput);
-    if (adjustType === "SUBTRACT") return Math.max(0, selectedProduct.stock - Math.max(0, quantityInput));
-    return selectedProduct.stock;
+    if (adjustType === "ADD") return currentStock + Math.max(0, quantityInput);
+    if (adjustType === "SUBTRACT") return Math.max(0, currentStock - Math.max(0, quantityInput));
+    return currentStock;
   };
 
   const [isSavingAdjustment, setIsSavingAdjustment] = useState(false);
@@ -61,8 +64,7 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
   // both the manual adjustment form below and the one-click Stock Health
   // Check fix, so a mismatch reconciliation is recorded exactly the same way
   // (and shows up in the same audit log) as any other adjustment.
-  const applyAdjustment = async (product: Product, newStock: number, reason: string, notes: string) => {
-    const previousStock = product.stock;
+  const applyAdjustment = async (product: Product, newStock: number, reason: string, notes: string,previousStock:number) => {
     const delta = newStock - previousStock;
     if (delta === 0) return;
 
@@ -95,9 +97,10 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
         });
         if (resolveError) throw resolveError;
 
-        const { error } = await supabase.rpc("atomic_apply_stock_adjustment", {
+        const { error } = await supabase.rpc("atomic_apply_stock_adjustment_checked", {
           p_store_id: storeId,
           p_product_id: realProductId,
+          p_expected_stock:previousStock,
           p_delta: delta,
           p_reason: reason,
           p_idempotency_key: idempotencyKey,
@@ -128,6 +131,7 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
                 costPrice: product.purchasePrice ?? 0,
                 sellingPrice: product.sellingPrice ?? 0,
                 stockQty: previousStock,
+                expectedStock:previousStock,
                 minStock: product.minStock ?? 0,
               },
             },
@@ -140,7 +144,9 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
       }
     }
 
-    product.stock = newStock;
+    // Local FIFO remains a separate cache. Apply only the recorded delta;
+    // never convert a stale local batch balance into authoritative stock.
+    product.stock = Math.max(0,product.stock+delta);
     if (delta > 0) {
       addStockBatch(db, product.id, delta, product.purchasePrice || 0, todayStr(), {
         source: "adjustment",
@@ -173,6 +179,12 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
     db.stockAdjustments.push(adjustmentEntry);
   };
 
+  const repairLocalCount=(product:Product,batchStock:number)=>{
+    const confirmed=catalogProducts?.find(p=>p.id===product.id)?.stock;
+    if(storeId&&(!navigator.onLine||confirmed!==batchStock)){toast("Cloud stock and local batches need review. No cloud quantity changed.","amber");return false;}
+    product.stock=batchStock;return true;
+  };
+
   // Step 4.1 — Stock Health Check: reconciles product.stock to match the
   // real FIFO batch total (the source checkout now trusts — see
   // getAvailableStock in utils/fifoEngine.ts). Fixing here means the
@@ -183,7 +195,7 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
     if (!product) return;
     setFixingProductId(m.productId);
     try {
-      await applyAdjustment(product, m.batchStock, "Stock Health Check — Auto Reconcile", "System stock synced to real FIFO batch total");
+      if(!repairLocalCount(product,m.batchStock))return;
       onUpdate();
       toast(`${product.name}: stock synced ${m.systemStock} ➔ ${m.batchStock}`, "green");
     } catch {
@@ -202,8 +214,7 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
         const product = db.products.find((p) => p.id === m.productId);
         if (!product) continue;
         try {
-          await applyAdjustment(product, m.batchStock, "Stock Health Check — Auto Reconcile", "System stock synced to real FIFO batch total");
-          fixed++;
+          if(repairLocalCount(product,m.batchStock))fixed++;
         } catch {
           // Keep going — one rejected product shouldn't stop the rest.
         }
@@ -222,7 +233,8 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
       return;
     }
 
-    const previousStock = selectedProduct.stock;
+    if(cloudCountChanged){toast("Stock changed on another device. Reselect product and verify count.","amber");return;}
+    const previousStock = currentStock;
     const newStock = calculateNewStock();
     const delta = newStock - previousStock;
 
@@ -233,10 +245,10 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
 
     setIsSavingAdjustment(true);
     try {
-      await applyAdjustment(selectedProduct, newStock, reason, notes);
+      await applyAdjustment(selectedProduct,newStock,reason,notes,previousStock);
       onUpdate();
       toast(`Stock for ${selectedProduct.name} updated: ${previousStock} ➔ ${newStock}`, "green");
-      setQuantityInput(0);
+      setQuantityInput(0);setExpectedAtSelection(null);setSelectedProductId("");
       setNotes("");
     } catch {
       // applyAdjustment already toasted the reason.
@@ -300,7 +312,7 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
                 </div>
                 <div style={{ fontSize: "11.5px", color: "var(--ink-soft)", marginTop: "2px" }}>
                   {mismatches.length > 0
-                    ? "System stock and the real FIFO batch total disagree on these products — this is exactly what can cause a valid sale to get wrongly blocked (or a sale to go through when it shouldn't)."
+                    ? "Local quantity differs from FIFO. Repair only when cloud stock agrees."
                     : "System stock matches the real FIFO batch total for every product. No action needed."}
                 </div>
               </div>
@@ -361,7 +373,8 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
                 value={selectedProductId}
                 onChange={(e) => {
                   setSelectedProductId(e.target.value);
-                  const p = db.products.find((x) => x.id === e.target.value);
+                  const p = (catalogProducts||db.products).find((x) => x.id === e.target.value);
+                  setExpectedAtSelection(p?.stock??null);
                   if (p) setQuantityInput(p.stock);
                 }}
                 required
@@ -435,15 +448,16 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
                     <div>
                       <span style={{ fontSize: "12px", color: "var(--ink-soft)" }}>Stock Summary:</span>
                       <div style={{ fontSize: "15px", fontWeight: 700, marginTop: "2px" }}>
-                        Current System Stock: <b>{selectedProduct.stock}</b> ➔ New Stock:{" "}
+                        Current Stock: <b>{currentStock}</b> ➔ New Stock:{" "}
                         <b style={{ color: "var(--blue)" }}>{calculateNewStock()}</b>{" "}
-                        <span style={{ fontSize: "12.5px", color: calculateNewStock() - selectedProduct.stock >= 0 ? "var(--green)" : "var(--red)" }}>
-                          ({calculateNewStock() - selectedProduct.stock >= 0 ? `+${calculateNewStock() - selectedProduct.stock}` : calculateNewStock() - selectedProduct.stock})
+                        <span style={{ fontSize: "12.5px", color: calculateNewStock() - currentStock >= 0 ? "var(--green)" : "var(--red)" }}>
+                          ({calculateNewStock() - currentStock >= 0 ? `+${calculateNewStock() - currentStock}` : calculateNewStock() - currentStock})
                         </span>
                       </div>
                     </div>
 
-                    <button type="submit" className="btn primary" disabled={isSavingAdjustment}>
+                    {cloudCountChanged&&<span className="hint">Stock changed • reselect product</span>}
+                    <button type="submit" className="btn primary" disabled={isSavingAdjustment||cloudCountChanged}>
                       <CheckCircle2 size={16} /> {isSavingAdjustment ? "Saving..." : "Save Stock Adjustment"}
                     </button>
                   </div>

@@ -57,7 +57,7 @@ export const useAppearance = create<AppearanceState>()(
       themeId: "commerce",
       mode: "light",
       followSystem: false,
-      density: "cosy",
+      density: "compact",
       textSize: "md",
       sidebarCollapsed: false,
 

@@ -15,7 +15,12 @@ import {
 } from "./types";
 import { inr, round2, numberToWordsIndian, computeSaleTotals, computeDiscountPercent } from "./utils/indianCurrency";
 import { uid, todayStr, nowTimeStr, genSku, backfillMissingSkus, addStockBatch, consumeFIFO, fifoCostTotal, getAvailableStock } from "./utils/fifoEngine";
-import { naturalMatch } from "./utils/naturalSearch";
+import { createNaturalMatcher } from "./utils/naturalSearch";
+import { recentCounterProducts } from "./utils/quickCounter";
+import {favoriteRows} from "./utils/scopedFavorites";
+import {useScopedFavorites} from "./hooks/useScopedFavorites";
+import {appendRepairStatus,REPAIR_STAGES} from "./utils/repairProgress";
+import {applyRepaymentDraft,type RepaymentInput} from "./utils/repaymentDraft";
 import {preferExactCatalogMatches} from "./utils/catalogIdentitySearch";
 import { Sidebar, PRIMARY_NAV_ITEMS, SECONDARY_NAV_ITEMS } from "./components/Sidebar";
 import { RetailCommandBar, RetailQuickRail } from "./components/RetailCommandBar";
@@ -123,6 +128,8 @@ import {scopedQueueRows, scopeMatches, chooseSnapshotRecovery} from "./services/
 import { saveSnapshotRecovery, readSnapshotRecovery, clearSnapshotRecovery, archiveSnapshotRecovery } from "./services/repository";
 import {EncryptedBackupPanel} from "./components/EncryptedBackupPanel";
 import {TelegramBillMonitor} from "./components/TelegramBillMonitor";
+import {emitSyncEvent,QUEUE_CHANGED,STATE_DIRTY,createSyncWake} from "./services/syncWake";
+import {availableStock,combineStockCaps,emptyStockView,pendingSaleCaps,reconcileStockRead,readScopedStock,cacheScopedStock,skuStockKey,type StockView} from "./utils/stockConsistency";
 import { openTelegramConnection, pollTelegramConnection, sendTelegramTest, sendTelegramSecurityAlert } from "./services/telegram";
 import { getRepairDiagnosis, getDetailedRepairDiagnostics, DetailedRepairDiagnostics } from "./services/aiOps";
 import { findAiSearchMatches } from "./services/aiSearch";
@@ -317,9 +324,11 @@ export default function App() {
   // sale/purchase/adjustment) rather than the JSON blob's cached number.
   // Seeded once via fetchLiveStock() on bootstrap, then kept current by
   // subscribeToLiveStock()'s realtime feed — see the bootstrap effect below.
-  const [liveStock, setLiveStock] = useState<Record<string, number>>({});
-  const stockOf = (product: Product): number =>
-    product.id in liveStock ? liveStock[product.id] : product.stock;
+  const stockScope=cloudProfile?.id&&cloudProfile?.store_id?JSON.stringify([cloudProfile.store_id,cloudProfile.id]):"";
+  const [stockView,setStockView]=useState<StockView>(()=>emptyStockView());
+  const stockViewRef=useRef(stockView),stockEpoch=useRef(0);
+  const publishStock=(next:StockView)=>{stockViewRef.current=next;setStockView(next);};
+  const stockOf=(product:Product)=>availableStock(product,stockViewRef.current,stockScope);
 
   // Phase 1 completion (2026-09-06): same shape as liveStock/stockOf above,
   // for the rest of the catalog. Read-only merge — NEVER mutates the
@@ -371,8 +380,8 @@ export default function App() {
   // "stockReview" page is the only screen that reads db.products directly
   // to see pending items.
   const catalogProducts = useMemo(
-    () => db.products.filter((p) => p.reviewStatus !== "pending_review").map(catalogOf),
-    [db.products, liveCatalogByClientId, liveCatalogBySku]
+    () => db.products.filter((p) => p.reviewStatus !== "pending_review").map(p=>({...catalogOf(p),stock:stockOf(p)})),
+    [db, liveCatalogByClientId, liveCatalogBySku,stockView,stockScope]
   );
   // For child components confirmed to only ever READ db.products (list/
   // filter/display — never db.products.push/find-then-mutate-then-save).
@@ -395,6 +404,7 @@ export default function App() {
   // this state toggles, closing itself automatically on every navigation so
   // it never lingers open over the page like a modal would.
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
+  const [mobileToolsOpen,setMobileToolsOpen]=useState(false);
   const [confidentialPriceProduct, setConfidentialPriceProduct] = useState<Product | null>(null);
   const [isAddGiftOpen, setIsAddGiftOpen] = useState(false);
   const [isAddProductOpen, setIsAddProductOpen] = useState(false);
@@ -890,10 +900,12 @@ export default function App() {
   // itself never waits on a network call; ids here get UNIONED into
   // filteredProds once they arrive, they never narrow/replace anything the
   // instant filter already found.
-  const [aiSearchMatchIds, setAiSearchMatchIds] = useState<string[]>([]);
+  const aiScope=JSON.stringify([cloudProfile?.store_id||"local",cloudProfile?.id||"local",ownerMode]);
+  const [aiSearchResult,setAiSearchResult]=useState<{query:string;scope:string;ids:string[]}|null>(null);
+  const aiSearchMatchIds=aiSearchResult?.query===sellSearchQuery.trim()&&aiSearchResult.scope===aiScope?aiSearchResult.ids:[];
   useEffect(() => {
     const query = sellSearchQuery.trim();
-    if (query.length < 2) { setAiSearchMatchIds([]); return; }
+    if (!gateUnlocked||currentPage!=="sell"||query.length<2) {setAiSearchResult(null);return;}
     let cancelled = false;
     const timer = setTimeout(() => {
       const items = catalogProducts
@@ -901,12 +913,12 @@ export default function App() {
         .slice(0, 400)
         .map((p) => ({ id: p.id, name: p.name, brand: p.brand, category: p.category, compatibleModels: p.compatibleModels }));
       void findAiSearchMatches(query, items).then((ids) => {
-        if (!cancelled) setAiSearchMatchIds(ids);
-      });
+        if (!cancelled) setAiSearchResult({query,scope:aiScope,ids});
+      }).catch(()=>{if(!cancelled)setAiSearchResult(null);});
     }, 500);
     return () => { cancelled = true; clearTimeout(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sellSearchQuery]);
+  }, [sellSearchQuery,aiScope,gateUnlocked,currentPage]);
   const [sellCategoryFilter, setSellCategoryFilter] = useState<string>("ALL");
   useEffect(()=>setSellPage(1),[sellSearchQuery,sellCategoryFilter]);
   // Step 4.2: the old flat, unconstrained "Discount (₹)" cart field has been
@@ -974,6 +986,7 @@ export default function App() {
   }, [sunlightMode]);
 
   const parkedScope=gateUnlocked&&cloudReady?heldCartScope(cloudProfile,ownerMode,Boolean(localStorage.getItem("dsmdh_cloud_identity_seen"))):"";
+  const posFavorites=useScopedFavorites(parkedScope,"pos");
   const refreshParkedCount=()=>{try{setParkedCartsCount(parkedScope?getParkedCarts(parkedScope).length:0);}catch{setParkedCartsCount(0);}};
 
   useEffect(() => {
@@ -993,6 +1006,8 @@ export default function App() {
 
   // Repair ticket states
   const [isJobModalOpen, setIsJobModalOpen] = useState(false);
+  const [repairQuery,setRepairQuery]=useState("");
+  const [repairStatusFilter,setRepairStatusFilter]=useState("all");
   // AI first-look diagnosis for the "Reported Issue" text with rich diagnostics & bench checklist
   const [jobAiDiagnosis, setJobAiDiagnosis] = useState<{ loading: boolean; text: string; detailed?: DetailedRepairDiagnostics; error: string }>({ loading: false, text: "", error: "" });
   const [jobForm, setJobForm] = useState({
@@ -1027,7 +1042,7 @@ export default function App() {
     // state and invalidate all callbacks captured by the revoked session.
     cloudBaseRef.current=null;offlineBootstrapRef.current=false;snapshotReviewRef.current=false;
     const empty=defaultDB();dbRef.current=empty;setDb(empty);resetCounterDraft();setIsParkedCartsOpen(false);
-    setLiveStock({});setLiveCatalogByClientId({});setLiveCatalogBySku({});
+    stockEpoch.current++;publishStock(emptyStockView());setLiveCatalogByClientId({});setLiveCatalogBySku({});
   };
   const normalizeCloudState=(state:Database):Database=>{
     const defaults=defaultDB();
@@ -1075,8 +1090,8 @@ export default function App() {
   useEffect(() => {
     let active = true;
     let staffStatePoll: number|undefined;
+    let staffResume:(()=>void)|undefined;
     let channel: any = null;
-    let stockChannel: any = null;
     let catalogChannel: any = null;
     const bootstrap = async () => {
       try {
@@ -1207,19 +1222,6 @@ export default function App() {
         if(!active||!scopeMatches(cloudBaseRef.current,{profileId:profile.id,storeId:profile.store_id}))return;
         const stillCurrent=()=>active&&scopeMatches(cloudBaseRef.current,{profileId:profile.id,storeId:profile.store_id});
         cacheCloudIdentity(profile);
-        // Phase 1 (data architecture fix): seed the live-stock map once,
-        // then keep it current via realtime — independent of the (slower,
-        // conflict-prone) store_state blob save/load cycle above.
-        try {
-          const stock=await fetchLiveStock(profile.store_id);
-          if(stillCurrent())setLiveStock(stock);
-        } catch (e) {
-          console.warn("Live stock initial fetch failed; falling back to blob stock until realtime catches up", e);
-        }
-        if(!stillCurrent())return;
-        stockChannel = subscribeToLiveStock(profile.store_id, (productId, stockQty) => {
-          if(stillCurrent())setLiveStock(prev => ({ ...prev, [productId]: stockQty }));
-        });
         // Phase 1 completion (2026-09-06): same pattern as liveStock above,
         // but for the rest of the catalog (photo, MRP, warranty, notes,
         // compatible models, screen size) — the "read side still reads from
@@ -1275,14 +1277,19 @@ export default function App() {
           // The shared mirror cannot enforce per-person history visibility.
           // Poll the account-scoped state instead; live product stock retains
           // its separate redacted catalog subscription.
+          let refreshingStaff=false;
           const refreshStaffState=async()=>{
-            if(!stillCurrent()||!navigator.onLine||savingCloudRef.current)return;
+            if(refreshingStaff||!stillCurrent()||!navigator.onLine||savingCloudRef.current)return;
+            refreshingStaff=true;
             try{
               const fresh=await loadCloudState();
               if(stillCurrent()&&fresh?.storeId===profile.store_id)await acceptRemoteState(fresh.state,fresh.version,profile.id,profile.store_id);
             }catch(error){console.warn("Scoped staff state refresh unavailable",error);}
+            finally{refreshingStaff=false;}
           };
-          staffStatePoll=window.setInterval(()=>void refreshStaffState(),5000);
+          staffResume=()=>{if(!document.hidden)void refreshStaffState();};
+          window.addEventListener("online",staffResume);document.addEventListener("visibilitychange",staffResume);
+          staffStatePoll=window.setInterval(staffResume,3000);
 
         }
         await flushOfflineQueue();
@@ -1291,8 +1298,46 @@ export default function App() {
     bootstrap();
     const reconnect=async()=>{if(offlineBootstrapRef.current){const base=cloudBaseRef.current;if(!base||await cacheCloudSnapshot(base,dbRef.current))window.location.reload();else showToast("Local recovery cache unavailable; reconnect reload paused to protect unsynced records.","red");}};
     window.addEventListener("online",reconnect);
-    return () => { window.removeEventListener("online",reconnect); active = false; if(staffStatePoll!==undefined)window.clearInterval(staffStatePoll); if (channel) supabase.removeChannel(channel); if (stockChannel) supabase.removeChannel(stockChannel); if (catalogChannel) supabase.removeChannel(catalogChannel); };
+    return () => { window.removeEventListener("online",reconnect); active = false; if(staffStatePoll!==undefined)window.clearInterval(staffStatePoll); if(staffResume){window.removeEventListener("online",staffResume);document.removeEventListener("visibilitychange",staffResume);} if (channel) supabase.removeChannel(channel); if (catalogChannel) supabase.removeChannel(catalogChannel); };
   }, []);
+
+  // Realtime is an invalidation signal, not an ordering guarantee. Always
+  // re-read scoped authoritative stock after a change, on resume and periodically.
+  useEffect(()=>{
+    if(!cloudReady||!stockScope||!cloudProfile?.store_id||!cloudProfile?.id)return;
+    const scope={profileId:String(cloudProfile.id),storeId:String(cloudProfile.store_id)};
+    let active=true,timer:number|undefined;
+    const current=()=>active&&scopeMatches(cloudBaseRef.current,scope);
+    stockEpoch.current++;publishStock(readScopedStock(stockScope));
+    const pump=createSyncWake(async()=>{
+      const epoch=stockEpoch.current;
+      try{
+        const rows=scopedQueueRows(await sqliteList(),scope);
+        const pending=pendingSaleCaps(rows,deviceId);
+        if(!current()||epoch!==stockEpoch.current)return;
+        if(!navigator.onLine){
+          const view=stockViewRef.current;
+          publishStock({...view,caps:combineStockCaps(view.caps,pending)});return;
+        }
+        const fresh=await fetchLiveStock(scope.storeId);
+        if(!current()||epoch!==stockEpoch.current)return;
+        const next=reconcileStockRead(stockViewRef.current,fresh,pending,stockScope);
+        if(!sameState(next,stockViewRef.current)){publishStock(next);cacheScopedStock(next);}
+      }catch(error){console.warn("Stock refresh deferred; last confirmed stock retained",error);}
+    },current);
+    const wake=()=>{void pump.wake();};
+    const invalidate=()=>{stockEpoch.current++;window.clearTimeout(timer);timer=window.setTimeout(wake,100);};
+    const resume=()=>{if(!document.hidden)invalidate();};
+    const stockChannel=subscribeToLiveStock(scope.storeId,invalidate,invalidate);
+    window.addEventListener("online",invalidate);window.addEventListener("offline",invalidate);
+    window.addEventListener("focus",resume);document.addEventListener("visibilitychange",resume);
+    window.addEventListener(QUEUE_CHANGED,invalidate);window.addEventListener(STATE_DIRTY,invalidate);
+    // Large stores avoid repeatedly scanning tens of thousands of rows on a short interval.
+    let lastPoll=0;
+    const interval=window.setInterval(()=>{const delay=dbRef.current.products.length>1000?15000:5000;if(!document.hidden&&navigator.onLine&&Date.now()-lastPoll>=delay){lastPoll=Date.now();wake();}},5000);
+    wake();
+    return()=>{active=false;stockEpoch.current++;pump.stop();window.clearTimeout(timer);window.clearInterval(interval);window.removeEventListener("online",invalidate);window.removeEventListener("offline",invalidate);window.removeEventListener("focus",resume);document.removeEventListener("visibilitychange",resume);window.removeEventListener(QUEUE_CHANGED,invalidate);window.removeEventListener(STATE_DIRTY,invalidate);supabase.removeChannel(stockChannel);};
+  },[cloudReady,stockScope]);
 
   useEffect(() => {
     if (!cloudReady || !cloudProfile?.store_id || !gateUnlocked) return;
@@ -1344,23 +1389,15 @@ export default function App() {
       } catch(error){console.warn("Cloud snapshot save failed; local recovery retained",error);if(active&&scopeMatches(cloudBaseRef.current,base))setCloudStatus("sync-error");}
       finally{savingCloudRef.current=false;}
     };
-    const timer=window.setTimeout(run,650), interval=window.setInterval(run,2000);
-    window.addEventListener("online",run);
-    return()=>{active=false;window.clearTimeout(timer);window.clearInterval(interval);window.removeEventListener("online",run);};
+    let dirtyTimer:number|undefined;
+    const dirty=()=>{window.clearTimeout(dirtyTimer);dirtyTimer=window.setTimeout(run,150);};
+    const timer=window.setTimeout(run,150), interval=window.setInterval(run,2000);
+    window.addEventListener(STATE_DIRTY,dirty);window.addEventListener("online",run);
+    return()=>{active=false;window.clearTimeout(timer);window.clearTimeout(dirtyTimer);window.clearInterval(interval);window.removeEventListener(STATE_DIRTY,dirty);window.removeEventListener("online",run);};
   }, [cloudReady,cloudProfile?.store_id,cloudProfile?.id,gateUnlocked]);
 
-  useEffect(() => {
-    if (!cloudUser) return;
-    const timer = window.setInterval(async () => {
-      try {
-        await flushOfflineQueue();
-        if (!document.hidden) await supabase.functions.invoke("telegram-outbox-worker", { body: { trigger: "client-pump" } });
-      } catch (error) {
-        console.warn("Background worker pump failed", error);
-      }
-    }, 15000);
-    return () => window.clearInterval(timer);
-  }, [cloudUser]);
+  // Server-side committed-outbox wake is authoritative. The connectivity
+  // scheduler below handles local queue replay; do not poll the worker separately.
 
   // Part 3: "X sales pending sync" — counts operations still sitting in the
   // local offline queue (sql.js, on-device) that haven't been replayed to
@@ -1384,8 +1421,9 @@ export default function App() {
       }
     };
     check();
+    window.addEventListener(QUEUE_CHANGED,check);
     const t = window.setInterval(check, 4000);
-    return () => { active = false; window.clearInterval(t); };
+    return () => { active = false; window.removeEventListener(QUEUE_CHANGED,check);window.clearInterval(t); };
   }, [cloudProfile?.id,cloudProfile?.store_id]);
 
   // Phase 17.6 (DS Mobile usability suggestion §8.3): "a small persistent
@@ -1771,6 +1809,7 @@ export default function App() {
     // the many stock-changing call sites.
     syncOutOfStockTimestamps(updated.products);
     dbRef.current=updated;setDb(updated);
+    emitSyncEvent(STATE_DIRTY);
     try {
       const base=cloudBaseRef.current;
       if(base)void cacheCloudSnapshot(base,updated);
@@ -2144,7 +2183,9 @@ export default function App() {
     const subtotal = cart.reduce((a, i) => a + i.price * i.qty, 0);
     if(!Number.isFinite(subtotal)||!Number.isFinite(cartDiscount)||cartDiscount<0||cartDiscount>subtotal){showToast("Invalid bill amount or discount.","red");return;}
     const { taxAmount, total } = computeSaleTotals(subtotal, cartDiscount, db.settings.gstEnabled, db.settings.gstPercent);
-    const workingDb: Database = structuredClone(db);
+    const checkoutScope=cloudBaseRef.current;
+    const checkoutBase:Database=structuredClone(dbRef.current);
+    const workingDb: Database = structuredClone(checkoutBase);
     const idempotencyKey = crypto.randomUUID();
     // Online: the server reserves the authoritative invoice number atomically.
     // Offline: use a temporary number; sync replaces it with the server number.
@@ -2260,12 +2301,14 @@ export default function App() {
     // only to have the server's atomic_complete_sale reject it at the very
     // last step with a raw "insufficient inventory" error. Catching it here
     // first gives a clear, friendly message before any of that runs.
+    const saleCaps:Record<string,number>={};
     for (const item of cart) {
       const prod = workingDb.products.find((p) => p.id === item.productId);
-      if (prod && stockOf(prod) < item.qty) {
-        showToast(`${prod.name}: sirf ${stockOf(prod)} bache hain (live), ${item.qty} nahi mil sakte.`, "red");
-        return;
-      }
+      if(!prod)continue;
+      const required=cartStockQuantity(cart,prod.id),available=stockOf(prod);
+      if(available<required){showToast(`${prod.name}: ${available} available, ${required} required.`,"red");return;}
+      const remaining=Math.max(0,available-required);
+      saleCaps[prod.id]=remaining;if(prod.sku)saleCaps[skuStockKey(prod.sku)]=remaining;
     }
 
     // Process items on a cloned working state. FIFO can throw if local stock/batches
@@ -2343,6 +2386,7 @@ export default function App() {
         minStock: prod?.minStock ?? 0,
         costPrice: prod?.purchasePrice ?? avgCost,
         stockAtSale: prod ? prod.stock + item.qty : item.qty,
+        stockAfterSale:prod?saleCaps[prod.id]:undefined,
       };
     });
     } catch (error) {
@@ -2419,7 +2463,7 @@ export default function App() {
           ...(officialWhatsApp?{p_whatsapp_consent:true}:{}),
         });
         if (atomicError) throw atomicError;
-        if (atomicSaleId) {showToast("Cloud transaction committed atomically", "green");if(officialWhatsApp)void supabase.functions.invoke("whatsapp-invoice-worker",{body:{trigger:"checkout"}}).catch(()=>{});}
+        if (atomicSaleId) {showToast("Sale synced", "green");if(officialWhatsApp)void supabase.functions.invoke("whatsapp-invoice-worker",{body:{trigger:"checkout"}}).catch(()=>{});}
       } catch (e: any) {
         const msg = String(e?.message || e || "");
         const businessFailure = /insufficient|inventory mismatch|selling price|not authorized|invoice number already exists|invalid quantity|invalid payment amount|hardening_nonnegative_stock|IMEI reservation/i.test(msg);
@@ -2464,13 +2508,31 @@ export default function App() {
       createdAt: new Date().toISOString(),
     };
 
+    workingDb.sales.push(saleRecord);
+    // An account change while awaiting the server must not publish the sale
+    // into another store or account. Preserve scoped recovery instead.
+    if(checkoutScope?!scopeMatches(cloudBaseRef.current,checkoutScope):!!cloudBaseRef.current){
+      if(checkoutScope)try{await archiveSnapshotRecovery({scope:{profileId:checkoutScope.profileId,storeId:checkoutScope.storeId},base:checkoutBase,local:workingDb,version:checkoutScope.version,conflicts:["checkout-account-changed"]});}catch(error){console.warn("Checkout recovery requires review",error);}
+      showToast("Account changed. Verify the original invoice before retrying.","amber");return;
+    }
     // Only enqueue customer metadata after sale commit or safe offline queueing.
     if(customerId&&!db.customers.some(c=>c.id===customerId)){
       const cust=workingDb.customers.find(c=>c.id===customerId);
       if(cust)void queueOfflineOperation("customer","customers",{kind:"upsert",customer:{id:cust.id,name:cust.name,phone:cust.phone,address:cust.address,openingDue:dueAmount}}).catch(()=>{});
     }
-    workingDb.sales.push(saleRecord);
-    saveState({ ...workingDb });
+    if(stockScope&&stockViewRef.current.scope===stockScope){stockEpoch.current++;publishStock({...stockViewRef.current,caps:combineStockCaps(stockViewRef.current.caps,saleCaps)});}
+    // A cloud response may arrive while checkout awaits the atomic RPC. Never
+    // overwrite unrelated changes with the pre-checkout clone.
+    const mergedCheckout=mergeStoreState(checkoutBase,workingDb,dbRef.current);
+    if(mergedCheckout.conflicts.length){
+      const scope=cloudBaseRef.current;
+      if(scope){try{await archiveSnapshotRecovery({scope:{profileId:scope.profileId,storeId:scope.storeId},base:checkoutBase,local:workingDb,version:scope.version,conflicts:mergedCheckout.conflicts});}catch(error){console.warn("Concurrent checkout recovery write failed",error);}if(!scopeMatches(cloudBaseRef.current,scope))return;snapshotReviewRef.current=true;setCloudStatus("sync-error");}
+      // Preserve the committed sale in the current view without inventing a
+      // conflicting stock/FIFO history. The recovery copy keeps all local edits.
+      const latest=dbRef.current;
+      saveState({...latest,sales:latest.sales.some(s=>s.syncOperationId===idempotencyKey)?latest.sales:[...latest.sales,saleRecord]});
+      showToast("Sale recorded; concurrent changes need stock reconciliation.","amber");
+    }else saveState(mergedCheckout.state);
     resetCounterDraft();
 
     // Counter Audio Chime & Fun Visual Celebration
@@ -2513,7 +2575,7 @@ export default function App() {
     // handled entirely server-side now — see the `enqueue_invoice_telegram`
     // trigger on `public.invoices` (supabase/migrations) which enqueues into
     // `telegram_outbox`, plus the deferred sale and snapshot service triggers. The `telegram-outbox-worker` function which a
-    // pg_cron job sweeps every 2 minutes regardless of whether any device's
+    // database wakes immediately after outbox insert and pg_cron retries every 15 seconds regardless of whether any device's
     // app is open. That path always resolves the shop's Owner/Manager chat
     // (not the specific signed-in user), includes "Sold By", and works for
     // staff sales made while fully offline, once the sale syncs to cloud.
@@ -2800,6 +2862,8 @@ export default function App() {
   const handleUpdateJobStatus = (jobId: string, newStatus: any) => {
     const j = db.jobs.find((x) => x.id === jobId);
     if (!j) return;
+    if(!REPAIR_STAGES.includes(newStatus)||j.status===newStatus)return;
+    j.statusHistory=appendRepairStatus(j,newStatus,new Date().toISOString());
     j.status = newStatus;
     if (newStatus === "Delivered") {
       j.deliveredDate = todayStr();
@@ -2914,27 +2978,27 @@ export default function App() {
   const [khataPaymentTarget, setKhataPaymentTarget] = useState<Customer | null>(null);
   const [khataPaymentForm, setKhataPaymentForm] = useState({ amount: 0, method: "Cash" as "Cash" | "UPI" | "Bank Transfer", note: "" });
 
-  const handleRecordKhataPayment = () => {
-    if (!khataPaymentTarget) return;
-    const amt = Number(khataPaymentForm.amount);
-    if (!amt || amt <= 0) {
-      showToast("Sahi payment amount daalein", "red");
-      return;
-    }
-    const updated: Database = structuredClone(db);
-    const cust = updated.customers.find((c) => c.id === khataPaymentTarget.id);
-    if (!cust) return;
-    cust.totalDue = round2(Math.max(0, (cust.totalDue || 0) - amt));
-    if (!cust.payments) cust.payments = [];
-    cust.payments.push({ date: todayStr(), amount: amt, note: khataPaymentForm.note, method: khataPaymentForm.method });
+  const recordCustomerRepayment = (customerId:string,input:RepaymentInput):Customer|null => {
+    if(!ownerMode||cloudProfile?.role==="staff"){showToast("Owner access required","red");return null;}
+    const updated:Database=structuredClone(dbRef.current);
+    const index=updated.customers.findIndex(c=>c.id===customerId);
+    if(index<0){showToast("Customer not found","red");return null;}
+    const customer=applyRepaymentDraft(updated.customers[index],input,todayStr());
+    if(!customer){showToast("Enter a positive amount within current dues (two decimal places).","red");return null;}
+    updated.customers[index]=customer;
     saveState(updated);
-    queueOfflineOperation("customer", "customer_payments", {
-      kind: "payment",
-      payment: { customerId: cust.id, customerName: cust.name, customerPhone: cust.phone, amount: amt, method: khataPaymentForm.method, note: khataPaymentForm.note },
-    }).catch(() => {});
-    showToast(`${inr(amt)} payment ${cust.name} se record ho gayi`, "green");
+    queueOfflineOperation("customer","customer_payments",{
+      kind:"payment",payment:{customerId:customer.id,customerName:customer.name,customerPhone:customer.phone,amount:input.amount,method:input.method,note:input.note}
+    }).catch(()=>{showToast("Payment saved locally; verify cloud sync before retrying.","amber");});
+    return customer;
+  };
+  const handleRecordKhataPayment = () => {
+    if(!khataPaymentTarget)return;
+    const customer=recordCustomerRepayment(khataPaymentTarget.id,khataPaymentForm);
+    if(!customer)return;
+    showToast(`${inr(khataPaymentForm.amount)} payment recorded locally`,"green");
     setKhataPaymentTarget(null);
-    setKhataPaymentForm({ amount: 0, method: "Cash", note: "" });
+    setKhataPaymentForm({amount:0,method:"Cash",note:""});
   };
 
   const openCorrectionModal = (s: Sale) => {
@@ -3429,6 +3493,9 @@ export default function App() {
           { id: "Cyber & Xerox", label: "🖨️ Cyber/Xerox" },
         ];
 
+        const matchesSell=createNaturalMatcher(sellSearchQuery);
+        const aiIds=new Set(aiSearchMatchIds);
+        const matchesProduct=(p:Product)=>matchesSell([p.name,p.brand,p.category,...(p.compatibleModels||[])].filter(Boolean).join(" "));
         const candidateProds = catalogProducts.filter((p) => {
           if (stockOf(p) <= 0) return false;
           // Phase 8: "search currently only searches within whatever
@@ -3449,9 +3516,7 @@ export default function App() {
             // flight, slow, or fails, this union just adds nothing and the
             // instant keyword results stand alone exactly as before.
             return (
-              naturalMatch(p.name, sellSearchQuery) ||
-              naturalMatch(p.brand, sellSearchQuery) ||
-              naturalMatch(p.category, sellSearchQuery) ||
+              matchesProduct(p) ||
               // Phase 8 fix (2026-09-09): a tempered glass/cover's own
               // name is usually generic ("Edge to Edge Curved Glass",
               // brand "Super X") — the actual phone models it fits live
@@ -3462,11 +3527,10 @@ export default function App() {
               // name. This was the single most-used search box in the
               // whole app (Sell/POS), so this was the highest-value place
               // to fix it — ModelSearchView already did this correctly.
-              (p.compatibleModels || []).some((m) => naturalMatch(m, sellSearchQuery)) ||
               p.sku.toLowerCase().includes(q) ||
               (p.barcode || "").toLowerCase().includes(q) ||
               (p.units || []).some((u) => (u.imei1||"").includes(q)||(u.imei2||"").includes(q)) ||
-              aiSearchMatchIds.includes(p.id)
+              aiIds.has(p.id)
             );
           }
           if (sellCategoryFilter !== "ALL") {
@@ -3481,9 +3545,11 @@ export default function App() {
 
         const filteredProds=preferExactCatalogMatches<Product>(candidateProds,sellSearchQuery);
         const sellSlice=boundedPage<Product>(filteredProds,sellPage,60);
+        const recent=!sellSearchQuery&&sellCategoryFilter==="ALL"?recentCounterProducts<Product>(visibleSales,catalogProducts.filter(p=>stockOf(p)>0),6):[];
+        const favorites=!sellSearchQuery&&sellCategoryFilter==="ALL"?favoriteRows<Product>(posFavorites.ids,candidateProds,8):[];
         return (
           <>
-          <RetailHero kind="sell" title="Your selling store" subtitle="Find products, add them to the customer’s cart and create a bill." detail={`${filteredProds.length} available items · ${cart.reduce((n,i)=>n+i.qty,0)} in cart`} onPrimary={()=>setIsCameraScannerOpen(true)} primaryLabel="Scan item"/>
+          <RetailHero kind="sell" title="Sell" subtitle="Search, add, bill." detail={`${filteredProds.length} available items · ${cart.reduce((n,i)=>n+i.qty,0)} in cart`} onPrimary={()=>setIsCameraScannerOpen(true)} primaryLabel="Scan item"/>
           <div className="grid cols-2 seller-marketplace" style={{ alignItems: "flex-start", gap: "16px" }}>
             {/* Catalog Selection */}
             <div className="section seller-catalog">
@@ -3537,6 +3603,8 @@ export default function App() {
                 />
               </div>
 
+              {favorites.length>0&&<div className="ds-recent-products" aria-label="Favorite products"><strong>Favorites</strong>{favorites.map(p=><button key={p.id} type="button" className="btn sm" onClick={()=>addToCart(p)}>{p.name} · {inr(p.sellingPrice)}</button>)}</div>}
+              {recent.length>0&&<div className="ds-recent-products" aria-label="Recently sold products"><strong>Recent</strong>{recent.map(p=><button key={p.id} type="button" className="btn sm" aria-label={"Quick add "+p.name} onClick={()=>addToCart(p)}>{p.name} · {inr(p.sellingPrice)}</button>)}</div>}
               <RetailPageNav page={sellSlice} onChange={setSellPage} label="POS catalog"/>
               <div className="seller-product-grid">
                 {filteredProds.length === 0 ? (
@@ -3549,12 +3617,9 @@ export default function App() {
                     // once a query is typed) rather than decorative noise.
                     const isAiOnlyMatch =
                       !!sellSearchQuery &&
-                      aiSearchMatchIds.includes(p.id) &&
+                      aiIds.has(p.id) &&
                       !(
-                        naturalMatch(p.name, sellSearchQuery) ||
-                        naturalMatch(p.brand, sellSearchQuery) ||
-                        naturalMatch(p.category, sellSearchQuery) ||
-                        (p.compatibleModels || []).some((m) => naturalMatch(m, sellSearchQuery)) ||
+                        matchesProduct(p) ||
                         p.sku.toLowerCase().includes(sellSearchQuery.toLowerCase()) ||
                         (p.barcode || "").toLowerCase().includes(sellSearchQuery.toLowerCase())
                       );
@@ -3574,6 +3639,7 @@ export default function App() {
                         </div>
                       </div>
                       <div className="seller-product-actions">
+                        {posFavorites.enabled&&<button type="button" className="btn sm ghost ds-favorite" aria-label={(posFavorites.ids.includes(p.id)?"Unpin ":"Pin ")+p.name} aria-pressed={posFavorites.ids.includes(p.id)} onClick={()=>{if(!posFavorites.toggle(p.id))showToast("Could not save favorite","amber");}}>{posFavorites.ids.includes(p.id)?"★":"☆"}</button>}
                         {!ownerMode && (
                           <button
                             className="btn sm ghost"
@@ -3972,9 +4038,7 @@ export default function App() {
                 <Plus size={14} /> Buy Used Phone from Customer (New KYC)
               </button>
             </div>
-            <p className="hint" style={{ marginBottom: "14px" }}>
-              Log genuine used phone purchases with Seller ID proof, IMEI tracking, and generate printable Legal Undertaking vouchers.
-            </p>
+            <p className="hint" style={{ marginBottom: "14px" }}>Used-phone purchase, seller ID, IMEI &amp; undertaking.</p>
 
             <div className="table-wrap">
               {db.secondHandKYCs.length === 0 ? (
@@ -4026,7 +4090,7 @@ export default function App() {
         );
 
       case "xeroxGrid":
-        return <XeroxGrid db={db} onUpdate={() => saveState({ ...db })} toast={showToast} ownerMode={ownerMode} />;
+        return <XeroxGrid key={parkedScope} scope={parkedScope} db={db} onUpdate={() => saveState({ ...db })} toast={showToast} ownerMode={ownerMode} />;
 
       case "simTracker":
         return <SimTrackerView db={db} onUpdate={() => saveState({ ...db })} toast={showToast} />;
@@ -4053,15 +4117,16 @@ export default function App() {
       case "products": {
         const categories=[...new Set(catalogProducts.map(p=>p.category).filter(Boolean))].sort();
         const query=inventoryQuery.trim();
+        const matchInventory=createNaturalMatcher(query);
         const candidates=catalogProducts.filter(p=>(!inventoryCategory||p.category===inventoryCategory)&&
           (inventoryStock==="all"||(inventoryStock==="available"&&stockOf(p)>0)||(inventoryStock==="low"&&stockOf(p)>0&&stockOf(p)<=p.minStock)||(inventoryStock==="out"&&stockOf(p)<=0))&&
-          (!query||[p.name,p.brand,p.category,p.sku,p.barcode,...(p.compatibleModels||[]),...(p.units||[]).flatMap(u=>[u.imei1,u.imei2])].some(value=>naturalMatch(value||"",query))))
+          (!query||(matchInventory([p.name,p.brand,p.category,...(p.compatibleModels||[])].filter(Boolean).join(" "))||[p.sku,p.barcode,...(p.units||[]).flatMap(u=>[u.imei1,u.imei2])].some(value=>(value||"").toLowerCase().includes(query.toLowerCase())))))
           .sort((x,y)=>inventorySort==="priceLow"?x.sellingPrice-y.sellingPrice:inventorySort==="priceHigh"?y.sellingPrice-x.sellingPrice:inventorySort==="stock"?stockOf(y)-stockOf(x):x.name.localeCompare(y.name));
         const shown=preferExactCatalogMatches<Product>(candidates,query);
         const inventorySlice=boundedPage<Product>(shown,inventoryPage,48);
         return (
           <div>
-            <RetailHero kind="products" title="Discover your inventory" subtitle="Browse product photos, prices and current stock. Open any item for full details." detail={`${catalogProducts.length} products`} onPrimary={ownerMode?()=>setIsAddProductOpen(true):undefined} primaryLabel="Add product"/>
+            <RetailHero kind="products" title="Inventory" subtitle="Products, prices and stock." detail={`${catalogProducts.length} products`} onPrimary={ownerMode?()=>setIsAddProductOpen(true):undefined} primaryLabel="Add product"/>
             <div className="section">
               <div className="section-head">
                 <h2>Product Catalog &amp; Inventory ({catalogProducts.length})</h2>
@@ -4091,7 +4156,7 @@ export default function App() {
                     </>
                   ) : (
                     <span className="hint" style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-                      <Lock size={12} /> Naya product / price sirf owner add-edit kar sakte hain
+                      <Lock size={12} /> Owner manages products &amp; prices
                     </span>
                   )}
                 </div>
@@ -4446,9 +4511,11 @@ export default function App() {
         );
 
       case "customerDirectory":
-        return <><CustomerShareStudio settings={db.settings} products={catalogProducts}/><CustomerDirectoryView key={customerFocusRevision} db={db} toast={showToast} focusCustomerId={focusCustomerId} /></>;
+        return <><CustomerShareStudio settings={db.settings} products={catalogProducts}/><CustomerDirectoryView key={parkedScope+":"+customerFocusRevision} scope={parkedScope} db={db} toast={showToast} focusCustomerId={focusCustomerId} onRepayment={recordCustomerRepayment} /></>;
 
-      case "jobs":
+      case "jobs": {
+        const steps=REPAIR_STAGES.slice(0,4);
+        const repairRows=db.jobs.filter(j=>(repairStatusFilter==="all"||j.status===repairStatusFilter)&&[j.jobNo,j.customerName,j.phone,j.device,j.issue].join(" ").toLowerCase().includes(repairQuery.trim().toLowerCase()));
         return (
           <div>
             <div className="section">
@@ -4467,8 +4534,10 @@ export default function App() {
                 </div>
               </div>
 
+              <div className="ds-inline-filter"><input aria-label="Search repairs" placeholder="Ticket, customer, phone or device" value={repairQuery} onChange={e=>setRepairQuery(e.target.value)}/><select aria-label="Filter repair status" value={repairStatusFilter} onChange={e=>setRepairStatusFilter(e.target.value)}><option value="all">All statuses</option>{REPAIR_STAGES.map(s=><option key={s}>{s}</option>)}</select></div>
+              {repairRows.length===0&&<div className="empty">No matching repairs.</div>}
               <div className="grid cols-3" style={{ gap: "12px" }}>
-                {db.jobs.map((j) => (
+                {repairRows.map((j) => (
                   <div key={j.id} className="job-card">
                     <div className="jc-head">
                       <div>
@@ -4477,6 +4546,8 @@ export default function App() {
                       </div>
                       <span className={`badge ${j.status === "Delivered" ? "ok" : "partial"}`}>{j.status}</span>
                     </div>
+                    <div className="ds-repair-progress" aria-label={"Current repair stage: "+j.status}>{steps.map(step=><span key={step} className={step===j.status?"current":""} aria-current={step===j.status?"step":undefined}>{step}</span>)}</div>
+                    {j.statusHistory?.length? <details className="ds-repair-history"><summary>History ({j.statusHistory.length})</summary>{j.statusHistory.slice().reverse().map((entry,i)=><div key={i} className="hint">{new Date(entry.at).toLocaleString()} · {entry.from} → {entry.to}</div>)}</details>:null}
                     {j.serviceType && (
                       <span className="badge" style={{ background: "var(--red-light, #fee2e2)", color: "var(--red, #dc2626)", marginTop: "6px", display: "inline-block" }}>
                         🔓 {MOBILE_LOCK_SERVICES.find((s) => s.key === j.serviceType)?.label || "Unlock Service"}
@@ -4527,6 +4598,7 @@ export default function App() {
           </div>
         );
 
+      }
       case "gallaClosing":
         return (
           <div>
@@ -4721,26 +4793,11 @@ export default function App() {
               <div className="section-head">
                 <h2>Aaj ki Sales</h2>
               </div>
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "1fr 1fr",
-                  gap: "12px",
-                  maxWidth: "480px",
-                }}
-              >
-                <div className="card" style={{ padding: "20px", textAlign: "center" }}>
-                  <div style={{ fontSize: "12px", color: "var(--ink-soft)", marginBottom: "6px" }}>Bills Aaj</div>
-                  <div style={{ fontSize: "32px", fontWeight: 800 }}>{todaysSalesCount}</div>
-                </div>
-                <div className="card" style={{ padding: "20px", textAlign: "center" }}>
-                  <div style={{ fontSize: "12px", color: "var(--ink-soft)", marginBottom: "6px" }}>Total (₹)</div>
-                  <div style={{ fontSize: "32px", fontWeight: 800 }}>{inr(todaysSalesTotal)}</div>
-                </div>
-              </div>
-              <div className="hint" style={{ marginTop: "14px" }}>
-                Yeh sirf aaj ki bikri ka count aur total hai — profit/margin/cost yahan kabhi nahi dikhta.
-              </div>
+              <PersonalizedMetrics key={parkedScope+":shift"} scope={parkedScope+":shift"} metrics={[
+                {id:"bills",label:"Bills today",value:String(todaysSalesCount),caption:"Authorized shift invoices",className:"blue"},
+                {id:"sales",label:"Sales today",value:inr(todaysSalesTotal),caption:"Authorized shift total",className:"green"}
+              ]}/>
+              <div className="hint" style={{ marginTop: "14px" }}>Today's sales only • no cost or profit.</div>
             </div>
           </div>
         );
@@ -4825,9 +4882,7 @@ export default function App() {
             <div className="section-head">
               <h2>Backup, Restore &amp; Standalone HTML Export</h2>
             </div>
-            <p className="hint">
-              You can export your database as JSON, restore backups, or download the self-contained Standalone HTML file that runs locally in any browser offline!
-            </p>
+            <p className="hint">Export, restore or download offline HTML.</p>
 
             <div style={{ display: "flex", gap: "12px", flexWrap: "wrap", marginTop: "16px" }}>
               <button
@@ -4872,10 +4927,10 @@ export default function App() {
                 <Download size={14} /> Download JSON Backup
               </button>
             </div>
-            <p className="hint">Cloud export uses a verified server business checkpoint. It does not include photo files, Auth credentials or project secrets. Keep a separate encrypted copy.</p>
+            <p className="hint">Verified cloud checkpoint. Excludes photos, Auth and secrets. Keep a separate encrypted copy.</p>
             {(!cloudProfile||cloudProfile.role==="owner")&&<EncryptedBackupPanel storeId={cloudProfile?.store_id} profileId={cloudProfile?.id}/>}
             {cloudProfile?.store_id || localStorage.getItem("dsmdh_cloud_identity_seen") ? (
-              <p className="hint">Cloud restore/reset is available only through the controlled operator recovery procedure. A device JSON file cannot overwrite the shared business ledger.</p>
+              <p className="hint">Operator-controlled cloud recovery only. Local JSON cannot overwrite the shared ledger.</p>
             ) : <div style={{marginTop:24}}>
               <label className="hint">Restore a local JSON snapshot:</label><br/>
               <input type="file" accept="application/json" onChange={async(e)=>{
@@ -5040,9 +5095,7 @@ export default function App() {
                       </button>
                     )}
                   </div>
-                  <div className="hint" style={{ marginTop: "4px" }}>
-                    Chhota, saaf logo best rehta hai (jaise square icon). Ye har invoice/receipt ke top par dikhega.
-                  </div>
+                  <div className="hint" style={{ marginTop: "4px" }}>Square logo recommended • printed on receipts.</div>
                 </div>
                 <div className="field">
                   <label>UPI ID (For Instant QR Code on Bills)</label>
@@ -5055,11 +5108,7 @@ export default function App() {
                 <div className="field full">
                   <label>My PIN (personal, this account only)</label>
                   <div className="card" style={{ padding: 12, display: "grid", gap: 8 }}>
-                    <span className="hint" style={{ margin: 0 }}>
-                      Har account (aap, ya har staff) ka apna alag 4-digit PIN hota hai — app dobara khulne par isi
-                      se jaldi unlock hota hai, aapka Cloud email/password baar-baar nahi maangta. Yeh PIN is
-                      device par offline bhi kaam karta hai.
-                    </span>
+                    <span className="hint" style={{ margin: 0 }}>Individual 4-digit device PIN • works offline.</span>
                     {!cloudProfile?.id ? (
                       <span className="hint" style={{ margin: 0, color: "#f59e0b" }}>Pehle Cloud Sign In karein PIN set karne ke liye.</span>
                     ) : (
@@ -5139,9 +5188,7 @@ export default function App() {
                       <div style={{ fontWeight: 700, fontSize: "14px", color: "var(--ink)" }}>
                         📜 Product-Specific Invoice Rules &amp; Feel-Good Quotes (AI-Driven)
                       </div>
-                      <div className="hint" style={{ marginTop: "2px" }}>
-                        Bill par ab sirf wahi rules print hote hain jo customer ne asal mein khareede hain (e.g. tempered glass par sirf glass policies, phone par brand warranty &amp; DOA terms, earphones par testing period). Har invoice par category-matched feel-good line bhi print hoti hai.
-                      </div>
+                      <div className="hint" style={{ marginTop: "2px" }}>Bills include purchased-item policies and a matching quote.</div>
                     </div>
                   </div>
 
@@ -5224,20 +5271,13 @@ export default function App() {
                     value={db.settings.saleCorrectionWindowDays ?? 10}
                     onChange={(e) => setDb({ ...db, settings: { ...db.settings, saleCorrectionWindowDays: Math.max(0, Number(e.target.value)) } })}
                   />
-                  <span className="hint">
-                    Kitne din tak owner ek sale ko edit/cancel kar sakta hai (galti se galat sale hone par). Iske baad
-                    wo sale permanently lock ho jaati hai. Default 10 din.
-                  </span>
+                  <span className="hint">Owner edit/cancel window. Sales lock after expiry (default 10 days).</span>
                 </div>
                 {cloudUser && ownerMode && (
                   <div className="field full">
                     <label>Daily Sales Digest (Telegram)</label>
                     <div className="card" style={{ padding: 12, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-                      <span className="hint" style={{ margin: 0 }}>
-                        Har din raat 9 baje (agar us din koi sale/expense hui ho) AI ek chhota Hinglish summary
-                        banakar aapke connected Telegram par bhej deta hai — kitni sale hui, kaunsa item sabse zyada
-                        bika, aur kitne item low-stock mein hain.
-                      </span>
+                      <span className="hint" style={{ margin: 0 }}>9 PM Telegram summary on days with sales or expenses.</span>
                       <button
                         type="button"
                         className={`btn sm ${aiDigestEnabled ? "primary" : ""}`}
@@ -5315,10 +5355,7 @@ export default function App() {
 
             <AiKeyPoolPanel />
 
-            <p className="hint" style={{ marginTop: "20px" }}>
-              Storage Usage Meter ab "System Status Dashboard" (Owner-only, sidebar mein) ke andar milega — poore
-              system health ke saath ek hi jagah.
-            </p>
+            <p className="hint" style={{ marginTop: "20px" }}>Owner → System Status Dashboard → Storage.</p>
           </div>
         );
 
@@ -5436,7 +5473,7 @@ export default function App() {
                 <div className="icon-wrap"><ShieldAlert size={24} /></div>
                 <h3>Owner Confidential Area</h3>
                 <p>Full access — purchase cost, reports, settings &amp; backups. Passcode protected.</p>
-                <p className="hint" style={{ marginTop: 4 }}>Yeh ek chhota device PIN hai (Settings mein set hota hai) — aapke Cloud account password se alag.</p>
+                <p className="hint" style={{ marginTop: 4 }}>Device PIN, not your cloud password.</p>
                 <div className="gate-warning-strip"><Lock size={12} /> Restricted &amp; Monitored</div>
                 <ArrowRightIcon size={18} className="go-arrow" color="#f87171" />
               </button>
@@ -5737,7 +5774,7 @@ export default function App() {
     if(!ownerMode)return ["sell","photoFinder"].includes(item.key);
     return true;
   });
-  const workspaceScope=(cloudProfile?.id||"local")+":"+(ownerMode&&!isStaffIdentity?"owner":"staff");
+  const workspaceScope=JSON.stringify([cloudProfile?.store_id||"local",cloudProfile?.id||"local",ownerMode&&!isStaffIdentity?"owner":"staff"]);
   const allowedRecordRoutes=new Set(allowedRetailTools.map(t=>t.key));
   const privateSearch=ownerMode&&!isStaffIdentity;
   const searchRecords=(query:string)=>findWorkspaceRecords(query,{products:catalogProducts,customers:privateSearch?db.customers:[],sales:privateSearch?visibleSales:[],imei:privateSearch?[...(db.imeiRegistry||[]),...db.products.flatMap(p=>p.units||[])]:[]},allowedRecordRoutes,privateSearch);
@@ -5749,7 +5786,7 @@ export default function App() {
   };
   const navigateRetail=(key:string)=>{
     if(!allowedRetailTools.some(item=>item.key===key))return;
-    setCurrentPage(key);setIsMobileNavOpen(false);
+    setCurrentPage(key);setIsMobileNavOpen(false);setMobileToolsOpen(false);
   };
   return (
     <div id="app" className={privacyMode ? "privacy-shield-active" : ""}>
@@ -5814,7 +5851,7 @@ export default function App() {
         onOpenMore={() => setIsMobileNavOpen(true)}
       />
 
-      <div id="main">
+      <div id="main" data-mobile-tools={mobileToolsOpen?"open":"closed"}>
         <div id="topbar">
           <button
             className="mobile-hamburger"
@@ -5867,13 +5904,14 @@ export default function App() {
             </div>
           </div>
 
-          <div className="top-actions">
+          <button type="button" className="btn sm ds-mobile-tools-toggle" aria-expanded={mobileToolsOpen} aria-controls="ds-mobile-tools ds-mobile-quick-rail" onClick={()=>setMobileToolsOpen(v=>!v)}>{mobileToolsOpen?"Close tools":"Tools"}</button>
+          <div className="top-actions" id="ds-mobile-tools">
             {appUpdateInfo && (
-              <UpdateAvailablePill
+              <div className="ds-always-top"><UpdateAvailablePill
                 info={appUpdateInfo}
                 isAndroid={/Android/i.test(typeof navigator !== "undefined" ? navigator.userAgent : "")}
                 onDismiss={dismissAppUpdate}
-              />
+              /></div>
             )}
             {catalogProducts.filter(p => stockOf(p) <= p.minStock).length > 0 && (
               <div
@@ -5920,7 +5958,7 @@ export default function App() {
                 yahan sirf "abhi online hai ya offline" + zaroorat pade to Retry Sync.
                 Background auto-retry already startConnectivitySync() (repository.ts) se
                 chalta rehta hai, chahe koi button na dabaye. */}
-            <ConnectionStatusBadge
+            <div className="ds-always-top ds-connection-status"><ConnectionStatusBadge
               cloudStatus={cloudStatus as any}
               cloudConnected={Boolean(cloudProfile?.store_id&&cloudUser)}
               pendingSyncCount={pendingSyncCount}
@@ -5935,7 +5973,7 @@ export default function App() {
                   return { processed: 0, failed: 0 };
                 }
               }}
-            />
+            /></div>
             {cloudProfile?.id && pendingSyncCount>0 && <button className="btn sm" title="Export this account's pending local recovery data" onClick={async()=>{
               try{
                 const scope={profileId:cloudProfile.id,storeId:cloudProfile.store_id};
@@ -6069,7 +6107,7 @@ export default function App() {
         </div>
 
         <RetailCommandBar key={workspaceScope} scope={workspaceScope} tools={allowedRetailTools} currentPage={currentPage} onNavigate={navigateRetail} findRecords={searchRecords} onRecord={openRecord}/>
-        <RetailQuickRail tools={allowedRetailTools} currentPage={currentPage} onNavigate={navigateRetail}/>
+        <div id="ds-mobile-quick-rail" className="ds-quick-rail-wrap"><RetailQuickRail tools={allowedRetailTools} currentPage={currentPage} onNavigate={navigateRetail}/></div>
 
         <div id="page" data-current-page={currentPage}>
           {renderCurrentPage()}
@@ -6780,9 +6818,7 @@ export default function App() {
                       onChange={(e) => setJobForm({ ...jobForm, otherCost: Number(e.target.value) })}
                       placeholder="e.g. 350 for FRP unlock tool / outsourced flashing"
                     />
-                    <div className="hint" style={{ marginTop: "4px" }}>
-                      Spare part cost apne aap add ho jaata hai (agar upar select kiya ho). Yahan sirf extra cost dalein — jaise FRP bypass/unlock tool ka charge, ya bahar se karwaya gaya kaam. Profit = Charge − Spare Part Cost − yeh amount.
-                    </div>
+                    <div className="hint" style={{ marginTop: "4px" }}>Enter extra costs only. Profit = charge − parts − extra costs.</div>
                   </div>
                 )}
               </div>

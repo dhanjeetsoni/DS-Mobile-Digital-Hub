@@ -1,6 +1,8 @@
 import React, { useState } from "react";
 import { Layers, Plus, RotateCcw, CheckCircle2, Printer, Zap, Sparkles, Settings as SettingsIcon, Trash2, Lock, Pencil, TrendingUp } from "lucide-react";
 import { Database, XeroxEntry, CybercafeService } from "../types";
+import {useScopedFavorites} from "../hooks/useScopedFavorites";
+import {rankRecentServices} from "../utils/quickCounter";
 import { inr } from "../utils/indianCurrency";
 import { uid, todayStr, nowTimeStr } from "../utils/fifoEngine";
 import { xeroxCost, xeroxProfit } from "../utils/profitEngine";
@@ -11,6 +13,7 @@ interface XeroxGridProps {
   onUpdate: () => void;
   toast: (msg: string, kind?: string) => void;
   ownerMode: boolean;
+  scope?:string;
 }
 
 // Built-in fallback rates — used the very first time a shop opens this page,
@@ -32,8 +35,12 @@ export const DEFAULT_CYBERCAFE_SERVICES: CybercafeService[] = [
   { id: "money-20", serviceType: "Money Transfer Fee", rate: 20, label: "Money Transfer (₹20)", icon: "💸", color: "var(--green)" },
 ];
 
-export const XeroxGrid: React.FC<XeroxGridProps> = ({ db, onUpdate, toast, ownerMode }) => {
+export const XeroxGrid: React.FC<XeroxGridProps> = ({ db, onUpdate, toast, ownerMode,scope="" }) => {
   const [copiesCount, setCopiesCount] = useState<number>(1);
+  const favorites=useScopedFavorites(scope,"services");
+  const [favoritesOnly,setFavoritesOnly]=useState(false);
+  const [serviceQuery,setServiceQuery]=useState("");
+  const [frequentFirst,setFrequentFirst]=useState(false);
   const [payMethod, setPayMethod] = useState<"Cash" | "UPI">("Cash");
   const [isRateEditorOpen, setIsRateEditorOpen] = useState(false);
   const [draftServices, setDraftServices] = useState<CybercafeService[]>([]);
@@ -52,6 +59,7 @@ export const XeroxGrid: React.FC<XeroxGridProps> = ({ db, onUpdate, toast, owner
       ? db.cybercafeServices
       : DEFAULT_CYBERCAFE_SERVICES;
 
+  const visibleServices=(frequentFirst?rankRecentServices(SERVICES,db.xeroxEntries||[]):SERVICES).filter(s=>(!favoritesOnly||favorites.ids.includes(s.id))&&(s.label+" "+s.serviceType).toLowerCase().includes(serviceQuery.trim().toLowerCase()));
   const openRateEditor = () => {
     if (!ownerMode) {
       toast("Sirf owner rates change kar sakte hain", "red");
@@ -270,24 +278,25 @@ export const XeroxGrid: React.FC<XeroxGridProps> = ({ db, onUpdate, toast, owner
               style={{ width: "170px", padding: "4px 8px", borderRadius: "6px", border: "1px solid var(--line)" }}
             />
             <span className="hint">
-              Khaali chhodne par service ka set default cost (agar Manage Rates mein hai) use hoga, warna ₹0 — profit poora amount maana jayega.
+              Blank = default cost, or ₹0.
             </span>
           </div>
         )}
 
+        <div className="ds-inline-filter"><input aria-label="Search cybercafe services" placeholder="Search services" value={serviceQuery} onChange={e=>setServiceQuery(e.target.value)}/><button className={`btn sm ${frequentFirst?"primary":""}`} type="button" aria-pressed={frequentFirst} onClick={()=>setFrequentFirst(v=>!v)}>Frequent first</button>{favorites.enabled&&<button type="button" className={`btn sm ${favoritesOnly?"primary":""}`} aria-pressed={favoritesOnly} onClick={()=>setFavoritesOnly(v=>!v)}>Favorites</button>}</div>
+        {visibleServices.length===0&&<div className="empty">No matching services.</div>}
         {/* Fast 1-Tap Touch Grid */}
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))",
+            gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 160px), 1fr))",
             gap: "12px",
           }}
         >
-          {SERVICES.map((srv, idx) => {
+          {visibleServices.map((srv) => {
             const totalForSelectedQty = srv.rate * copiesCount;
             return (
-              <button
-                key={idx}
+              <div key={srv.id} className="ds-service-tile"><button
                 onClick={() => handle1TapAdd(srv)}
                 style={{
                   background: "var(--card)",
@@ -327,7 +336,7 @@ export const XeroxGrid: React.FC<XeroxGridProps> = ({ db, onUpdate, toast, owner
                     <b style={{ color: "var(--green)", fontSize: "13px" }}>{inr(totalForSelectedQty)}</b>
                   </div>
                 </div>
-              </button>
+              </button>{favorites.enabled&&<button className="btn sm ds-service-pin" type="button" aria-label={(favorites.ids.includes(srv.id)?"Unpin ":"Pin ")+srv.label} aria-pressed={favorites.ids.includes(srv.id)} onClick={()=>{if(!favorites.toggle(srv.id))toast("Could not save favorite","amber");}}>{favorites.ids.includes(srv.id)?"★":"☆"}</button>}</div>
             );
           })}
         </div>
@@ -430,7 +439,7 @@ export const XeroxGrid: React.FC<XeroxGridProps> = ({ db, onUpdate, toast, owner
             </div>
 
             <p className="hint" style={{ marginBottom: "12px" }}>
-              Yahan se price badlein, naya product/service jodein, icon ya category badlein, ya hata dein. Save karte hi staff ko naye rates 1-Tap grid par turant dikhenge.
+              Manage service rates, icons and categories. Saved rates apply to staff.
             </p>
 
             <div className="table-wrap" style={{ maxHeight: "360px", overflowY: "auto" }}>

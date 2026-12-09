@@ -166,3 +166,132 @@
    #app #page .seller-product,#app #page .seller-product * {animation:none!important;transition:none!important;}
  }
 }
+
+/* Keep correction dialogs, long headings and nested controls reachable on phones.
+   Do not mask overflow by clipping content; preserve intentional table scrolling. */
+@media screen and (max-width: 900px) {
+  #app #page .section-head > *, #app #page .card > *,
+  #app #page .section > *, #app #page .cart-line > * {
+    min-width: 0; max-width: 100%; box-sizing: border-box;
+  }
+  #app #page .section-head h2, #app #page .cart-line .nm {
+    white-space: normal; overflow-wrap: anywhere;
+  }
+  #app #page .section-head > div { flex-wrap: wrap; }
+  .modal-backdrop > .modal, .modal-backdrop > .modal-content {
+    box-sizing: border-box; min-width: 0 !important; width: 100%;
+    max-width: 100% !important; max-height: 92vh; max-height: 92dvh;
+    overflow-y: auto; overscroll-behavior: contain;
+    padding-bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  }
+  .modal-backdrop .modal-content .formgrid {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+  .modal-backdrop .modal-content .formgrid > * {
+    grid-column: 1 / -1 !important; min-width: 0; max-width: 100%;
+  }
+  .modal-backdrop .modal-content :is(input,select,textarea,button) {
+    min-width: 0; max-width: 100%; box-sizing: border-box;
+  }
+  .modal-backdrop .modal-content .modal-actions { flex-wrap: wrap; }
+  .modal-backdrop .modal-content .modal-actions button {
+    white-space: normal; overflow-wrap: anywhere; min-height: 44px;
+  }
+  .modal .modal-head, .modal-backdrop .modal-content .modal-head {
+    min-width: 0; max-width: 100%; overflow-wrap: anywhere;
+  }
+  #app .bottom-tab-btn span { overflow-wrap: anywhere; max-width: 100%; }
+  #app #page :is(input,select,textarea,button):focus { scroll-margin-block: 16px 112px; }
+}
+
+/* Compact shared commerce UI: real content reflow, never global hint hiding. */
+@media screen {
+ .ds-product-editor .ds-product-photo-empty {display:flex;flex-direction:column;align-items:center;gap:5px;padding:6px;}
+ .ds-product-editor .ds-product-photo-empty .btn {max-width:100%;}
+ .ds-product-editor .formgrid {gap:9px 12px;}
+ .ds-product-editor .field {gap:4px;}
+ .ds-product-editor .modal-head {margin-bottom:10px;padding-bottom:9px;}
+ .ds-optional-details {display:block;border:1px solid var(--line);border-radius:10px;padding:0;background:var(--paper);min-width:0;}
+ .ds-optional-details > summary {cursor:pointer;padding:12px;font-weight:700;min-height:44px;box-sizing:border-box;overflow-wrap:anywhere;}
+ .ds-optional-body {display:grid;gap:8px;padding:0 8px 8px;min-width:0;}
+ .ds-optional-body > * {min-width:0;max-width:100%;}
+ .ds-fast-stock-photo-empty {display:flex;align-items:center;justify-content:center;gap:8px;padding:6px 0;}
+ .ds-fast-stock-photo-empty > div {margin-top:0!important;}
+ @media(max-width:900px){
+  #app #page .section {margin-bottom:9px;padding:12px;}
+  #app #page .section-head {margin-bottom:10px;padding-bottom:8px;}
+  #app #page .formgrid,.modal .formgrid {gap:9px!important;}
+  .modal .modal-actions {gap:8px;padding-top:8px;}
+  .modal .ds-product-editor-grid {gap:10px!important;}
+  .ds-product-editor .modal-head h3 {font-size:16px;}
+  .ds-product-editor .modal-actions .btn {flex:1 1 100px!important;}
+  .ds-product-editor .field > div:has(>input + button),.ds-product-editor .field > div:has(>select + button) {flex-wrap:nowrap;}
+  .ds-product-editor .field > div:has(>input + button) > input,.ds-product-editor .field > div:has(>select + button) > select {width:0;flex:1 1 0!important;min-width:0!important;}
+  .ds-product-editor .field > div > button {flex-shrink:0;}
+ }
+ @media(min-width:360px) and (max-width:900px){
+  .modal.ds-product-editor .formgrid {grid-template-columns:repeat(2,minmax(0,1fr))!important;}
+  .modal.ds-product-editor .formgrid > .ds-compact-pair {grid-column:auto!important;}
+ }
+}
+
+@media screen {
+ html[data-density=compact] {--workspace-pad:12px;--workspace-gap:8px;--workspace-card-pad:12px;}
+ html[data-density=cosy] {--workspace-pad:16px;--workspace-gap:12px;--workspace-card-pad:16px;}
+ html[data-density=roomy] {--workspace-pad:22px;--workspace-gap:16px;--workspace-card-pad:20px;}
+ html[data-density] #app #page .section {padding:var(--workspace-card-pad);margin-bottom:var(--workspace-gap);}
+ html[data-density] #app #page .section-head {margin-bottom:var(--workspace-gap);padding-bottom:var(--workspace-gap);}
+ html[data-density] #app #page .formgrid,html[data-density] .modal .formgrid {gap:var(--workspace-gap)!important;}
+ html[data-density] #app #page .card {padding:var(--workspace-card-pad);}
+ html[data-density=compact] #app #page .retail-hero {min-height:0;padding:12px 16px;}
+ html[data-density=compact] #app #page .retail-hero p {margin-block:4px;}
+ .ds-recent-products {display:flex;gap:6px;align-items:center;overflow-x:auto;max-width:100%;min-width:0;overscroll-behavior-x:contain;padding:4px 0 8px;}
+ .ds-recent-products > strong {flex-shrink:0;font-size:12px;}
+ .ds-recent-products > button {flex:0 0 auto;max-width:220px;white-space:normal;overflow-wrap:anywhere;text-align:start;}
+ .ds-model-suggestions {overscroll-behavior:contain;}
+ @media(min-width:901px){html[data-density] #app #page{padding:var(--workspace-pad) calc(var(--workspace-pad) + 8px) 48px;}}
+ @media(max-width:900px){
+  html[data-density] #app #page {padding-inline:min(var(--workspace-pad),12px);}
+  html[data-density=compact] #app #page .retail-hero-sell .retail-art,html[data-density=compact] #app #page .retail-hero-products .retail-art {display:none;}
+  .ds-recent-products > button {min-height:44px;}
+  .ds-model-suggestions {max-height:min(220px,35dvh)!important;}
+  .ds-model-suggestions [data-model-option] {min-height:44px;}
+  .ds-product-gallery {max-width:calc(100vw - 24px)!important;max-height:calc(100dvh - 44px)!important;overflow-y:auto;}
+  .ds-product-gallery > img {max-width:100%!important;max-height:calc(100dvh - 100px)!important;object-fit:contain;}
+  .ds-product-gallery > button {width:44px!important;height:44px!important;}
+ }
+}
+
+@media screen {.ds-inline-filter{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0 12px;}.ds-inline-filter input{flex:1 1 160px;min-width:0;max-width:100%;}.ds-inline-filter button{flex-shrink:0;}@media(max-width:900px){.ds-inline-filter button{min-height:44px;}}}
+
+@media screen {.ds-repair-progress{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;margin:8px 0;}.ds-repair-progress span{font-size:10px;padding:5px 2px;border-top:3px solid var(--line);overflow-wrap:anywhere;text-align:center;}.ds-repair-progress span.current{border-color:var(--brand);color:var(--ink);font-weight:800;}.ds-inline-filter select{max-width:100%;min-width:0;}}
+
+@media screen {.ds-service-tile{position:relative;min-width:0;}.ds-service-tile>button:first-child{width:100%;height:100%;padding-top:34px!important;}.ds-service-pin{position:absolute;top:3px;right:3px;min-width:44px;min-height:44px;}.ds-favorite{min-width:44px;min-height:44px;}.ds-repair-history{margin:6px 0;}.ds-repair-history summary{cursor:pointer;padding:6px 0;font-weight:700;}}
+
+@media screen and (max-width:900px){.modal.ds-product-editor .modal-actions,.modal .modal-actions:has(button[type=submit]){position:sticky;bottom:0;z-index:3;background:var(--card);padding-block:8px;box-shadow:0 -6px 12px var(--shadow-soft,rgba(0,0,0,.08));}.personalized-metrics .metric-custom-grid{grid-template-columns:repeat(2,minmax(0,1fr));}.metric-toolbar{flex-wrap:wrap;gap:6px;}.metric-edit-controls{flex-wrap:wrap;}}
+
+/* Real 320px emulator captures showed repeated tool strips and clipped retry buttons. Keep sync/update visible; expand all existing tools on demand. */
+@media screen {
+ #app .ds-mobile-tools-toggle{display:none;}
+ #app .ds-quick-rail-wrap{display:contents;}
+ #app .retail-motion-options{grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));}
+ #app .retail-motion-options button{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;white-space:normal;overflow-wrap:normal;word-break:normal;text-align:start;gap:3px;min-width:0;}
+ #app .retail-motion-options button span{display:block;max-width:100%;overflow-wrap:normal;word-break:normal;}
+ @media(max-width:600px){
+  #app #topbar{column-gap:6px;row-gap:4px;padding-inline:8px;}
+  #app #topbar .topbar-title{flex:1 1 0;min-width:0;}
+  #app #topbar h1,#app #topbar .sub{max-width:100%;white-space:normal;overflow-wrap:anywhere;overflow:visible;}
+  #app .ds-mobile-tools-toggle{display:inline-flex;align-items:center;justify-content:center;min-height:44px;flex:0 0 auto;}
+  #app #topbar .top-actions{display:flex;flex:1 0 100%;max-width:100%;flex-wrap:wrap;gap:5px;overflow-x:hidden;overflow-y:auto;max-height:28dvh;padding-block:2px;}
+  #app #main[data-mobile-tools=closed] .top-actions>*:not(.ds-always-top){display:none!important;}
+  #app #main[data-mobile-tools=closed] .ds-quick-rail-wrap{display:none;}
+  #app #main[data-mobile-tools=open] .ds-quick-rail-wrap{display:block;flex-shrink:0;max-height:18dvh;overflow-y:auto;}
+  #app .ds-connection-status{min-width:0;max-width:100%;}
+  #app .ds-connection-status>div{flex-wrap:wrap;}
+  #app .ds-connection-status .btn{min-height:32px;white-space:normal;}
+  #app .top-actions>button{max-width:100%;min-height:44px;white-space:normal;overflow-wrap:anywhere;}
+  #app .retail-quick-rail{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));overflow:visible;}
+  #app .retail-quick-rail button{width:100%;min-width:0;max-width:none;min-height:44px;flex-direction:row;white-space:normal;text-align:start;justify-content:flex-start;}
+  #app .retail-quick-rail button>span:last-child{min-width:0;overflow-wrap:anywhere;}
+ }
+}

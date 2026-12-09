@@ -569,7 +569,7 @@ export const StaffAccessView: React.FC<StaffAccessViewProps> = ({ storeId, store
                     <RefreshCcw size={12} />
                   </button>
                 </div>
-                <span className="hint">Random &amp; unguessable — aap ise type nahi karte, system khud banata hai.</span>
+                <span className="hint">Auto-generated.</span>
               </div>
               <div className="field">
                 <label>Temporary Password (system-generated)</label>
@@ -579,7 +579,7 @@ export const StaffAccessView: React.FC<StaffAccessViewProps> = ({ storeId, store
                     <RefreshCcw size={12} />
                   </button>
                 </div>
-                <span className="hint">Create karne ke baad ek baar dikhega — turant copy/note kar lena. Baad mein "Reset Password" se naya bana sakte ho.</span>
+                <span className="hint">Shown once. Copy now; reset if lost.</span>
               </div>
               <div className="modal-actions">
                 <button type="button" className="btn" onClick={() => setIsAddOpen(false)}>Cancel</button>
@@ -619,7 +619,7 @@ export const StaffAccessView: React.FC<StaffAccessViewProps> = ({ storeId, store
             <div className="field">
               <div style={{ display: "flex", gap: 6 }}>
                 <CopyButton value={`Staff ID: ${createdReveal.loginId}\nPassword: ${createdReveal.password}`} />
-                <span className="hint" style={{ alignSelf: "center" }}>Dono ek saath copy karo (WhatsApp bhejne ke liye)</span>
+                <span className="hint" style={{ alignSelf: "center" }}>Copy both credentials.</span>
               </div>
             </div>
             <div className="modal-actions">
@@ -699,8 +699,7 @@ export const StaffAccessView: React.FC<StaffAccessViewProps> = ({ storeId, store
               <div className="field">
                 <label>Daily Login Window (optional)</label>
                 <div className="hint" style={{ marginBottom: 6 }}>
-                  Is se bahar staff login nahi kar payega, aur agar already andar hai to end-time hote hi turant
-                  logout ho jayega — roz repeat hota hai, chahe device offline ho.
+                  Daily login limit • auto-logout at end, even offline.
                 </div>
                 <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
                   <input type="time" value={policyDailyStart} onChange={(e) => setPolicyDailyStart(e.target.value)} />
@@ -717,7 +716,7 @@ export const StaffAccessView: React.FC<StaffAccessViewProps> = ({ storeId, store
               <div className="field">
                 <label>Visible Sections</label>
                 <div className="hint" style={{ marginBottom: 6 }}>
-                  Sirf ye chuni hui sections is staff ko Sidebar/Bottom bar mein dikhengi. Kam se kam ek chuno.
+                  Choose at least one visible section.
                 </div>
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: "4px 10px", maxHeight: 260, overflowY: "auto" }}>
                   {assignableSections.map((item) => (
@@ -756,7 +755,7 @@ export const StaffAccessView: React.FC<StaffAccessViewProps> = ({ storeId, store
                     <RefreshCcw size={12} />
                   </button>
                 </div>
-                <span className="hint">Random &amp; unguessable — purana password turant invalid ho jaayega.</span>
+                <span className="hint">Old password stops working immediately.</span>
               </div>
               <div className="modal-actions">
                 <button type="button" className="btn" onClick={() => setResetTarget(null)}>Cancel</button>
@@ -788,7 +787,7 @@ export const StaffAccessView: React.FC<StaffAccessViewProps> = ({ storeId, store
                   placeholder="e.g. 4821"
                   autoFocus
                 />
-                <span className="hint">Unhe yeh naya PIN bata dein — agli baar app kholte hi purana PIN kaam nahi karega.</span>
+                <span className="hint">Share new PIN; old PIN stops working.</span>
               </div>
               <div className="modal-actions">
                 <button type="button" className="btn" onClick={() => setPinResetTarget(null)}>Cancel</button>
@@ -828,7 +827,7 @@ export const StaffAccessView: React.FC<StaffAccessViewProps> = ({ storeId, store
             <div className="field">
               <div style={{ display: "flex", gap: 6 }}>
                 <CopyButton value={`Staff ID: ${resetReveal.loginId}\nPassword: ${resetReveal.password}`} />
-                <span className="hint" style={{ alignSelf: "center" }}>Dono ek saath copy karo (WhatsApp bhejne ke liye)</span>
+                <span className="hint" style={{ alignSelf: "center" }}>Copy both credentials.</span>
               </div>
             </div>
             <div className="modal-actions">

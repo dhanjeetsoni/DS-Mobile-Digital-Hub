@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { ShieldCheck, Download, Printer, TrendingUp, DollarSign, Package, PieChart, Layers, Send } from "lucide-react";
-import { Database } from "../types";
+import { Database,Product } from "../types";
 import { inr, round2 } from "../utils/indianCurrency";
 import { AiAdviceCard } from "./AiAdviceCard";
 import { RetailFinancePreview } from "./RetailFinancePreview";
@@ -10,6 +10,8 @@ import { MiniShareBars } from "./MiniCharts";
 import { supabase } from "../services/supabaseClient";
 import { sendWeeklyReportToTelegram } from "../services/telegram";
 import { buildWeeklyReport } from "../utils/weeklyReport";
+import {boundedPage} from "../utils/boundedPage";
+import {RetailPageNav} from "./RetailPageNav";
 
 interface OwnerReportsViewProps {
   db: Database;
@@ -28,6 +30,8 @@ export const OwnerReportsView: React.FC<OwnerReportsViewProps> = ({ db, toast })
   // code that looked like a real security layer but wasn't one. Removed;
   // the App-level `ownerOnly` guard is the single real gate for this page.
   const [isSendingReport, setIsSendingReport] = useState(false);
+  const [detailCategory,setDetailCategory]=useState("");
+  const [detailPage,setDetailPage]=useState(1);
   // Step 5.3 — Owner Reports "Gifts Cost" section. Two numbers, each on
   // three filters (Total/This Month/This Year), per the plan: (a) what the
   // gifts actually cost the shop (Original/purchase-price basis — this is
@@ -71,7 +75,7 @@ export const OwnerReportsView: React.FC<OwnerReportsViewProps> = ({ db, toast })
   const unrealizedProfit = round2(totalRetailValuation - totalCostValuation);
 
   // 2. Financial Balance Sheet Assets & Liabilities
-  const totalCustomerUdhaar = db.customers.reduce((a, c) => a + (c.dueAmount || 0), 0);
+  const totalCustomerUdhaar = db.customers.reduce((a, c) => a + (c.totalDue || 0), 0);
   const totalSupplierPayable = db.suppliers.reduce((a, s) => a + (s.totalPayable || 0), 0);
   const netBusinessAssets = round2(totalCostValuation + totalCustomerUdhaar - totalSupplierPayable);
 
@@ -132,6 +136,7 @@ export const OwnerReportsView: React.FC<OwnerReportsViewProps> = ({ db, toast })
       giftSellingValueTotal += (i.giftSellingPrice || 0) * i.qty;
     });
   });
+  const categoryProducts=boundedPage<Product>(db.products.filter(p=>detailCategory&&(p.category||"General")===detailCategory),detailPage,25);
   giftOriginalCostTotal = round2(giftOriginalCostTotal);
   giftSellingValueTotal = round2(giftSellingValueTotal);
 
@@ -144,7 +149,7 @@ export const OwnerReportsView: React.FC<OwnerReportsViewProps> = ({ db, toast })
           <div>
             <h2>💼 Owner Executive Financial Reports &amp; Balance Sheet</h2>
             <span style={{ fontSize: "12px", color: "var(--ink-soft)" }}>
-              Confidential balance sheet, real-time inventory valuation, and net business capital overview
+              Balance sheet, inventory and capital
             </span>
           </div>
 
@@ -175,7 +180,7 @@ export const OwnerReportsView: React.FC<OwnerReportsViewProps> = ({ db, toast })
           <div className="card">
             <h3>Market Khata Receivable</h3>
             <div className="big">{inr(totalCustomerUdhaar)}</div>
-            <div className="foot">Owed by {db.customers.filter((c) => c.dueAmount > 0).length} Customers</div>
+            <div className="foot">Owed by {db.customers.filter((c) => (c.totalDue||0) > 0).length} Customers</div>
           </div>
           <div className="card">
             <h3>Net Business Net Worth</h3>
@@ -261,7 +266,7 @@ export const OwnerReportsView: React.FC<OwnerReportsViewProps> = ({ db, toast })
                 const margin = data.retailVal > 0 ? round2((profit / data.retailVal) * 100) : 0;
                 return (
                   <tr key={cat}>
-                    <td><b>{cat}</b></td>
+                    <td><button type="button" className="btn sm" aria-expanded={detailCategory===cat} onClick={()=>{setDetailCategory(old=>old===cat?"":cat);setDetailPage(1);}}>{cat}</button></td>
                     <td>{data.units} Units</td>
                     <td>{inr(data.costVal)}</td>
                     <td><b>{inr(data.retailVal)}</b></td>
@@ -274,6 +279,7 @@ export const OwnerReportsView: React.FC<OwnerReportsViewProps> = ({ db, toast })
           </table>
         </div>
 
+        {detailCategory&&<div className="section"><div className="section-head"><h2>{detailCategory} · products</h2><button type="button" className="btn sm" onClick={()=>setDetailCategory("")}>Close details</button></div><RetailPageNav page={categoryProducts} onChange={setDetailPage} label="Report category products"/><div className="table-wrap"><table><thead><tr><th>Product</th><th>Units</th><th>Cost value</th><th>Retail value</th></tr></thead><tbody>{categoryProducts.rows.map(p=><tr key={p.id}><td>{p.name}</td><td>{p.stock}</td><td>{inr((p.purchasePrice||0)*p.stock)}</td><td>{inr(p.sellingPrice*p.stock)}</td></tr>)}</tbody></table></div></div>}
         {/* Step 5.3 — Gifts Cost */}
         <div className="section-head" style={{ marginTop: "8px" }}>
           <h3 style={{ margin: 0, fontSize: "14px", fontWeight: 800, color: "var(--ink)" }}>

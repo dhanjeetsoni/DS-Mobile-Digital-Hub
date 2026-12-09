@@ -1,5 +1,6 @@
 import {stockDraftError} from "../utils/counterValidation";
-import React, { useRef, useState } from "react";
+import {findLikelyDuplicate} from "../utils/quickCounter";
+import React, { useRef, useState, useMemo } from "react";
 import { Sparkles, Upload, CheckCircle2, AlertCircle, X, Plus, RefreshCw, Barcode, ShieldCheck, Search, FileText } from "lucide-react";
 import { Database, Product, StockBatch } from "../types";
 import { uid, genSku, genBarcode, todayStr } from "../utils/fifoEngine";
@@ -121,6 +122,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   // stops offering — it should help before a choice is made, never fight
   // a choice that's already been made.
   const [categoryTouched, setCategoryTouched] = useState(false);
+  const duplicate=useMemo(()=>findLikelyDuplicate(db.products,{name,brand,category}),[db.products,name,brand,category]);
   const [isAddingCategory, setIsAddingCategory] = useState(false);
   const [newCategoryInput, setNewCategoryInput] = useState("");
   const [compatibleModels, setCompatibleModels] = useState<string[]>([]);
@@ -792,23 +794,23 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
 
   return (
     <div className={`overlay show ${closing ? "closing" : ""}`}>
-      <div className={`modal wide ${closing ? "closing" : ""}`}>
+      <div className={`modal wide ds-product-editor ${closing ? "closing" : ""}`}>
         <div className="modal-head">
           <h3>
             <Sparkles size={18} style={{ color: "var(--glow)", marginRight: "8px", verticalAlign: "middle" }} />
-            Add New Product / Item (Glass, Cover, Charger, etc.)
+            Add New Product
           </h3>
           <button onClick={() => runClosing(() => { resetForm(); onClose(); })}>&times;</button>
         </div>
 
-        <div className="grid cols-2" style={{ alignItems: "flex-start", gap: "18px" }}>
+        <div className="grid cols-2 ds-product-editor-grid" style={{ alignItems: "flex-start", gap: "12px" }}>
           {/* Left: photo + AI scan */}
           <div>
             <div
               style={{
                 border: "2px dashed var(--line)",
                 borderRadius: "12px",
-                padding: "16px",
+                padding: "8px",
                 textAlign: "center",
                 background: "var(--card)",
                 cursor: "pointer",
@@ -829,14 +831,15 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                   )}
                 </div>
               ) : (
-                <div style={{ padding: "26px 10px" }}>
-                  <Upload size={34} style={{ color: "var(--ink-soft)", marginBottom: "8px" }} />
-                  <div style={{ fontWeight: 700, fontSize: "14px" }}>Packaging ka photo lagayein</div>
-                  <div className="hint">AI brand, product name, category aur sab compatible models khud padh lega</div>
-                  <div className="hint" style={{ marginTop: "4px" }}>Ye photo compress hoke product ke saath hamesha save rahegi — sab staff ko dikhegi</div>
-                  <button type="button" className="btn primary sm" style={{ marginTop: "12px" }}>
+                <div className="ds-product-photo-empty">
+                  
+                  
+                  
+                  
+                  <button type="button" className="btn primary sm" style={{ marginTop: 0 }}>
                     <Upload size={14} /> Select / Capture Photo
                   </button>
+                  <div className="hint">AI auto-fill</div>
                   {(name.trim() || brand.trim()) && (
                     <button
                       type="button"
@@ -921,7 +924,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
             {aiApplied && !isScanning && (
               <div className="alert" style={{ marginTop: "10px", background: "var(--green-light)", color: "var(--green)" }}>
                 <CheckCircle2 size={16} />
-                <span>AI ne form fill kar diya hai — neeche check karke price/stock daalein.</span>
+                <span>AI filled • review before saving.</span>
               </div>
             )}
 
@@ -962,9 +965,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                   style={{ display: "none" }}
                   onChange={handleImageSelected2}
                 />
-                <div className="hint" style={{ marginTop: "4px" }}>
-                  Agar packaging ke aage-peeche dono taraf details hain (jaise models ki poori list peeche ho), to back photo bhi add kar sakte hain — AI dono se mila kar form fill karega.
-                </div>
+                
               </div>
             )}
           </div>
@@ -972,15 +973,6 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
           {/* Right: form */}
           <form onSubmit={handleSave}>
             <div className="formgrid">
-              <div className="field full" style={{ marginBottom: "2px" }}>
-                <div style={{ fontWeight: 700, fontSize: "13px", color: "var(--glow)" }}>
-                  Sirf 3 cheezein zaroori hain
-                </div>
-                <div className="hint" style={{ marginTop: "2px" }}>
-                  Photo lagate hi AI in teeno ko khud bharne ki koshish karega — phir bhi hamesha edit kar sakte ho.
-                </div>
-              </div>
-
               <div className="field">
                 <label>1. Brand / Company <span className="req">*</span></label>
                 <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
@@ -988,7 +980,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                     value={brand}
                     onChange={(e) => { setBrand(e.target.value); setPriceAutoFilledHint(""); }}
                     onBlur={() => tryAutoFillPriceFromBrand(brand, category)}
-                    placeholder="e.g. Super X / Samsung"
+                    placeholder="Brand name"
                     style={{ flex: 1 }}
                     required
                   />
@@ -999,9 +991,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                     title="Paste Brand from Clipboard"
                   />
                 </div>
-                <div className="hint">
-                  Same Brand + Category ka pehle se koi product ho (e.g. "Super X" Tempered Glass, jisme har model ka price same rehta hai), to niche 4-Tier Pricing khud bhar jayegi.
-                </div>
+                
               </div>
 
               <div className="field">
@@ -1015,10 +1005,11 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                       setBrand(detectedBrand);
                     }
                   }}
-                  placeholder="e.g. Type 'V' for Vivo Y20, 'R' for Redmi Note 13, Edge Glass..."
+                  placeholder="Search model or product"
                   required
                   toast={toast}
                 />
+                {duplicate&&<div className="hint" role="status" style={{color:"var(--amber)"}}>Similar item exists. Check stock before adding.</div>}
               </div>
 
               <div className="field">
@@ -1120,7 +1111,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                             addModelFromInput();
                           }
                         }}
-                        placeholder="Type model (e.g. 'V' for Vivo Y20/V29, 'Redmi Note 13', 'S24'…) or paste multiple"
+                        placeholder="Search or paste models"
                         toast={toast}
                       />
                     </div>
@@ -1228,29 +1219,24 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                         </button>
                       )}
                     </div>
-                    <div className="hint" style={{ marginTop: "4px" }}>
-                      AI khud compatible models ke asli display size check karke ye dono box bhar deta hai — Universal-fit / Curved Glass jaisi item jo ek se zyada size cover kare to Max box bhi apne aap bhar jayega, ek hi size ke liye Max khaali rahega.
-                      Model list mein na milne par bhi, isi display-size range ke doosre phones staff ko search mein AI se dikh jayenge.
-                    </div>
+                    <div className="hint" style={{ marginTop: "4px" }}>AI size match • verify range.</div>
                   </div>
 
-                  <div className="hint" style={{ marginTop: "6px" }}>
-                    Ye ek hi item hai, chahe jitne models fit ho — stock aur price sirf ek baar niche bharna hai.
-                  </div>
+                  <div className="hint" style={{ marginTop: "6px" }}>Shared stock and price.</div>
                 </div>
               )}
 
               <div className="field full" style={{ borderTop: "1px solid var(--line)", paddingTop: "10px", marginTop: "4px" }}>
-                <div style={{ fontWeight: 700, fontSize: "13px" }}>Baaki Details (stock, price waghera)</div>
-                <div className="hint" style={{ marginTop: "2px" }}>Yeh AI nahi bhar sakta — sirf aapko pata hai, isliye hamesha manually bharna hoga.</div>
+                <div style={{ fontWeight: 700, fontSize: "13px" }}>Stock &amp; Price</div>
+                
               </div>
 
-              <div className="field">
+              <div className="field ds-compact-pair">
                 <label>Stock Quantity <span className="req">*</span></label>
                 <input type="number" min="0" value={stock} onChange={(e) => setStock(Number(e.target.value) || 0)} required />
               </div>
 
-              <div className="field">
+              <div className="field ds-compact-pair">
                 <label>Low-Stock Alert Below</label>
                 <input type="number" min="0" value={minStock} onChange={(e) => setMinStock(Number(e.target.value) || 0)} />
               </div>
@@ -1268,9 +1254,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                     <Sparkles size={13} /> {priceSuggestLoading ? "Sochte hain…" : "AI Suggest Price"}
                   </button>
                 </div>
-                <div className="hint" style={{ marginTop: "2px" }}>
-                  Original (aapki kharidari) → Confidential (staff sirf Telegram-approval ke baad) → Selling (sab ko dikhta hai) → MRP (sirf display ke liye). Confidential aur MRP optional hain — khali chhod sakte hain.
-                </div>
+                
                 {priceAutoFilledHint && (
                   <div className="hint" style={{ marginTop: "4px", color: "var(--glow)", fontWeight: 600 }}>
                     ✓ {priceAutoFilledHint}
@@ -1297,7 +1281,39 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                 )}
               </div>
 
-              <div className="field full" style={{ background: "var(--paper)", padding: "10px 12px", borderRadius: "8px" }}>
+                            {!hideCostFields && (
+                <>
+                  <div className="field ds-compact-pair">
+                    <label>1. Original / Purchase Price (₹)</label>
+                    <input type="number" min="0" step="0.01" value={purchasePrice || ""} onChange={(e) => setPurchasePrice(Number(e.target.value) || 0)} placeholder="0" />
+                    <div className="hint">Owner only.</div>
+                  </div>
+
+                  <div className="field ds-compact-pair">
+                    <label>2. Confidential Price (₹) <span className="hint">(optional)</span></label>
+                    <input type="number" min="0" step="0.01" value={confidentialPrice || ""} onChange={(e) => setConfidentialPrice(Number(e.target.value) || 0)} placeholder="Khali chhod sakte hain" />
+                    <div className="hint">Below floor: owner approval.</div>
+                  </div>
+                </>
+              )}
+
+              <div className="field ds-compact-pair">
+                <label>{hideCostFields ? "Selling Price (₹)" : "3. Selling Price (₹)"} <span className="req">*</span></label>
+                <input type="number" min="0" step="0.01" value={sellingPrice || ""} onChange={(e) => setSellingPrice(Number(e.target.value) || 0)} placeholder="0" required />
+                
+              </div>
+              {hideCostFields && (
+                <div className="hint" style={{ marginTop: "-8px", marginBottom: "8px" }}>Cost added by owner.</div>
+              )}
+
+              <div className="field ds-compact-pair">
+                <label>4. MRP (₹) <span className="hint">(optional)</span></label>
+                <input type="number" min="0" step="0.01" value={mrp || ""} onChange={(e) => setMrp(Number(e.target.value) || 0)} placeholder="Khali chhod sakte hain" />
+                <div className="hint">Display / discount only.</div>
+              </div>
+
+              <details className="field full ds-optional-details"><summary>More product details</summary><div className="ds-optional-body">
+<div className="field full" style={{ background: "var(--paper)", padding: "10px 12px", borderRadius: "8px" }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
                   <div style={{ fontWeight: 700, fontSize: "13px" }}>Specifications</div>
                   <button
@@ -1307,13 +1323,10 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                     disabled={specsLoading}
                     style={{ display: "flex", alignItems: "center", gap: "4px" }}
                   >
-                    <Sparkles size={13} /> {specsLoading ? "Sochte hain…" : "AI Fill Specifications & Highlights"}
+                    <Sparkles size={13} /> {specsLoading ? "Sochte hain…" : "AI Fill Specs"}
                   </button>
                 </div>
-                <div className="hint" style={{ marginTop: "2px" }}>
-                  Product ka full spec-sheet (Display, RAM, Camera, Battery, waghera ya accessory ke liye Material/Compatibility) —
-                  AI apni general knowledge se bharta hai, ye live/confirmed data nahi hai, isliye check kar lein.
-                </div>
+                <div className="hint" style={{ marginTop: "2px" }}>AI estimates • verify before saving.</div>
                 {specifications.length > 0 && (
                   <div style={{ marginTop: "8px", display: "flex", flexDirection: "column", gap: "4px" }}>
                     {specifications.map((spec, i) => (
@@ -1353,10 +1366,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
 
               <div className="field full" style={{ background: "var(--paper)", padding: "10px 12px", borderRadius: "8px" }}>
                 <div style={{ fontWeight: 700, fontSize: "13px" }}>Feature Highlights</div>
-                <div className="hint" style={{ marginTop: "2px" }}>
-                  Product detail page par dikhne wale chhote, punchy points (jaise Amazon/Flipkart ke "About this item" bullets) —
-                  "AI Fill Specifications" button in dono ko ek saath bharta hai.
-                </div>
+                
                 {featureHighlights.length > 0 && (
                   <div style={{ marginTop: "8px", display: "flex", flexDirection: "column", gap: "4px" }}>
                     {featureHighlights.map((h, i) => (
@@ -1394,16 +1404,14 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                   <div>
                     <div style={{ fontWeight: 700, fontSize: "13px", display: "flex", alignItems: "center", gap: "6px" }}>
                       <FileText size={15} style={{ color: "var(--primary)" }} />
-                      <span>Product-Specific Invoice Rules &amp; Quote</span>
+                      <span>Invoice Rules &amp; Quote</span>
                       {rulesSource && (
                         <span className={`badge ${rulesSource === "gemini" ? "success" : ""}`} style={{ fontSize: "10px", padding: "1px 6px" }}>
                           {rulesSource === "gemini" ? "✨ AI Generated" : "⚡ Auto"}
                         </span>
                       )}
                     </div>
-                    <div className="hint" style={{ marginTop: "2px" }}>
-                      Jab yeh item invoice par bikega, to bill par iske specific warranty &amp; return rules aur feel-good line print honge. AI background mein khud decide karta hai.
-                    </div>
+                    <div className="hint" style={{ marginTop: "2px" }}>Printed on customer bills.</div>
                   </div>
                   <button
                     type="button"
@@ -1418,11 +1426,11 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
 
                 <div style={{ marginTop: "10px" }}>
                   <div style={{ fontSize: "11.5px", fontWeight: 600, color: "var(--ink-soft)", marginBottom: "4px" }}>
-                    Invoice Terms &amp; Conditions (Lines printed on customer bill):
+                    Invoice terms
                   </div>
                   {customTerms.length === 0 ? (
                     <div style={{ fontSize: "11.5px", color: "var(--ink-soft)", fontStyle: "italic", background: "var(--bg)", padding: "6px 10px", borderRadius: "6px" }}>
-                      Default category rules apply automatically. Click "AI Generate Rules" or "Rule line add karein" to override.
+                      Default category rules apply.
                     </div>
                   ) : (
                     <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
@@ -1476,7 +1484,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
 
                 <div style={{ marginTop: "10px" }}>
                   <div style={{ fontSize: "11.5px", fontWeight: 600, color: "var(--ink-soft)", marginBottom: "4px" }}>
-                    Customer Feel-Good Line / Quote (printed on bill footer):
+                    Bill footer quote
                   </div>
                   <input
                     value={customQuote}
@@ -1486,40 +1494,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                   />
                 </div>
               </div>
-
-              {!hideCostFields && (
-                <>
-                  <div className="field">
-                    <label>1. Original / Purchase Price (₹)</label>
-                    <input type="number" min="0" step="0.01" value={purchasePrice || ""} onChange={(e) => setPurchasePrice(Number(e.target.value) || 0)} placeholder="0" />
-                    <div className="hint">Sirf aap dekhoge — staff ko kabhi nahi dikhta.</div>
-                  </div>
-
-                  <div className="field">
-                    <label>2. Confidential Price (₹) <span className="hint">(optional)</span></label>
-                    <input type="number" min="0" step="0.01" value={confidentialPrice || ""} onChange={(e) => setConfidentialPrice(Number(e.target.value) || 0)} placeholder="Khali chhod sakte hain" />
-                    <div className="hint">Staff isse neeche kabhi nahi bech payega — sirf aapke Telegram-approval se.</div>
-                  </div>
-                </>
-              )}
-
-              <div className="field">
-                <label>{hideCostFields ? "Selling Price (₹)" : "3. Selling Price (₹)"} <span className="req">*</span></label>
-                <input type="number" min="0" step="0.01" value={sellingPrice || ""} onChange={(e) => setSellingPrice(Number(e.target.value) || 0)} placeholder="0" required />
-                <div className="hint">Sab ko (staff + owner) yahi dikhta hai.</div>
-              </div>
-              {hideCostFields && (
-                <div className="hint" style={{ marginTop: "-8px", marginBottom: "8px" }}>
-                  Cost/purchase price yahan nahi set hoti — owner baad mein apne se bharenge.
-                </div>
-              )}
-
-              <div className="field">
-                <label>4. MRP (₹) <span className="hint">(optional)</span></label>
-                <input type="number" min="0" step="0.01" value={mrp || ""} onChange={(e) => setMrp(Number(e.target.value) || 0)} placeholder="Khali chhod sakte hain" />
-                <div className="hint">Sirf display/discount-calculation ke liye — profit isse kabhi calculate nahi hota.</div>
-              </div>
-
+</div></details>
               <div className="field full" style={{ background: "var(--paper)", padding: "10px 12px", borderRadius: "8px" }}>
                 <label><Barcode size={13} style={{ verticalAlign: "middle", marginRight: "4px" }} /> Barcode</label>
                 <div style={{ display: "flex", gap: "8px" }}>
@@ -1533,9 +1508,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                     <Barcode size={13} /> Generate Barcode
                   </button>
                 </div>
-                <div className="hint" style={{ marginTop: "4px" }}>
-                  Save karne ke baad, is barcode ko future mein scan karte hi ye product, uska price aur details automatically POS cart mein aa jayenge.
-                </div>
+                
               </div>
 
               {/* Step 2026-09-04: glass items (Tempered/Curved) never carry a
@@ -1550,7 +1523,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                 <label><ShieldCheck size={13} style={{ verticalAlign: "middle", marginRight: "4px" }} /> Warranty</label>
                 <label style={{ display: "flex", alignItems: "center", gap: "8px", fontWeight: 600, fontSize: "13px" }}>
                   <input type="checkbox" checked={warrantyEnabled} onChange={(e) => setWarrantyEnabled(e.target.checked)} />
-                  Is product par warranty hai
+                  Enable warranty
                 </label>
                 {warrantyEnabled ? (
                   <>
@@ -1558,19 +1531,15 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                       <label>Warranty Duration (months)</label>
                       <input type="number" min="1" value={warrantyMonths} onChange={(e) => setWarrantyMonths(Number(e.target.value) || 1)} style={{ maxWidth: "140px" }} />
                     </div>
-                    <div className="hint" style={{ marginTop: "6px" }}>
-                      Warranty hone par, sell karte waqt customer ka naam aur phone number lena zaroori hoga.
-                    </div>
+                    <div className="hint" style={{ marginTop: "6px" }}>Customer name & phone required.</div>
                   </>
                 ) : (
                   <>
                     <label style={{ display: "flex", alignItems: "center", gap: "8px", fontWeight: 600, fontSize: "13px", marginTop: "8px" }}>
                       <input type="checkbox" checked={requireCustomerDetails} onChange={(e) => setRequireCustomerDetails(e.target.checked)} />
-                      Customer details phir bhi zaroori rakhein (optional)
+                      Require customer details
                     </label>
-                    <div className="hint" style={{ marginTop: "4px" }}>
-                      Warranty nahi hai — customer details by default optional rahenge, jab tak upar wala checkbox tick na karein.
-                    </div>
+                    
                   </>
                 )}
               </div>

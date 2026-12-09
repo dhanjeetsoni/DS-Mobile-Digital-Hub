@@ -498,6 +498,7 @@ export interface RepairJob {
   otherCostNote?: string;
   laborProfit?: number;
   costEditedAt?: string;
+  statusHistory?:{from:RepairJob["status"];to:RepairJob["status"];at:string}[];
   deliveredDate?: string;
   deliveryPaymentMethod?: string;
   deliveryNotes?: string;
@@ -642,6 +643,9 @@ export interface CybercafeService {
 
 export interface Expense {
   id: string;
+  recurringFrequency?:"weekly"|"monthly";
+  recurringSourceId?:string;
+  recurringDueDate?:string;
   date: string;
   description: string;
   amount: number;

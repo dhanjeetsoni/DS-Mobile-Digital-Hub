@@ -108,14 +108,14 @@ export const OfflineSyncCenterView: React.FC<OfflineSyncCenterViewProps> = ({
         <div>
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
             {isOnline ? <Wifi size={24} color="#10b981" /> : <WifiOff size={24} color="#f59e0b" />}
-            <h2 style={{ fontSize: "18px", fontWeight: 700, margin: 0, color: "var(--text, #f8fafc)" }}>
+            <h2 style={{ fontSize: "18px", fontWeight: 700, margin: 0, color: "var(--ink)" }}>
               Offline & Cloud Sync Center
             </h2>
           </div>
-          <p style={{ fontSize: "12px", color: "var(--text-muted, #94a3b8)", margin: "4px 0 0 0" }}>
+          <p style={{ fontSize: "12px", color: "var(--ink-soft)", margin: "4px 0 0 0" }}>
             {isOnline
-              ? "Network available. Check cloud status and pending operations below."
-              : "Offline Mode Active: Internet band hone par bhi billing aur Xerox full speed me chalega."}
+              ? "Network available • check sync status."
+              : "Offline • pending operations need sync."}
           </p>
         </div>
 
@@ -123,7 +123,7 @@ export const OfflineSyncCenterView: React.FC<OfflineSyncCenterViewProps> = ({
           <button
             className="btn primary"
             onClick={handleManualSync}
-            disabled={isSyncing}
+            disabled={isSyncing||!isOnline||!onSyncNow}
             style={{
               fontSize: "12px",
               padding: "8px 14px",
@@ -133,7 +133,7 @@ export const OfflineSyncCenterView: React.FC<OfflineSyncCenterViewProps> = ({
             }}
           >
             <RefreshCw size={14} className={isSyncing ? "spin" : ""} />
-            <span>{isSyncing ? "Syncing..." : "Sync Cloud Now"}</span>
+            <span>{isSyncing ? "Syncing..." : "Sync now"}</span>
           </button>
           <button
             className="btn"
@@ -190,7 +190,7 @@ export const OfflineSyncCenterView: React.FC<OfflineSyncCenterViewProps> = ({
             padding: "12px 14px",
           }}
         >
-          <div style={{ fontSize: "11px", color: "var(--text-muted, #94a3b8)", fontWeight: 600 }}>
+          <div style={{ fontSize: "11px", color: "var(--ink-soft)", fontWeight: 600 }}>
             CONNECTION STATUS
           </div>
           <div
@@ -214,7 +214,7 @@ export const OfflineSyncCenterView: React.FC<OfflineSyncCenterViewProps> = ({
             />
             {isOnline ? "Online (Live)" : "Offline (Local)"}
           </div>
-          <div style={{ fontSize: "10px", color: "var(--text-muted, #64748b)", marginTop: "2px" }}>
+          <div style={{ fontSize: "10px", color: "var(--ink-soft)", marginTop: "2px" }}>
             {cloudStatus || "IndexedDB Active"}
           </div>
         </div>
@@ -227,13 +227,13 @@ export const OfflineSyncCenterView: React.FC<OfflineSyncCenterViewProps> = ({
             padding: "12px 14px",
           }}
         >
-          <div style={{ fontSize: "11px", color: "var(--text-muted, #94a3b8)", fontWeight: 600 }}>
+          <div style={{ fontSize: "11px", color: "var(--ink-soft)", fontWeight: 600 }}>
             LOCAL DB SIZE
           </div>
           <div style={{ fontSize: "20px", fontWeight: 700, color: "#60a5fa", marginTop: "4px" }}>
             {dbSizeKb} KB
           </div>
-          <div style={{ fontSize: "10px", color: "var(--text-muted, #64748b)", marginTop: "2px" }}>
+          <div style={{ fontSize: "10px", color: "var(--ink-soft)", marginTop: "2px" }}>
             Local snapshot size (not encrypted by this export)
           </div>
         </div>
@@ -246,13 +246,13 @@ export const OfflineSyncCenterView: React.FC<OfflineSyncCenterViewProps> = ({
             padding: "12px 14px",
           }}
         >
-          <div style={{ fontSize: "11px", color: "var(--text-muted, #94a3b8)", fontWeight: 600 }}>
+          <div style={{ fontSize: "11px", color: "var(--ink-soft)", fontWeight: 600 }}>
             LAST SYNC TIME
           </div>
-          <div style={{ fontSize: "18px", fontWeight: 700, color: "var(--text, #f8fafc)", marginTop: "4px" }}>
+          <div style={{ fontSize: "18px", fontWeight: 700, color: "var(--ink)", marginTop: "4px" }}>
             {lastSyncTime}
           </div>
-          <div style={{ fontSize: "10px", color: "var(--text-muted, #64748b)", marginTop: "2px" }}>
+          <div style={{ fontSize: "10px", color: "var(--ink-soft)", marginTop: "2px" }}>
             Last manual queue check
           </div>
         </div>
@@ -285,7 +285,7 @@ export const OfflineSyncCenterView: React.FC<OfflineSyncCenterViewProps> = ({
           padding: "16px",
         }}
       >
-        <h4 style={{ fontSize: "14px", fontWeight: 700, margin: "0 0 12px 0", color: "var(--text, #f8fafc)" }}>
+        <h4 style={{ fontSize: "14px", fontWeight: 700, margin: "0 0 12px 0", color: "var(--ink)" }}>
           🛡️ Dual-Storage Redundancy Architecture
         </h4>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "12px" }}>
@@ -300,7 +300,7 @@ export const OfflineSyncCenterView: React.FC<OfflineSyncCenterViewProps> = ({
             <div style={{ fontWeight: 600, color: "#60a5fa", fontSize: "13px", marginBottom: "4px" }}>
               1. Zero-Lag Local Engine
             </div>
-            <div style={{ fontSize: "11px", color: "var(--text-muted, #94a3b8)", lineHeight: 1.4 }}>
+            <div style={{ fontSize: "11px", color: "var(--ink-soft)", lineHeight: 1.4 }}>
               Device par local snapshot aur pending operation recovery maintained hai.
             </div>
           </div>
@@ -316,7 +316,7 @@ export const OfflineSyncCenterView: React.FC<OfflineSyncCenterViewProps> = ({
             <div style={{ fontWeight: 600, color: "#34d399", fontSize: "13px", marginBottom: "4px" }}>
               2. Background Cloud Sync
             </div>
-            <div style={{ fontSize: "11px", color: "var(--text-muted, #94a3b8)", lineHeight: 1.4 }}>
+            <div style={{ fontSize: "11px", color: "var(--ink-soft)", lineHeight: 1.4 }}>
               Internet available hote hi background thread safe auto-sync karta hai bina counter screen freeze kiye.
             </div>
           </div>
@@ -332,7 +332,7 @@ export const OfflineSyncCenterView: React.FC<OfflineSyncCenterViewProps> = ({
             <div style={{ fontWeight: 600, color: "#fbbf24", fontSize: "13px", marginBottom: "4px" }}>
               3. Offline Queue & Retry
             </div>
-            <div style={{ fontSize: "11px", color: "var(--text-muted, #94a3b8)", lineHeight: 1.4 }}>
+            <div style={{ fontSize: "11px", color: "var(--ink-soft)", lineHeight: 1.4 }}>
               Account-scoped queued operations reconnect par retry hote hain; conflicts review ke liye preserve hote hain.
             </div>
           </div>

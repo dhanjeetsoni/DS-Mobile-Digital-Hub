@@ -15,9 +15,11 @@ import { Database, Customer } from "../types";
 import { inr } from "../utils/indianCurrency";
 import { openWhatsApp } from "../services/whatsapp";
 import { WhatsAppPreviewBubble } from "./WhatsAppPreviewBubble";
+import type {RepaymentInput} from "../utils/repaymentDraft";
 import { QuickKhataRepaymentModal } from "./QuickKhataRepaymentModal";
 
 interface CustomerKhataUpiModalProps {
+  onRepayment?:(id:string,input:RepaymentInput)=>Customer|null;
   customer: Customer;
   db: Database;
   onClose: () => void;
@@ -28,7 +30,7 @@ export const CustomerKhataUpiModal: React.FC<CustomerKhataUpiModalProps> = ({
   customer,
   db,
   onClose,
-  showToast,
+  showToast,onRepayment,
 }) => {
   const dueAmount = customer.totalDue || 0;
   const [amountToRequest, setAmountToRequest] = useState<number>(dueAmount);
@@ -240,6 +242,7 @@ export const CustomerKhataUpiModal: React.FC<CustomerKhataUpiModalProps> = ({
           db={db}
           isOpen={true}
           onClose={() => setShowRepayModal(false)}
+          onRepayment={onRepayment}
           onSuccess={(updated) => {
             onClose();
           }}

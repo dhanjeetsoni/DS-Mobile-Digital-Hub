@@ -26,6 +26,7 @@ import { getCustomerMessageDrafts, CustomerMessageOptions } from "../services/ai
 import { openWhatsApp } from "../services/whatsapp";
 import { downloadCsv } from "../utils/csvExport";
 import { CustomerKhataUpiModal } from "./CustomerKhataUpiModal";
+import {useScopedFavorites} from "../hooks/useScopedFavorites";
 import { QuickKhataRepaymentModal } from "./QuickKhataRepaymentModal";
 import { PasteButton } from "./PasteButton";
 import {
@@ -35,7 +36,11 @@ import {
 } from "../utils/customerTier";
 import { pickContactFromPhone, isContactPickerSupported } from "../utils/clipboardHelper";
 
+import type {RepaymentInput} from "../utils/repaymentDraft";
+
 interface CustomerDirectoryViewProps {
+  onRepayment?:(id:string,input:RepaymentInput)=>Customer|null;
+  scope?:string;
   db: Database;
   toast: (msg: string, type?: "green" | "red" | "amber") => void;
   onViewInvoiceByNo?: (invoiceNo: string) => void;
@@ -52,10 +57,13 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
   db,
   toast,
   onViewInvoiceByNo,
-  focusCustomerId,
+  focusCustomerId,scope="",onRepayment,
 }) => {
+  const favorites=useScopedFavorites(scope,"customers");
+  const [favoritesOnly,setFavoritesOnly]=useState(false);
   const [search, setSearch] = useState("");
   const [rangeMode, setRangeMode] = useState<RangeMode>("all");
+  const [customerSort,setCustomerSort]=useState<"recent"|"due"|"name">("recent");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
   const [isPrintOpen, setIsPrintOpen] = useState(false);
@@ -116,7 +124,7 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
   const monthStart = todayStr().slice(0, 7) + "-01";
 
   const filtered = useMemo(() => {
-    let list = [...(db.customers || [])];
+    let list = [...(db.customers || [])].filter(c=>!favoritesOnly||favorites.ids.includes(c.id));
 
     if (rangeMode === "today") {
       list = list.filter((c) => ymd(c.createdAt) === todayStr());
@@ -143,8 +151,8 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
       );
     }
 
-    return list.sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-  }, [db.customers, rangeMode, customFrom, customTo, search, monthStart]);
+    return list.sort((a,b)=>customerSort==="due"?(b.totalDue||0)-(a.totalDue||0):customerSort==="name"?a.name.localeCompare(b.name):(b.createdAt||"").localeCompare(a.createdAt||""));
+  }, [db.customers, rangeMode, customFrom, customTo, search, monthStart,customerSort,favoritesOnly,favorites.ids]);
 
   const rangeLabel =
     rangeMode === "today"
@@ -282,7 +290,7 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
             <div style={{ position: "relative", flex: 1 }}>
               <input
                 type="text"
-                placeholder="🔍 Search name, phone number, village / address..."
+                placeholder="Name, phone or address"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 style={{ paddingLeft: "34px", width: "100%" }}
@@ -320,6 +328,8 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
             <button className={rangeMode === "custom" ? "on" : ""} onClick={() => setRangeMode("custom")}>Custom</button>
           </div>
 
+          {favorites.enabled&&<button type="button" className={`btn sm ${favoritesOnly?"primary":""}`} aria-pressed={favoritesOnly} onClick={()=>setFavoritesOnly(v=>!v)}>Favorites</button>}
+          <select aria-label="Sort customers" value={customerSort} onChange={e=>setCustomerSort(e.target.value as typeof customerSort)}><option value="recent">Newest</option><option value="due">Highest dues</option><option value="name">Name A–Z</option></select>
           {rangeMode === "custom" && (
             <>
               <input type="date" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} />
@@ -896,7 +906,8 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
                   <MessageCircle size={13} /> Send WhatsApp Payment Reminder
                 </button>
               )}
-              <button className="btn" onClick={() => setProfileCustomerId(null)}>Close</button>
+              {favorites.enabled&&<button type="button" className="btn" aria-pressed={favorites.ids.includes(profileCustomerId||"")} onClick={()=>{if(profileCustomerId&&!favorites.toggle(profileCustomerId))toast("Could not save favorite","amber");}}>{favorites.ids.includes(profileCustomerId||"")?"Unpin customer":"Pin customer"}</button>}
+               <button className="btn" onClick={() => setProfileCustomerId(null)}>Close</button>
             </div>
           </div>
         </div>
@@ -956,7 +967,7 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
           customer={selectedUpiCustomer}
           db={db}
           onClose={() => setSelectedUpiCustomer(null)}
-          showToast={toast}
+          showToast={toast} onRepayment={onRepayment}
         />
       )}
 
@@ -966,9 +977,8 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
           db={db}
           isOpen={true}
           onClose={() => setRepayCustomer(null)}
-          onSuccess={(updated) => {
-            // Updated in DB by modal
-          }}
+          onRepayment={onRepayment}
+          onSuccess={()=>{}}
           toast={toast}
         />
       )}

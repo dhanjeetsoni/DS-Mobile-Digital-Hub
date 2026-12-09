@@ -293,10 +293,19 @@ try{
    },{names,expected});
    for(const token of verified)assert(token.actual&&token.actual===token.expected,"Palette mismatch "+id+"/"+mode+": "+JSON.stringify(token));
    await directory.screenshot({path:"visual-review/theme-"+id+"-"+mode.toLowerCase()+".png",animations:"disabled"});
+   for(const [label,value] of [["Spacious","roomy"],["Comfortable","cosy"],["Compact","compact"]]){
+    await directory.getByRole("radio",{name:label,exact:true}).click();assert.equal(await directory.locator("html").getAttribute("data-density"),value);
+    const size=await directory.evaluate(()=>({w:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth}));assert(size.scroll<=size.w+1,"Theme density overflow "+id+"/"+mode+"/"+value);
+   }
    console.log("PASS rendered palette:",id,mode,JSON.stringify(verified.map(v=>v.actual)));
   }
  }
- console.log("PASS all 22 light/dark palettes and global tool search");
+ console.log("PASS all 66 theme/density combinations and global tool search");
+ for(const [label,value] of [["Spacious","roomy"],["Comfortable","cosy"],["Compact","compact"]]){
+  await directory.getByRole("radio",{name:label,exact:true}).click();
+  assert.equal(await directory.locator("html").getAttribute("data-density"),value);
+ }
+ console.log("PASS all 3 device-wide density modes");
  await search.fill("products");await directory.locator('[data-tool-key="products"]').click();
  await directory.screenshot({path:"visual-review/windows-catalog.png",animations:"disabled"});
  await directory.getByRole("textbox",{name:"Search inventory"}).fill("zzzz-ci-no-matching-product");
@@ -357,9 +366,15 @@ try{
  await large.getByRole("textbox",{name:"Search tools"}).fill("sell");
  await large.locator('[data-tool-key="sell"]').click();
  await large.getByRole("navigation",{name:"POS catalog pages"}).waitFor();
- assert.equal(await large.getByRole("button",{name:"+ Add to Bill",exact:true}).count(),60);
+ assert.equal(await large.getByRole("button",{name:"Add to Bill",exact:true}).count(),60);
  await large.getByRole("navigation",{name:"POS catalog pages"}).getByRole("button",{name:"Last",exact:true}).click();
- assert.equal(await large.getByRole("button",{name:"+ Add to Bill",exact:true}).count(),40);
+ assert.equal(await large.getByRole("button",{name:"Add to Bill",exact:true}).count(),40);
+ await large.getByRole("button",{name:"Pin CI Product 09999",exact:true}).click();
+ await large.getByRole("button",{name:"Unpin CI Product 09999",exact:true}).waitFor();
+ const rail=large.locator('[aria-label="Favorite products"]');await rail.getByRole("button",{name:/CI Product 09999/}).waitFor();
+ await large.getByRole("textbox",{name:"Search tools"}).fill("products");await large.locator('[data-tool-key="products"]').click();
+ await large.getByRole("textbox",{name:"Search tools"}).fill("sell");await large.locator('[data-tool-key="sell"]').click();await rail.getByRole("button",{name:/CI Product 09999/}).waitFor();
+ console.log("PASS POS favorites across navigation");
  const runtime=await large.evaluate(()=>({domNodes:document.querySelectorAll("*").length,heapBytes:performance.memory?.usedJSHeapSize??null}));
  writeFileSync("visual-review/large-catalog-performance.json",JSON.stringify({...fixtureInfo,timingsMs:largeTimings,runtime,environment:"CI Chromium desktop; synthetic local data; not native-device memory"},null,2));
  await large.close();
@@ -372,6 +387,10 @@ try{
  await mobile.screenshot({path:"visual-review/android-login.png",animations:"disabled"});
  await setupLocalOwner(mobile);
  await testCalculator(mobile,true);
+ const toolsToggle=mobile.getByRole("button",{name:"Tools",exact:true});await toolsToggle.waitFor();assert.equal(await toolsToggle.getAttribute("aria-expanded"),"false");
+ const topActions=mobile.locator("#ds-mobile-tools");await toolsToggle.click();assert.equal(await mobile.getByRole("button",{name:"Close tools",exact:true}).getAttribute("aria-expanded"),"true");
+ await topActions.getByRole("button",{name:"Calculator",exact:true}).waitFor();await mobile.getByRole("button",{name:"Close tools",exact:true}).click();assert.equal(await toolsToggle.getAttribute("aria-expanded"),"false");
+ console.log("PASS compact mobile toolbar expansion and retained counter actions");
  await mobile.getByRole("button",{name:"More",exact:true}).click();
  const mobileSearch=mobile.getByRole("textbox",{name:"Search tools"});
  await mobileSearch.fill("backup");
@@ -422,8 +441,22 @@ try{
    await mobile.locator('#page[data-current-page="dashboard"]').waitFor();
    await mobile.screenshot({path:"visual-review/android-compact-dashboard-"+mode.toLowerCase()+".png",animations:"disabled"});
  }
+ await mobile.setViewportSize({width:844,height:390});
+ for(const key of ["sell","products","dashboard"]){
+  await mobile.getByRole("button",{name:"Open global tool search"}).click();await mobile.getByRole("textbox",{name:"Find a tool"}).fill(key);await mobile.locator(`[data-command-key="${key}"]`).click();await mobile.locator(`#page[data-current-page="${key}"]`).waitFor();
+  const g=await mobile.evaluate(()=>({width:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,height:document.querySelector("#page").getBoundingClientRect().height}));assert(g.width+1>=g.scroll&&g.height>80,"Landscape layout "+key+" "+JSON.stringify(g));await mobile.screenshot({path:`visual-review/landscape-${key}.png`,animations:"disabled"});
+ }
+ await mobile.setViewportSize({width:390,height:420});
+ await mobile.getByRole("button",{name:"Open global tool search"}).click();await mobile.getByRole("textbox",{name:"Find a tool"}).fill("sell");await mobile.locator(`[data-command-key="sell"]`).click();await mobile.getByRole("button",{name:"+ Custom Service",exact:true}).click();
+ const shortDialog=mobile.getByRole("dialog",{name:"Quick Miscellany & Service Key"});await shortDialog.getByRole("textbox",{name:/Service \/ Job Title/}).fill("CI compact viewport");await shortDialog.getByRole("button",{name:/Add to Cart/}).scrollIntoViewIfNeeded();const shortBounds=await shortDialog.getByRole("button",{name:/Add to Cart/}).boundingBox();assert(shortBounds&&shortBounds.y>=0&&shortBounds.y+shortBounds.height<=421,"Short viewport action inaccessible");await mobile.screenshot({path:"visual-review/short-viewport-service.png",animations:"disabled"});
+ console.log("PASS landscape and short viewport smoke");
  writeFileSync("visual-review/compact-mobile-routes.json",JSON.stringify(mobileRouteAudit,null,2));
  console.log("PASS compact Android owner route renders:",mobileRouteAudit.length);
+ for(const [width,height] of [[768,1024],[1024,768],[1280,720],[1920,1080]]){
+  await directory.setViewportSize({width,height});
+  for(const key of ["dashboard","sell","products"]){await directory.getByRole("button",{name:"Open global tool search"}).click();await directory.getByRole("textbox",{name:"Find a tool"}).fill(key);await directory.locator(`[data-command-key="${key}"]`).click();await directory.locator(`#page[data-current-page="${key}"]`).waitFor();const g=await directory.evaluate(()=>({w:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth}));assert(g.scroll<=g.w+1,"Resolution overflow "+width+"/"+key);await directory.screenshot({path:`visual-review/resolution-${width}-${key}.png`,animations:"disabled"});}
+ }
+ await directory.setViewportSize({width:1440,height:900});
  for(const key of ["dashboard","sell"]){
   await search.fill(key);await directory.locator('[data-tool-key="'+key+'"]').click();
   await directory.locator('#page[data-current-page="'+key+'"]').waitFor();

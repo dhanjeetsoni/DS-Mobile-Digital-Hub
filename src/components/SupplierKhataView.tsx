@@ -14,6 +14,8 @@ interface SupplierKhataViewProps {
 
 export const SupplierKhataView: React.FC<SupplierKhataViewProps> = ({ db, onUpdate, toast }) => {
   const [searchQuery, setSearchQuery] = useState("");
+  const [pendingOnly,setPendingOnly]=useState(false);
+  const [historySupplier,setHistorySupplier]=useState<Supplier|null>(null);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [selectedSupplier, setSelectedSupplier] = useState<Supplier | null>(null);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
@@ -37,8 +39,8 @@ export const SupplierKhataView: React.FC<SupplierKhataViewProps> = ({ db, onUpda
 
   const totalPayableAll = db.suppliers.reduce((a, s) => a + (s.totalPayable || 0), 0);
   const filteredSuppliers = db.suppliers.filter((s) =>
-    (s.name + " " + s.phone + " " + s.category).toLowerCase().includes(searchQuery.toLowerCase())
-  );
+    (s.name + " " + s.phone + " " + s.category).toLowerCase().includes(searchQuery.toLowerCase())&&(!pendingOnly||(s.totalPayable||0)>0)
+  ).sort((a,b)=>pendingOnly?(b.totalPayable||0)-(a.totalPayable||0):a.name.localeCompare(b.name));
 
   const handleAddSupplier = (e: React.FormEvent) => {
     e.preventDefault();
@@ -142,10 +144,11 @@ export const SupplierKhataView: React.FC<SupplierKhataViewProps> = ({ db, onUpda
 
         <div className="searchbar">
           <input
-            placeholder="Search by supplier name, mobile, or category..."
+            placeholder="Supplier, phone or category"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
           />
+          <button type="button" className={`btn sm ${pendingOnly?"primary":""}`} aria-pressed={pendingOnly} onClick={()=>setPendingOnly(v=>!v)}>Pending only</button>
         </div>
 
         <div className="table-wrap">
@@ -219,6 +222,7 @@ export const SupplierKhataView: React.FC<SupplierKhataViewProps> = ({ db, onUpda
                         </span>
                       </td>
                       <td style={{ whiteSpace: "nowrap" }}>
+                        <button type="button" className="btn sm" onClick={()=>setHistorySupplier(s)}>History</button>
                         <button
                           className="btn sm primary"
                           onClick={() => {
@@ -239,6 +243,7 @@ export const SupplierKhataView: React.FC<SupplierKhataViewProps> = ({ db, onUpda
         </div>
       </div>
 
+      {historySupplier&&<div className="overlay show"><div className="modal wide" role="dialog" aria-label="Supplier purchase history"><div className="modal-head"><h3>{historySupplier.name} · Purchases</h3><button type="button" aria-label="Close supplier history" onClick={()=>setHistorySupplier(null)}>×</button></div><div className="table-wrap"><table><thead><tr><th>Date</th><th>Product</th><th>Invoice</th><th>Total</th></tr></thead><tbody>{(db.purchases||[]).filter(p=>p.supplierId?p.supplierId===historySupplier.id:(p.supplier||"").trim().toLowerCase()===historySupplier.name.trim().toLowerCase()).slice().reverse().slice(0,100).map(p=><tr key={p.id}><td>{p.date}</td><td>{p.productName}</td><td>{p.invoiceRef||"—"}</td><td>{inr(p.total)}</td></tr>)}</tbody></table></div><p className="hint">Latest 100 matching purchases.</p><div className="modal-actions"><button type="button" className="btn" onClick={()=>setHistorySupplier(null)}>Close</button></div></div></div>}
       {/* Recent Payments Section */}
       <div className="section">
         <div className="section-head">

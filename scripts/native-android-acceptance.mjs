@@ -8,7 +8,9 @@ const results=[];
 const navSource=readFileSync("src/components/Sidebar.tsx","utf8");
 const modules=[...navSource.matchAll(/\{\s*key:\s*"([^"]+)",\s*label:\s*"([^"]+)"/g)].map(m=>m[1]);
 mkdirSync("visual-review/platforms",{recursive:true});
-const state={products:[],settings:{shopName:"CI Synthetic Shop",setupWizardDismissed:true}};
+const stockProbe={id:"ci-stock-local",sku:"CI-STOCK-SYNC",name:"CI Stock Sync Probe",brand:"CI",category:"Chargers & Cables",stock:10,minStock:1,purchasePrice:5,sellingPrice:20,pendingCost:false,photo:"",compatibleModels:[],units:[],warrantyEnabled:false,warrantyMonths:0,requireCustomerDetails:false,createdAt:"2026-01-01",updatedAt:"2026-01-01"};
+const state={products:[stockProbe],settings:{shopName:"CI Synthetic Shop",setupWizardDismissed:true}};
+const stockServerId="44444444-4444-4444-8444-444444444444";
 const token=role=>["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",Buffer.from(JSON.stringify({sub:ids[role],aud:"authenticated",role:"authenticated",exp:Math.floor(Date.now()/1000)+3600})).toString("base64url"),"ci-only-signature"].join(".");
 const user=role=>({id:ids[role],aud:"authenticated",role:"authenticated",email:role+"@staff.dsmdh.internal",app_metadata:{provider:"email",providers:["email"]},user_metadata:{},created_at:"2026-01-01T00:00:00Z"});
 const profile=(role,enabled=true)=>({id:ids[role],email:user(role).email,full_name:"CI "+role,staff_name:"CI "+role,staff_login_id:role,store_id:shop,role,access_enabled:enabled,access_mode:"no_restriction",access_expires_at:null,access_granted_at:null,visibility_from:null,force_logout_at:null});
@@ -17,13 +19,13 @@ const policy={policy:{allowed_sections:["sell","products","photoFinder","lowstoc
 // misses clipped children inside overflow containers). Tables and intentional
 // horizontal scrollers are excluded, but modal form controls never are.
 async function checkMobileLayout(p, feature, modal=false) {
- const scope=modal?p.locator(".overlay .modal:visible, .modal-backdrop .modal-content:visible").last():p.locator("#page");
+ const scope=modal?p.locator(".overlay .modal:visible, .modal-backdrop .modal:visible, .modal-backdrop .modal-content:visible").last():p.locator("#page");
  await scope.waitFor();
  for(const width of [await p.evaluate(()=>innerWidth)]){
   await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
   const failures=await scope.evaluate((root,modal)=>{
    const outer=root.getBoundingClientRect(), left=Math.max(0,outer.left),right=Math.min(innerWidth,outer.right),bad=[];
-   const selector=modal?".formgrid,.field,input:not([type=hidden]),select,textarea,.btn,.modal-head,.modal-actions,.hint":" .formgrid,.field,input:not([type=hidden]),select,textarea,.section-head,.card";
+   const selector=modal?".formgrid,.field,input:not([type=hidden]),select,textarea,button,.modal-head,.modal-actions,.hint":" .formgrid,.field,input:not([type=hidden]),select,textarea,.section-head,.card,.section,.cart-line,.seller-product-actions";
    for(const el of root.querySelectorAll(selector)){
     const b=el.getBoundingClientRect(),cs=getComputedStyle(el);
     if(!b.width||!b.height||cs.visibility==="hidden"||el.closest(".table-wrap,.invoice-paper,[aria-hidden=true]"))continue;
@@ -32,6 +34,12 @@ async function checkMobileLayout(p, feature, modal=false) {
      if(["auto","scroll"].includes(getComputedStyle(par).overflowX)&&par.scrollWidth>par.clientWidth+2){scroll=true;break;}
     }
     if(scroll&&!modal)continue;
+    for(let par=el.parentElement;par&&par!==root;par=par.parentElement){
+     const pc=getComputedStyle(par),pb=par.getBoundingClientRect();
+     if(["hidden","clip"].includes(pc.overflowX)&& (b.left<pb.left-2||b.right>pb.right+2)){
+      bad.push({reason:"clipped by ancestor",tag:el.tagName,cls:String(el.className).slice(0,100),ancestor:String(par.className).slice(0,100),text:(el.innerText||el.getAttribute("placeholder")||"").slice(0,70)});break;
+     }
+    }
     if(b.left<left-2||b.right>right+2)bad.push({tag:el.tagName,cls:String(el.className).slice(0,100),text:(el.innerText||el.getAttribute("placeholder")||"").slice(0,70),left:Math.round(b.left),right:Math.round(b.right)});
    }
    if(modal&&root.scrollWidth>root.clientWidth+2)bad.push({modalScroll:root.scrollWidth,client:root.clientWidth});
@@ -52,23 +60,36 @@ for(const role of ["staff","manager"]){
   adb("shell","am","force-stop",packageName);
   assert.match(adb("shell","pm","clear",packageName),/Success/);
   const activity=adb("shell","cmd","package","resolve-activity","--brief",packageName).split("\n").at(-1).trim();
-  adb("shell","am","start","-W","-n",activity);
-  let socket;
-  for(let i=0;i<60;i++){
-   const pid=adb("shell","pidof",packageName).split(/\s+/)[0];
-   const sockets=adb("shell","cat","/proc/net/unix");
-   socket=sockets.match(new RegExp("@(webview_devtools_remote_"+pid+")\\b"))?.[1];
-   if(socket)break;
+  const launchStart=performance.now();
+  const launchOutput=adb("shell","am","start","-W","-n",activity);
+  // A DevTools socket may exist while Chromium has no page target yet.
+  // Wait on /json/list before attaching and refresh the forward if PID changes.
+  const originPattern=/^https?:\/\/(tauri\.localhost|localhost)(:\d+)?(\/|$)/;
+  let socket,forwarded="",targets=[];
+  for(let i=0;i<90;i++){
+   try{
+    const pid=adb("shell","pidof",packageName).split(/\s+/)[0];
+    const sockets=adb("shell","cat","/proc/net/unix");
+    socket=sockets.match(new RegExp("@(webview_devtools_remote_"+pid+")\\b"))?.[1];
+    if(socket){
+     if(forwarded!==socket){adb("forward","tcp:9222","localabstract:"+socket);forwarded=socket;}
+     const res=await fetch("http://127.0.0.1:9222/json/list",{signal:AbortSignal.timeout(2000)});
+     if(res.ok){targets=await res.json();if(targets.some(t=>t.type==="page"&&originPattern.test(t.url)))break;}
+    }
+   }catch(err){console.log("Waiting for WebView target:",String(err).slice(0,150));}
    await new Promise(r=>setTimeout(r,1000));
   }
-  assert(socket,"Debug WebView CDP socket unavailable");
-  adb("forward","tcp:9222","localabstract:"+socket);
-  browser=await chromium.connectOverCDP("http://127.0.0.1:9222");
-  ctx=browser.contexts()[0];assert(ctx);
-  p=ctx.pages()[0];assert(p,"Native WebView page missing");
+  assert(targets.some(t=>t.type==="page"&&originPattern.test(t.url)),"No app target in WebView CDP: "+JSON.stringify(targets.map(t=>({type:t.type,url:t.url}))));
+  browser=await chromium.connectOverCDP("http://127.0.0.1:9222",{noDefaults:true});
+  for(let i=0;i<60;i++){
+   ctx=browser.contexts()[0];p=ctx?.pages().find(page=>originPattern.test(page.url()));
+   if(p)break;
+   await new Promise(r=>setTimeout(r,500));
+  }
+  assert(ctx&&p,"Native WebView app page missing after startup wait");
   const url=new URL(p.url()).origin;
   assert(/^https?:\/\/(tauri\.localhost|localhost)(:\d+)?$/.test(url),"Unexpected native origin "+url);
-    let signInCount=0,hasPin=false,disabled=false;const unexpected=[],errors=[],rpcCalls=[];
+    let signInCount=0,hasPin=false,disabled=false,serverStock=10,stockReadFailed=false,stockReadCount=0;const unexpected=[],errors=[],rpcCalls=[];
     p.on("pageerror",e=>errors.push(e.message));
     // Fail-safe isolation: every non-local request is intercepted, no real database,
     // credential, provider, device registration or external notification can be touched.
@@ -102,6 +123,11 @@ for(const role of ["staff","manager"]){
       // does not imply its real provider or write path succeeded.
       return json({code:"CI_UNIMPLEMENTED",message:"Synthetic backend does not implement this operation"},503);
      }
+     if(u.pathname==="/rest/v1/products_staff_view"&&req.method()==="GET"){
+      if(u.searchParams.has("id")&&u.searchParams.get("id").startsWith("gt."))return json([]);
+      if((u.searchParams.get("select")||"").includes("stock_qty")){stockReadCount++;if(stockReadFailed)return json({message:"CI transient stock read failure"},503);}
+      return json([{id:stockServerId,client_id:stockProbe.id,sku:stockProbe.sku,model:stockProbe.name,brand:stockProbe.brand,category:stockProbe.category,stock_qty:serverStock,min_stock:1,selling_price:20,mrp:null}]);
+     }
      if(u.pathname.startsWith("/rest/v1/")&&req.method()==="GET")return json([]);
      if(u.pathname.startsWith("/functions/v1/"))return json({error:"External providers disabled in fixture"},503);
      unexpected.push(req.method()+" "+u.pathname);return json({error:"Unexpected fixture request"},503);
@@ -114,6 +140,7 @@ for(const role of ["staff","manager"]){
      await submit.click();await p.getByRole("alert").getByText("Login ID aur Password dono bharo.").waitFor();assert.equal(signInCount,0);
      await login.fill(role);await password.fill("invalid");await submit.click();await p.getByText("Galat Login ID ya Password.",{exact:true}).waitFor();assert.equal(signInCount,1);
      await password.fill("CI-synthetic-only");await submit.click();await p.locator("#app").waitFor({timeout:30000});
+     results.push({platform,role,feature:"cold-launch-login",elapsedMs:Math.round(performance.now()-launchStart),launchOutput,status:"measured"});
      assert.equal(signInCount,2);
      assert.equal(await p.locator("#staff-gate-password").count(),0);
      // Operate the actual POS in each platform/role, with the network
@@ -122,10 +149,42 @@ for(const role of ["staff","manager"]){
      await p.getByRole("textbox",{name:"Find a tool"}).fill("sell");
      await p.locator('[data-command-key="sell"]').click();
      await p.locator('#page[data-current-page="sell"]').waitFor();
+     // Backend changes without delivering a WebSocket event. The state blob
+     // intentionally stays at 10 throughout: it must never resurrect stock.
+     const stockCard=p.locator(".seller-product").filter({hasText:stockProbe.name});
+     await stockCard.getByText("10",{exact:true}).waitFor();
+     serverStock=7;await p.evaluate(()=>window.dispatchEvent(new Event("focus")));
+     await stockCard.getByText("7",{exact:true}).waitFor({timeout:15000});
+     stockReadFailed=true;const beforeRead=stockReadCount;await p.evaluate(()=>window.dispatchEvent(new Event("focus")));
+     for(let i=0;i<30&&stockReadCount===beforeRead;i++)await new Promise(r=>setTimeout(r,100));
+     assert(stockReadCount>beforeRead,"Stock refresh did not attempt a read");
+     assert.equal(await stockCard.getByText("7",{exact:true}).count(),1,"Failed read resurrected stale stock");
+     stockReadFailed=false;serverStock=0;
+     // Do not dispatch focus here: periodic reconciliation must recover a missed event.
+     await stockCard.waitFor({state:"detached",timeout:20000});
+     serverStock=12;await p.evaluate(()=>window.dispatchEvent(new Event("online")));
+     await stockCard.getByText("12",{exact:true}).waitFor({timeout:15000});
+     results.push({platform,role,feature:"cross-device-stock-reconciliation",status:"functional"});
+     console.log("PASS authoritative stock 10→7→0→12 with stale snapshot and missed events "+platform+"/"+role);
      await p.getByRole("button",{name:"+ Custom Service",exact:true}).click();
      const service=p.getByRole("dialog",{name:"Quick Miscellany & Service Key"});
      if(mobile)await checkMobileLayout(p,role+"-quick-service",true);
-     await service.getByRole("textbox",{name:/Service \/ Job Title/}).fill("CI platform service");
+     const serviceTitle=service.getByRole("textbox",{name:/Service \/ Job Title/});
+     await serviceTitle.click();
+     let imeVisible=false;
+     for(let i=0;i<8;i++){
+      const ime=adb("shell","dumpsys","input_method");
+      imeVisible=/mInputShown=true|mIsInputViewShown=true/.test(ime);
+      if(imeVisible)break;await new Promise(r=>setTimeout(r,250));
+     }
+     if(imeVisible){
+      const viewport=await serviceTitle.evaluate(el=>({top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,height:window.visualViewport?.height||innerHeight,offset:window.visualViewport?.offsetTop||0,focused:document.activeElement===el}));
+      assert(viewport.focused&&viewport.top>=viewport.offset-2&&viewport.bottom<=viewport.height+viewport.offset+2,"Focused field obscured by soft keyboard "+JSON.stringify(viewport));
+      writeFileSync("visual-review/platforms/"+role+"-native-keyboard.png",execFileSync("adb",["exec-out","screencap","-p"]));
+      results.push({platform,role,feature:"actual-soft-keyboard",status:"functional",viewport});
+      adb("shell","input","keyevent","4");
+     }else results.push({platform,role,feature:"actual-soft-keyboard",status:"not-tested",reason:"IME not confirmed by Android"});
+     await serviceTitle.fill("CI platform service");
      await service.getByLabel("Customer Charge (₹) *",{exact:true}).fill("49.75");
      assert.equal(await service.locator("form").evaluate(form=>form.checkValidity()),true);
      await service.getByRole("button",{name:/Add to Cart/}).click();
@@ -143,6 +202,7 @@ for(const role of ["staff","manager"]){
      await p.locator("#pos-cart-section").getByRole("button",{name:"Held (1)",exact:true}).click();
      const held=p.getByRole("dialog",{name:"Draft / Parked Carts (Hold Ledger)"});
      await held.getByText("CI platform service",{exact:false}).first().waitFor();
+     await checkMobileLayout(p,role+"-held-cart",true);
      await held.getByRole("button",{name:"Resume & Bill (Restore)",exact:true}).click();
      await line.waitFor();
      assert.equal(await p.locator("#pos-cart-section select").first().inputValue(),"Cash");
@@ -161,13 +221,42 @@ for(const role of ["staff","manager"]){
        assert.deepEqual(await nav.getByRole("button").allTextContents(),["Sell","Add Stock","Stock","Alerts","Sales"]);
        for(const [label,key] of [["Sell","sell"],["Stock","products"],["Alerts","lowstock"],["Sales","salesToday"]]){
         await nav.getByRole("button",{name:label,exact:true}).click();await p.locator('#page[data-current-page="'+key+'"]').waitFor();
+        if(key==="salesToday"){
+         await p.getByRole("button",{name:"Customize dashboard",exact:true}).click();
+         await p.getByRole("button",{name:"Hide Bills today",exact:true}).click();
+         await p.getByRole("button",{name:"Done",exact:true}).click();
+         assert.equal(await p.locator('[data-metric-id="bills"]').count(),0);
+         assert.equal(await p.locator('[data-metric-id="cash"],[data-metric-id="due"],[data-metric-id="repairs"]').count(),0);
+         await p.getByRole("button",{name:"Customize dashboard",exact:true}).click();
+         await p.getByRole("button",{name:"Reset layout",exact:true}).click();
+         await p.getByRole("button",{name:"Done",exact:true}).click();
+         assert.equal(await p.locator('[data-metric-id="bills"]').count(),1);
+         results.push({platform,role,feature:"staff-safe-dashboard",status:"functional"});
+        }
         results.push({platform,role,feature:key,status:"rendered"});
         await checkMobileLayout(p,"staff-"+key);
+        await p.screenshot({path:"visual-review/platforms/staff-"+key+".png",animations:"disabled"});
        }
        await nav.getByRole("button",{name:"Add Stock",exact:true}).click();
        await p.getByText(/Add New Item|Add New Product|Add Product/).first().waitFor({timeout:10000});
        assert.equal(await p.getByText(/Original \/ Purchase Price|Confidential Price/,{exact:false}).count(),0,"Staff stock form exposed owner price fields");
        await checkMobileLayout(p,"staff-add-stock",true);
+       const details=p.locator(".ds-product-editor details.ds-optional-details");
+       assert.equal(await details.count(),1,"Optional product tools must remain available");
+       assert.equal(await details.evaluate(el=>el.open),false,"Advanced fields must start collapsed");
+       const editor=p.locator(".ds-product-editor");
+       const photoHeight=await editor.locator(".ds-product-photo-empty").evaluate(el=>el.getBoundingClientRect().height);
+       assert(photoHeight<=140,"Empty photo area too tall: "+photoHeight);
+       const collapsedHeight=await editor.evaluate(el=>el.scrollHeight);
+       await details.locator("summary").click();
+       assert.equal(await details.evaluate(el=>el.open),true);
+       assert.equal(await details.getByText("Specifications",{exact:true}).count(),1);
+       const expandedHeight=await editor.evaluate(el=>el.scrollHeight);
+       assert(expandedHeight>collapsedHeight,"Optional details did not reduce form scroll height");
+       results.push({platform,role,feature:"compact-product-entry",photoHeight,collapsedHeight,expandedHeight,status:"functional"});
+       await checkMobileLayout(p,"staff-add-stock-expanded",true);
+       await details.locator("summary").click();
+       assert.equal(await details.evaluate(el=>el.open),false);
        await p.screenshot({path:"visual-review/platforms/android-staff-stock.png",animations:"disabled"});
       }else{
        const search=p.getByRole("textbox",{name:"Search tools"});
@@ -207,11 +296,42 @@ for(const role of ["staff","manager"]){
        await p.locator('#page[data-current-page="'+key+'"]').waitFor();
        const geom=await p.evaluate(()=>({w:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,text:document.querySelector("#page").innerText.trim().length}));
        assert(geom.text>0&&geom.scroll<=geom.w+1,"Broken platform route "+platform+"/"+key+" "+JSON.stringify(geom));
-       if(mobile)await checkMobileLayout(p,"manager-"+key);
+       if(mobile){
+        await checkMobileLayout(p,"manager-"+key);
+        await p.screenshot({path:"visual-review/platforms/manager-"+key+".png",animations:"disabled"});
+        if(key==="products"){
+         await p.getByRole("button",{name:"Add product",exact:true}).click();
+         const editor=p.locator(".ds-product-editor");await editor.waitFor();
+         await checkMobileLayout(p,"manager-add-product",true);
+         const options=editor.locator("details.ds-optional-details");
+         assert.equal(await options.evaluate(el=>el.open),false);
+         await options.locator("summary").click();
+         await checkMobileLayout(p,"manager-add-product-expanded",true);
+         await options.locator("summary").click();
+         await p.screenshot({path:"visual-review/platforms/manager-add-product.png",animations:"disabled"});
+         await editor.getByRole("button",{name:"Cancel",exact:true}).click();await editor.waitFor({state:"detached"});
+        }
+       }
+       if(mobile){
+        const popupTriggers={jobs:/New Repair Ticket/,supplierKhata:/Add New Supplier \/ Distributor/,expShop:/Record Shop Expense/};
+        const name=popupTriggers[key];
+        if(name){
+         await p.getByRole("button",{name}).first().click();
+         const dialog=p.locator(".overlay .modal:visible,.modal-backdrop .modal:visible,.modal-backdrop .modal-content:visible").last();
+         await dialog.waitFor();
+         await checkMobileLayout(p,"manager-popup-"+key,true);
+         await p.screenshot({path:"visual-review/platforms/"+platform+"-popup-"+key+".png",animations:"disabled"});
+         const cancel=dialog.getByRole("button",{name:"Cancel",exact:true});
+         if(await cancel.count())await cancel.first().click();else await dialog.locator(".modal-head button").last().click();
+         await dialog.waitFor({state:"hidden"});
+         results.push({platform,role,feature:"popup-"+key,status:"functional"});
+        }
+       }
        results.push({platform,role,feature:key,status:"rendered"});
       }
       await p.screenshot({path:"visual-review/platforms/"+platform+"-manager.png",animations:"disabled"});
      }
+     writeFileSync("visual-review/platforms/"+role+"-memory.txt",adb("shell","dumpsys","meminfo",packageName));
      assert.deepEqual(errors,[],"Uncaught errors for "+platform+"/"+role);
      console.log("PASS variant "+platform+" "+role+" login and route coverage; mocked cloud only");
     }finally{

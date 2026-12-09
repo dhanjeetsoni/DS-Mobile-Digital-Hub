@@ -3,6 +3,7 @@ import type { Database } from "../types";
 import {collectCatalogRows,stockMapFromRows} from "../utils/liveCatalogPagination";
 import { sqliteEnqueue, sqliteList, sqliteRemove, sqliteReplace,sqliteTransaction } from "./localSqlite";
 import {sameState} from "./syncMerge";
+import {createSyncWake,emitSyncEvent,QUEUE_WAKE,QUEUE_CHANGED} from "./syncWake";
 
 const LOCAL_KEY = "dsmdh_cache_v4";
 const DEVICE_ID_KEY = "dsmdh_device_id";
@@ -124,7 +125,7 @@ async function readAllLiveProductRows(storeId:string,columns:string):Promise<any
  });
 }
 export async function fetchLiveStock(storeId: string): Promise<Record<string, number>> {
-  return stockMapFromRows(await readAllLiveProductRows(storeId,"id,client_id,stock_qty"));
+  return stockMapFromRows(await readAllLiveProductRows(storeId,"id,client_id,sku,stock_qty"));
 }
 
 /**
@@ -139,21 +140,21 @@ export async function fetchLiveStock(storeId: string): Promise<Record<string, nu
  * SELECT, so a staff session subscribing directly to `products` never
  * receives a single event (no error either — it just silently never fires).
  */
-export function subscribeToLiveStock(storeId: string, onChange: (productId: string, stockQty: number) => void) {
+export function subscribeToLiveStock(storeId: string, onChange: (productId: string, stockQty: number) => void,onReady?:()=>void) {
   const channel = supabase
     .channel(`live-stock-${storeId}`)
     .on(
       "postgres_changes",
       { event: "*", schema: "public", table: "products_staff_view", filter: `store_id=eq.${storeId}` },
       (payload: any) => {
-        if(payload.eventType==="DELETE")return;
+        if(payload.eventType==="DELETE"){if(payload.old?.id)onChange(payload.old.id,0);return;}
         const row=payload.new;
         if(!row?.id||row.stock_qty==null||!Number.isFinite(Number(row.stock_qty)))return;
         onChange(row.id,Number(row.stock_qty));
         if(row.client_id&&row.client_id!==row.id)onChange(row.client_id,Number(row.stock_qty));
       }
     )
-    .subscribe();
+    .subscribe(status=>{if(status==="SUBSCRIBED")onReady?.();});
   return channel;
 }
 
@@ -430,13 +431,16 @@ export async function queueOfflineOperation(
   payload: unknown,
   operationId = crypto.randomUUID()
 ) {
-  const profile = await getCurrentProfile().catch(() => null);
+  const profile = typeof navigator!=="undefined"&&!navigator.onLine?null:await getCurrentProfile().catch(() => null);
   const scope = profile?.store_id ? { storeId: String(profile.store_id), profileId: String(profile.id) } : await readOfflineQueueScope();
   if (profile?.store_id) rememberOfflineQueueScope(String(profile.id), String(profile.store_id));
   await sqliteEnqueue(operation, entity, { operationId, deviceId, payload, scope }, operationId);
 
-  if (!profile?.store_id || operation === "snapshot" || operation === "snapshot_conflict") return operationId;
+  emitSyncEvent(QUEUE_CHANGED);
+  if (!profile?.store_id || operation === "snapshot" || operation === "snapshot_conflict") {emitSyncEvent(QUEUE_WAKE);return operationId;}
 
+  try{
+  // Preserve account-change failures: never report another account’s queued sale as successful.
   await assertReplayScope(profile);
   const { error } = await supabase.from("sync_queue").upsert({
     store_id: profile.store_id,
@@ -453,6 +457,7 @@ export async function queueOfflineOperation(
   }, { onConflict: "store_id,operation_id", ignoreDuplicates: true });
 
   if (error) console.warn("Cloud sync queue unavailable; operation remains local", error);
+  }finally{emitSyncEvent(QUEUE_WAKE);}
   return operationId;
 }
 
@@ -472,7 +477,7 @@ async function markSync(id:string,patch:Record<string,unknown>,scope:QueueScope,
 async function removeMatchingLocal(operationId:string,scope:QueueScope){
   const local=(await sqliteList()).find(r=>String(r[0])===operationId);
   if(!local)return;
-  try{const e=JSON.parse(String(local[3]));if(e.scope?.storeId===scope.store_id&&e.scope?.profileId===scope.id&&e.deviceId===deviceId&&e.operationId===operationId)await sqliteRemove(operationId);}catch(e){console.warn("Local queue cleanup deferred",e);}
+  try{const e=JSON.parse(String(local[3]));if(e.scope?.storeId===scope.store_id&&e.scope?.profileId===scope.id&&e.deviceId===deviceId&&e.operationId===operationId){await sqliteRemove(operationId);emitSyncEvent(QUEUE_CHANGED);}}catch(e){console.warn("Local queue cleanup deferred",e);}
 }
 
 async function processOperation(row: any, storeId: string) {
@@ -597,9 +602,10 @@ async function processOperation(row: any, storeId: string) {
     });
     if (resolveError) throw resolveError;
 
-    const { data: movementId, error } = await supabase.rpc("atomic_apply_stock_adjustment", {
+    const { data: movementId, error } = await supabase.rpc("atomic_apply_stock_adjustment_checked", {
       p_store_id: storeId,
       p_product_id: realProductId,
+      p_expected_stock:adj.expectedStock??adj.stockQty??null,
       p_delta: adj.delta,
       p_reason: adj.reason || null,
       p_idempotency_key: row.operation_id,
@@ -882,33 +888,26 @@ async function flushOfflineQueueInner() {
       }
     }catch(err:any){
       failed++;
-      await markSync(row.id,{status:"failed",last_error:String(err?.message||err)},profile,lease);
+      const message=String(err?.message||err);
+      await markSync(row.id,{status:/STOCK_CHANGED|LOCAL_STOCK_REVIEW_REQUIRED/.test(message)?"abandoned":"failed",last_error:message},profile,lease);
     }
   }
   return { processed, failed };
 }
 
 export function startConnectivitySync(onResult?: (result: { processed: number; failed: number }) => void) {
-  let busy = false;
-  const run = async () => {
-    if (busy || !navigator.onLine) return;
-    busy = true;
-    try {
-      const result = await flushOfflineQueue();
-      onResult?.(result);
-    } catch (error) {
-      console.warn("Background sync failed", error);
-    } finally {
-      busy = false;
-    }
-  };
-  window.addEventListener("online", run);
-  const timer = window.setInterval(run, 15000);
-  void run();
-  return () => {
-    window.removeEventListener("online", run);
-    window.clearInterval(timer);
-  };
+  const pump=createSyncWake(async()=>{
+    try{const result=await flushOfflineQueue();onResult?.(result);}
+    catch(error){console.warn("Background sync failed",error);}
+  },()=>navigator.onLine);
+  const run=()=>{void pump.wake();};
+  const resume=()=>{if(!document.hidden)run();};
+  window.addEventListener("online",run);
+  window.addEventListener(QUEUE_WAKE,run);
+  document.addEventListener("visibilitychange",resume);
+  const timer=window.setInterval(run,10000);
+  run();
+  return()=>{pump.stop();window.removeEventListener("online",run);window.removeEventListener(QUEUE_WAKE,run);document.removeEventListener("visibilitychange",resume);window.clearInterval(timer);};
 }
 
 // Phase 6: staff performance tracking. Owner/manager only -- the RPC

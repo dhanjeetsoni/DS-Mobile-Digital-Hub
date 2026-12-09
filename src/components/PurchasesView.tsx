@@ -39,6 +39,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
   const [searchQuery, setSearchQuery] = useState("");
 
   // New Purchase Inward Form
+  const [productQuery,setProductQuery]=useState("");
   const [selectedProductId, setSelectedProductId] = useState("");
   const [supplierName, setSupplierName] = useState("");
   const [invoiceRef, setInvoiceRef] = useState("");
@@ -262,7 +263,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
           <div>
             <h2>📦 Purchase History &amp; Stock Inward</h2>
             <span style={{ fontSize: "12px", color: "var(--ink-soft)" }}>
-              Record stock arrivals from distributors, update FIFO batches, and track supplier payables
+              Stock inward, FIFO and supplier dues
             </span>
           </div>
           <div style={{ display: "flex", gap: "8px" }}>
@@ -277,7 +278,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
 
         <div className="searchbar">
           <input
-            placeholder="🔍 Search purchases by product, supplier, invoice bill number, or date..."
+            placeholder="Product, supplier, invoice or date"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
           />
@@ -372,20 +373,19 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
             <form onSubmit={handleCreatePurchase}>
               <div className="formgrid">
                 <div className="field full">
+                  <input aria-label="Search purchase products" placeholder="Search products" value={productQuery} onChange={e=>setProductQuery(e.target.value)}/>
                   <label>Select Product to Inward <span className="req">*</span></label>
                   <select
                     value={selectedProductId}
                     onChange={(e) => {
                       setSelectedProductId(e.target.value);
                       const p = db.products.find((x) => x.id === e.target.value);
-                      if (p && p.purchasePrice) {
-                        setPurchasePrice(p.purchasePrice);
-                      }
+                      if(p){setPurchasePrice(p.purchasePrice||0);if(p.supplier&&!supplierName)setSupplierName(p.supplier);}
                     }}
                     required
                   >
                     <option value="">-- Choose Product --</option>
-                    {(catalogProducts || db.products).map((p) => (
+                    {(catalogProducts || db.products).filter(p=>p.id===selectedProductId||[p.name,p.brand,p.sku].join(" ").toLowerCase().includes(productQuery.trim().toLowerCase())).slice(0,250).map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name} ({p.category}) — Current Stock: {p.stock}
                       </option>
@@ -517,7 +517,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
             </div>
 
             <p className="hint" style={{ marginBottom: "10px" }}>
-              Print dialog khulega — usme "Save as PDF" chunkar file download kar sakte hain. Sab amount ₹ (INR) mein hain.
+              Print → Save as PDF. Amounts in INR.
             </p>
 
             <div id="print-area">

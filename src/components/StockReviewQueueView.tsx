@@ -9,6 +9,7 @@ interface StockReviewQueueViewProps {
   db: Database;
   storeId?: string;
   ownerMode: boolean;
+  onOpenBillReview?:()=>void;
   onUpdate: () => void;
   toast: (msg: string, type?: "green" | "red" | "amber") => void;
 }
@@ -27,13 +28,15 @@ interface StockReviewQueueViewProps {
  * Reads db.products directly (not catalogProducts) on purpose — this is
  * the one screen that's SUPPOSED to see pending items.
  */
-export const StockReviewQueueView: React.FC<StockReviewQueueViewProps> = ({ db, storeId, ownerMode, onUpdate, toast }) => {
+export const StockReviewQueueView: React.FC<StockReviewQueueViewProps> = ({ db, storeId, ownerMode, onOpenBillReview, onUpdate, toast }) => {
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const pending = db.products.filter((p) => p.reviewStatus === "pending_review");
 
   const handleApprove = async (product: Product) => {
+    if(!ownerMode||busyId)return;
+    if(!Number.isFinite(product.sellingPrice)||product.sellingPrice<=0||product.pendingCost||product.purchasePrice===null||!Number.isFinite(product.purchasePrice)||product.purchasePrice<0||product.sellingPrice<product.purchasePrice||!Number.isSafeInteger(product.stock)||product.stock<=0){toast("Needs verification: enter valid purchase, selling prices and stock first.","amber");return;}
     setBusyId(product.id);
     try {
       if (storeId) await setProductReviewStatus(storeId, product.id, true);
@@ -72,6 +75,7 @@ export const StockReviewQueueView: React.FC<StockReviewQueueViewProps> = ({ db, 
       <div className="section">
         <div className="section-head">
           <h2>📋 Stock Review Queue ({pending.length})</h2>
+          {onOpenBillReview&&<button type="button" className="btn jam-import-action" onClick={onOpenBillReview}>Purchase bill verification queue</button>}
         </div>
         <div className="hint" style={{ marginBottom: "14px" }}>Fast Stock items appear in Sell / Stock only after approval.</div>
 
@@ -106,7 +110,7 @@ export const StockReviewQueueView: React.FC<StockReviewQueueViewProps> = ({ db, 
                   <button className="btn sm" onClick={() => setEditingProduct(p)}>
                     <Pencil size={13} /> Edit
                   </button>
-                  <button className="btn sm primary" disabled={busyId === p.id} onClick={() => handleApprove(p)}>
+                  <button className="btn sm primary" disabled={!!busyId} onClick={() => handleApprove(p)}>
                     <CheckCircle2 size={13} /> Verify &amp; Live Karo
                   </button>
                   <button className="btn sm" style={{ color: "#ef4444" }} disabled={busyId === p.id} onClick={() => handleReject(p)}>

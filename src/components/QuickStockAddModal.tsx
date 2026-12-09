@@ -16,6 +16,7 @@ const QTY_SHORTCUTS = [5, 10, 12, 24];
 
 interface QuickStockAddModalProps {
   isOpen: boolean;
+  onOpenBillReview?:()=>void;
   onClose: () => void;
   db: Database;
   storeId?: string;
@@ -46,6 +47,7 @@ interface QuickStockAddModalProps {
 export const QuickStockAddModal: React.FC<QuickStockAddModalProps> = ({
   isOpen,
   onClose,
+  onOpenBillReview,
   db,
   storeId,
   onCreated,
@@ -243,6 +245,7 @@ export const QuickStockAddModal: React.FC<QuickStockAddModalProps> = ({
           <button type="button" aria-label="Close fast stock" onClick={handleDone}>&times;</button>
         </div>
 
+        {onOpenBillReview&&<button type="button" className="btn jam-import-action" onClick={onOpenBillReview}>Import purchase bill · Needs verification</button>}
         <div className="hint" style={{ marginBottom: "12px" }}>
           {sessionCount > 0
             ? "Agla item ready hai — photo kheencho. Jab box khatam ho jaaye to neeche \"Done\" dabao."

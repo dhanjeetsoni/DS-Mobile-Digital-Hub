@@ -421,10 +421,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
         <div>
           <div className="name" id="brandNameText">
-            {db.settings.shopName || "DS MOBILE"}
+            {db.settings.shopName || "JAI AMBEY MOBILES & ELECTRONICS"}
           </div>
           <div className="tag" style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-            <span>Digital Retail OS</span>
+            <span className="jam-devotion">॥ जय माता दी ॥</span>
             {easyMode && (
               <span style={{ background: "var(--green)", color: "#fff", padding: "1px 5px", borderRadius: "4px", fontSize: "8.5px" }}>
                 

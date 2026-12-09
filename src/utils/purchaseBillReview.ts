@@ -1,0 +1,48 @@
+import type {PhotoBox,PurchaseInvoiceDraft} from "./purchaseInvoiceDraft";
+import {normalizePhotoBox} from "./purchaseInvoiceDraft";
+export const BILL_PAYMENTS=["Paid Cash","Paid Online","Purchased on Credit (Udhaar)"] as const;
+export type BillPayment=(typeof BILL_PAYMENTS)[number];
+export type BillReviewLine={id:string;name:string;brand:string;category:string;quantity:number|null;printedRate:number|null;gstPercent:number|null;landedCost:number|null;sellingPrice:number|null;confidentialPrice:number|null;mrp:number|null;existingId:string;serialized:boolean;photo:string;photoVerified:boolean;verified:boolean};
+export type BillReviewPayload={supplier:string;invoiceRef:string;invoiceDate:string;billTotal:number|null;payment:BillPayment|"";reviewed:boolean;lines:BillReviewLine[]};
+export type BillReviewRecord={id:string;hash:string;revision:number;status:"needs_verification"|"posted";payload:BillReviewPayload;purchaseId?:string|null};
+export type BillReviewSummary={id:string;revision:number;status:BillReviewRecord["status"];supplier:string;invoiceRef:string;invoiceDate:string;total:number|null;lineCount:number;updatedAt:string;purchaseId?:string|null};
+export const blankLine=(id:string):BillReviewLine=>({id,name:"",brand:"",category:"General",quantity:null,printedRate:null,gstPercent:null,landedCost:null,sellingPrice:null,confidentialPrice:null,mrp:null,existingId:"",serialized:false,photo:"",photoVerified:false,verified:false});
+export const emptyReview=():BillReviewPayload=>({supplier:"",invoiceRef:"",invoiceDate:"",billTotal:null,payment:"",reviewed:false,lines:[]});
+export const serializedCategory=(s:string)=>/^(new mobile|second-hand mobile|mobile phones?|smartphone|keypad phone|mobiles?)$/i.test(s.trim());
+export function reviewFromOcr(draft:PurchaseInvoiceDraft,makeId:()=>string):BillReviewPayload{
+ return {...emptyReview(),supplier:draft.supplier,invoiceRef:draft.invoiceRef,invoiceDate:draft.invoiceDate,billTotal:draft.total,lines:draft.lines.map(x=>({...blankLine(makeId()),name:x.name,brand:x.brand||"",category:x.category||"General",quantity:Number.isSafeInteger(x.quantity)&&Number(x.quantity)>0?x.quantity:null,printedRate:x.unitPrice,gstPercent:x.gstPercent,serialized:serializedCategory(x.category||"")}))};
+}
+const isMoney=(n:unknown):n is number=>typeof n==="number"&&Number.isFinite(n)&&n>=0&&n<=100000000&&Math.abs(n*100-Math.round(n*100))<0.00001;
+export function reviewTotal(p:BillReviewPayload){return p.lines.reduce((sum,l)=>sum+(Number.isSafeInteger(l.quantity)&&Number(l.quantity)>0&&isMoney(l.landedCost)?Number(l.quantity)*Math.round(l.landedCost*100):0),0)/100;}
+export function billReviewIssues(p:BillReviewPayload):string[]{
+ const issues:string[]=[];
+ if(!p.supplier.trim()||p.supplier.length>200)issues.push("Enter verified supplier.");
+ if(!p.invoiceRef.trim()||p.invoiceRef.length>100)issues.push("Enter verified invoice number.");
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(p.invoiceDate)||!Number.isFinite(Date.parse(p.invoiceDate))||new Date(p.invoiceDate).toISOString().slice(0,10)!==p.invoiceDate)issues.push("Verify invoice date.");
+ if(!BILL_PAYMENTS.includes(p.payment as BillPayment))issues.push("Select payment status.");
+ if(typeof p.billTotal!=="number"||!Number.isFinite(p.billTotal)||p.billTotal<0||p.billTotal>1000000000||Math.abs(p.billTotal*100-Math.round(p.billTotal*100))>0.00001)issues.push("Enter verified bill total.");
+ if(!p.lines.length||p.lines.length>100)issues.push("Add 1–100 lines.");
+ const seen=new Set<string>();
+ p.lines.forEach((l,i)=>{const prefix="Line "+(i+1)+": ";
+  if(!l.name.trim()||!l.category.trim()||l.name.length>200||l.category.length>100||l.brand.length>100)issues.push(prefix+"verify product identity.");
+  if(l.serialized||serializedCategory(l.category))issues.push(prefix+"use Mobile & IMEI registration for serial-tracked stock.");
+  if(!Number.isSafeInteger(l.quantity)||Number(l.quantity)<1||Number(l.quantity)>100000||!isMoney(l.landedCost))issues.push(prefix+"enter quantity and verified landed cost.");
+  if(l.existingId){if(seen.has(l.existingId))issues.push(prefix+"combine duplicate existing product lines.");seen.add(l.existingId);}
+  else if(!isMoney(l.sellingPrice)||l.sellingPrice<=0||(isMoney(l.landedCost)&&l.sellingPrice<l.landedCost)||l.confidentialPrice!==null&&(!isMoney(l.confidentialPrice)||l.confidentialPrice>l.sellingPrice||l.confidentialPrice<Number(l.landedCost))||l.mrp!==null&&(!isMoney(l.mrp)||l.mrp<l.sellingPrice))issues.push(prefix+"verify selling/confidential/MRP prices.");
+  if(l.photo&&(!l.photoVerified||!isSafeProductPhoto(l.photo)))issues.push(prefix+"verify cropped product photo or remove it.");
+  if(!l.verified)issues.push(prefix+"needs verification.");
+ });
+ if(typeof p.billTotal==="number"&&Math.round(reviewTotal(p)*100)!==Math.round(p.billTotal*100))issues.push("Verified landed line total must match the bill total.");
+ if(!p.reviewed)issues.push("Confirm the complete invoice review.");
+ return issues;
+}
+export function isSafeProductPhoto(s:string){return s.length<=100000&&/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(s);}
+export async function readInvoiceImage(file:File){if(!["image/jpeg","image/png","image/webp"].includes(file.type)||file.size<1||file.size>4*1024*1024)throw Error("Choose a JPEG, PNG or WebP image up to 4 MB.");if(!crypto.subtle)throw Error("Secure image fingerprint unavailable. Use an updated app.");const bytes=await file.arrayBuffer();const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))).map(x=>x.toString(16).padStart(2,"0")).join("");const data=await new Promise<string>((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(String(r.result));r.onerror=()=>reject(Error("Photo could not be read"));r.readAsDataURL(file);});return {hash,data};}
+export async function cropProductImage(source:string,box?:PhotoBox):Promise<string>{
+ const image=await new Promise<HTMLImageElement>((resolve,reject)=>{const img=new Image();img.onload=()=>resolve(img);img.onerror=()=>reject(Error("Image could not be decoded"));img.src=source;});
+ const b=box?normalizePhotoBox(box):{x:0,y:0,width:1,height:1};if(!b)throw Error("Choose a tighter crop around the product only.");
+ const sw=image.naturalWidth*b.width,sh=image.naturalHeight*b.height;if(sw<8||sh<8)throw Error("Product photo is too small.");
+ const factor=Math.min(1,400/Math.max(sw,sh)),canvas=document.createElement("canvas");canvas.width=Math.max(1,Math.round(sw*factor));canvas.height=Math.max(1,Math.round(sh*factor));const ctx=canvas.getContext("2d");if(!ctx)throw Error("Image processing unavailable.");
+ ctx.fillStyle="#fff";ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(image,image.naturalWidth*b.x,image.naturalHeight*b.y,sw,sh,0,0,canvas.width,canvas.height);
+ for(const quality of [0.82,0.7,0.55,0.4,0.25]){const photo=canvas.toDataURL("image/jpeg",quality);if(isSafeProductPhoto(photo))return photo;}throw Error("Product crop too large.");
+}

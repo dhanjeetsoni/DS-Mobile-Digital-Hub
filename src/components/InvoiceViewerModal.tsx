@@ -300,6 +300,7 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
               </div>
 
               <div className="ihead">
+                <div className="jam-invoice-devotion">॥ जय माता दी ॥</div>
                 <div className="shop-row">
                   <div className="logo-circle">
                     {db.settings.logo ? (
@@ -530,6 +531,7 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
             <div className="invoice-paper">
               <div className="status-strip due">CREDIT NOTE — {creditNote.type.toUpperCase()} RETURN</div>
               <div className="ihead">
+                <div className="jam-invoice-devotion">॥ जय माता दी ॥</div>
                 <div className="shop-row">
                   <div className="logo-circle">
                     {db.settings.logo ? (
@@ -609,6 +611,7 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
             <div className="invoice-paper">
               <div className="status-strip exch">PRODUCT EXCHANGE SLIP</div>
               <div className="ihead">
+                <div className="jam-invoice-devotion">॥ जय माता दी ॥</div>
                 <div className="shop-row">
                   <div>
                     <h2>{db.settings.shopName}</h2>

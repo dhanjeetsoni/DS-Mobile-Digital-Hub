@@ -37,6 +37,7 @@ interface AddProductModalProps {
    * — same enforced independently at the DB layer, see
    * upsert_product_catalog's Phase 17.3 migration. */
   hideCostFields?: boolean;
+  onOpenBillReview?:()=>void;
 }
 
 const BUILTIN_CATEGORY_OPTIONS = [
@@ -80,6 +81,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   onCreated,
   toast,
   hideCostFields = false,
+  onOpenBillReview,
 }) => {
   const submitFlight=useRef(false);
   const { closing, requestClose, runClosing } = useAnimatedClose(onClose);
@@ -803,6 +805,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
           <button onClick={() => runClosing(() => { resetForm(); onClose(); })}>&times;</button>
         </div>
 
+        {!hideCostFields&&onOpenBillReview&&<button type="button" className="btn jam-import-action" onClick={onOpenBillReview}>Import purchase bill · Needs verification</button>}
         <div className="grid cols-2 ds-product-editor-grid" style={{ alignItems: "flex-start", gap: "12px" }}>
           {/* Left: photo + AI scan */}
           <div>

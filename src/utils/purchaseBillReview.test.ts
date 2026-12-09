@@ -1,0 +1,11 @@
+import {describe,it,expect} from "vitest";
+import {blankLine,reviewFromOcr,billReviewIssues,reviewTotal,emptyReview} from "./purchaseBillReview";
+import {normalizePurchaseInvoiceDraft,normalizePhotoBox} from "./purchaseInvoiceDraft";
+describe("purchase bill verification",()=>{
+ const valid=()=>({...emptyReview(),supplier:"Vendor",invoiceRef:"B-1",invoiceDate:"2026-12-08",billTotal:125.5,payment:"Paid Cash" as const,reviewed:true,lines:[{...blankLine("1"),name:"Cable",category:"Cable",quantity:2,landedCost:62.75,sellingPrice:90,verified:true}]});
+ it("keeps OCR prices unverified, even when printed rate is visible",()=>{const p=reviewFromOcr(normalizePurchaseInvoiceDraft({supplier:"S",lines:[{name:"Cable",quantity:2,unitPrice:20,gstPercent:18}]}),()=>"1");expect(p.lines[0].printedRate).toBe(20);expect(p.lines[0].landedCost).toBeNull();expect(p.lines[0].sellingPrice).toBeNull();expect(p.lines[0].verified).toBe(false);expect(billReviewIssues(p).length).toBeGreaterThan(0);});
+ it("reconciles paise without rounding drift",()=>{const p=valid();expect(reviewTotal(p)).toBe(125.5);expect(billReviewIssues(p)).toEqual([]);p.billTotal=125.49;expect(billReviewIssues(p)).toContain("Verified landed line total must match the bill total.");});
+ it("rejects missing prices, wrong price order, noninteger stock and phones",()=>{const p=valid();p.lines[0]={...p.lines[0],quantity:1.2,sellingPrice:10,category:"New Mobile"};expect(billReviewIssues(p).length).toBeGreaterThanOrEqual(4);});
+ it("does not accept whole-invoice or invalid photo crops",()=>{expect(normalizePhotoBox({x:0,y:0,width:1,height:1})).toBeUndefined();expect(normalizePhotoBox({x:0.8,y:0,width:0.4,height:0.3})).toBeUndefined();expect(normalizePhotoBox({x:0.1,y:0.2,width:0.2,height:0.3})).toEqual({x:0.1,y:0.2,width:0.2,height:0.3});const p=valid();p.lines[0].photo="data:image/jpeg;base64,abcd";expect(billReviewIssues(p).some(x=>x.includes("photo"))).toBe(true);});
+ it("does not allow duplicate existing-product references",()=>{const p=valid();p.lines=[{...p.lines[0],existingId:"x"},{...p.lines[0],id:"2",existingId:"x"}];expect(billReviewIssues(p).some(x=>x.includes("duplicate"))).toBe(true);});
+});

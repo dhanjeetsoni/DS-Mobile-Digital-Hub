@@ -39,6 +39,8 @@ import {CounterExperience} from "./components/CounterExperience";
 // Keep scanner code available before the first tap; camera permission is still requested only when opened.
 import { CameraScannerModal } from "./components/CameraScannerModal";
 import { AddProductModal } from "./components/AddProductModal";
+import { PurchaseBillReviewModal } from "./components/PurchaseBillReviewModal";
+import { JAM_SHOP } from "./utils/shopBrand";
 import { QuickStockAddModal } from "./components/QuickStockAddModal";
 import { StockReviewQueueView } from "./components/StockReviewQueueView";
 import { EditProductModal } from "./components/EditProductModal";
@@ -206,9 +208,9 @@ function defaultDB(): Database {
   const initialProducts: Product[] = [];
   return {
     settings: {
-      shopName: "DS MOBILE & DIGITAL HUB",
-      address: "",
-      phone: "",
+      shopName: JAM_SHOP.name,
+      address: JAM_SHOP.address,
+      phone: JAM_SHOP.phone,
       email: "",
       gstin: "",
       invoicePrefix: "DSM",
@@ -408,6 +410,7 @@ export default function App() {
   const [confidentialPriceProduct, setConfidentialPriceProduct] = useState<Product | null>(null);
   const [isAddGiftOpen, setIsAddGiftOpen] = useState(false);
   const [isAddProductOpen, setIsAddProductOpen] = useState(false);
+  const [isPurchaseBillReviewOpen,setIsPurchaseBillReviewOpen]=useState(false);
   const [isQuickStockAddOpen, setIsQuickStockAddOpen] = useState(false);
   const [isEditProductOpen, setIsEditProductOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
@@ -1041,7 +1044,7 @@ export default function App() {
     // Existing durable recovery is retained. Remove sensitive in-memory
     // state and invalidate all callbacks captured by the revoked session.
     cloudBaseRef.current=null;offlineBootstrapRef.current=false;snapshotReviewRef.current=false;
-    const empty=defaultDB();dbRef.current=empty;setDb(empty);resetCounterDraft();setIsParkedCartsOpen(false);
+    const empty=defaultDB();dbRef.current=empty;setDb(empty);resetCounterDraft();setIsParkedCartsOpen(false);setIsPurchaseBillReviewOpen(false);
     stockEpoch.current++;publishStock(emptyStockView());setLiveCatalogByClientId({});setLiveCatalogBySku({});
   };
   const normalizeCloudState=(state:Database):Database=>{
@@ -4150,6 +4153,7 @@ export default function App() {
                       <button className="btn primary sm" onClick={() => setIsAddProductOpen(true)}>
                         <Sparkles size={14} /> + Add New Item (AI Photo Scan)
                       </button>
+                      <button type="button" className="btn sm jam-import-action" onClick={()=>requireOwner(()=>setIsPurchaseBillReviewOpen(true))}><FileText size={14}/> Import purchase bill</button>
                       <button className="btn sm" onClick={() => setCurrentPage("photoFinder")}>
                         <Camera size={14} /> Photo Stock Finder — Snap &amp; Sell
                       </button>
@@ -4809,6 +4813,7 @@ export default function App() {
             db={db}
             storeId={cloudProfile?.store_id}
             ownerMode={ownerMode}
+            onOpenBillReview={()=>requireOwner(()=>setIsPurchaseBillReviewOpen(true))}
             onUpdate={() => saveState({ ...db })}
             toast={showToast}
           />
@@ -5459,7 +5464,8 @@ export default function App() {
           <div className="gate-card">
             <div className="gate-brand">
               <div className="badge">{shopInitials}</div>
-              <h1>{db.settings.shopName || "DS MOBILE & DIGITAL HUB"}</h1>
+              <h1>{db.settings.shopName || JAM_SHOP.name}</h1>
+              <p className="jam-devotion">॥ जय माता दी ॥</p>
               <p>Select how you're signing in</p>
             </div>
             <div className="gate-options">
@@ -6164,6 +6170,7 @@ export default function App() {
           onCreated={() => saveState({ ...db })}
           toast={showToast}
           hideCostFields={isStaffIdentity}
+          onOpenBillReview={ownerMode&&!isStaffIdentity?()=>requireOwner(()=>setIsPurchaseBillReviewOpen(true)):undefined}
         />
       )}
 
@@ -6171,6 +6178,7 @@ export default function App() {
         <QuickStockAddModal
           isOpen={isQuickStockAddOpen}
           onClose={() => setIsQuickStockAddOpen(false)}
+          onOpenBillReview={()=>requireOwner(()=>setIsPurchaseBillReviewOpen(true))}
           db={db}
           storeId={cloudProfile?.store_id}
           onCreated={() => saveState({ ...db })}
@@ -6178,6 +6186,7 @@ export default function App() {
         />
       )}
 
+      {isPurchaseBillReviewOpen && ownerMode && !isStaffIdentity && <PurchaseBillReviewModal key={cloudProfile?.id||"local"} connected={!!cloudProfile?.store_id&&["owner","manager"].includes(cloudProfile?.role)} products={db.products} onClose={()=>setIsPurchaseBillReviewOpen(false)} onPosted={async()=>{const scope=cloudBaseRef.current;if(!scope)return false;const fresh=await loadCloudState();if(!fresh?.state||fresh.storeId!==scope.storeId||!scopeMatches(cloudBaseRef.current,scope))return false;await acceptRemoteState(fresh.state,fresh.version,scope.profileId,scope.storeId);return (cloudBaseRef.current?.version||0)>=fresh.version;}}/>}
       <EditProductModal
         isOpen={isEditProductOpen}
         product={editingProduct}

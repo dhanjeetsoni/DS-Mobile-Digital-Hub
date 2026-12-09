@@ -4,3 +4,19 @@ export function appendRepairStatus(job:RepairJob,next:RepairJob["status"],at:str
  if(!REPAIR_STAGES.includes(next)||job.status===next||!Number.isFinite(Date.parse(at)))return job.statusHistory;
  return [...(job.statusHistory||[]),{from:job.status,to:next,at}];
 }
+
+export const REPAIR_PAYMENT_METHODS=["Cash","UPI","Card","Bank Transfer","Cheque"] as const;
+export function repairMoneyValid(n:number){return Number.isFinite(n)&&n>=0&&n<=1e9&&Math.abs(n*100-Math.round(n*100))<1e-5;}
+export function repairPaymentMethodValid(method:string){return REPAIR_PAYMENT_METHODS.some(m=>m===method);}
+export function repairDeliveryError(job:RepairJob,charge:number,method:string):string|null{
+ if(job.status==="Delivered"||job.deliveredDate)return "Delivery already recorded. Do not collect payment twice.";
+ if(job.status==="Cancelled / Returned")return "Reopen the cancelled repair before delivery.";
+ if(!repairMoneyValid(charge)||!repairMoneyValid(job.advance)||charge<job.advance)return "Final charge must be valid and at least the advance. Refund adjustments require reconciliation.";
+ if(Math.round((charge-job.advance)*100)>0&&!repairPaymentMethodValid(method))return "Choose the actual balance payment mode.";
+ return null;
+}
+export function completeRepairDelivery(job:RepairJob,charge:number,method:string,date:string,at:string,notes:string):RepairJob{
+ const error=repairDeliveryError(job,charge,method);if(error)throw Error(error);
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(Date.parse(at)))throw Error("Invalid delivery date.");
+ return {...job,status:"Delivered",statusHistory:appendRepairStatus(job,"Delivered",at),deliveredDate:date,finalCharge:charge,deliveryPaymentMethod:Math.round((charge-job.advance)*100)>0?method:undefined,deliveryNotes:notes.trim(),laborProfit:Math.round((charge-(job.partsCostTotal||0)-(job.otherCost||0))*100)/100};
+}

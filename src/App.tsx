@@ -19,7 +19,7 @@ import { createNaturalMatcher } from "./utils/naturalSearch";
 import { recentCounterProducts } from "./utils/quickCounter";
 import {favoriteRows} from "./utils/scopedFavorites";
 import {useScopedFavorites} from "./hooks/useScopedFavorites";
-import {appendRepairStatus,REPAIR_STAGES} from "./utils/repairProgress";
+import {appendRepairStatus,REPAIR_STAGES,REPAIR_PAYMENT_METHODS,repairMoneyValid,repairPaymentMethodValid,repairDeliveryError,completeRepairDelivery} from "./utils/repairProgress";
 import {applyRepaymentDraft,type RepaymentInput} from "./utils/repaymentDraft";
 import {preferExactCatalogMatches} from "./utils/catalogIdentitySearch";
 import { Sidebar, PRIMARY_NAV_ITEMS, SECONDARY_NAV_ITEMS } from "./components/Sidebar";
@@ -1023,6 +1023,8 @@ export default function App() {
     issue: "",
     estCost: 0,
     advance: 0,
+
+    advancePaymentMethod: "",
     selectedSparePartId: "",
     serviceType: "",
     otherCost: 0,
@@ -1030,6 +1032,7 @@ export default function App() {
 
   // Owner-only: correcting cost/profit on an already-created job ticket
   // (e.g. adding the FRP/unlock tool cost after the fact).
+  const [repairDeliveryDraft,setRepairDeliveryDraft]=useState<{jobId:string;charge:string;method:string;notes:string}|null>(null);
   const [editingJobCostId, setEditingJobCostId] = useState<string | null>(null);
   const [jobCostDraft, setJobCostDraft] = useState({ estCost: 0, otherCost: 0 });
 
@@ -1046,7 +1049,7 @@ export default function App() {
     // Existing durable recovery is retained. Remove sensitive in-memory
     // state and invalidate all callbacks captured by the revoked session.
     cloudBaseRef.current=null;offlineBootstrapRef.current=false;snapshotReviewRef.current=false;
-    const empty=defaultDB();dbRef.current=empty;setDb(empty);resetCounterDraft();setIsParkedCartsOpen(false);setIsPurchaseBillReviewOpen(false);
+    const empty=defaultDB();dbRef.current=empty;setDb(empty);resetCounterDraft();setIsParkedCartsOpen(false);setIsPurchaseBillReviewOpen(false);setRepairDeliveryDraft(null);
     stockEpoch.current++;publishStock(emptyStockView());setLiveCatalogByClientId({});setLiveCatalogBySku({});
   };
   const normalizeCloudState=(state:Database):Database=>{
@@ -2773,6 +2776,7 @@ export default function App() {
       return;
     }
 
+    if(!repairMoneyValid(jobForm.estCost)||!repairMoneyValid(jobForm.advance)||!repairMoneyValid(jobForm.otherCost)|| (jobForm.advance>0&&!repairPaymentMethodValid(jobForm.advancePaymentMethod))){showToast("Enter valid amounts and actual advance payment mode.","red");return;}
     const jobNo = `${db.settings.jobPrefix || "JOB"}-${String(db.jobSeq || 1).padStart(4, "0")}`;
     db.jobSeq = (db.jobSeq || 1) + 1;
 
@@ -2820,6 +2824,7 @@ export default function App() {
       status: "Received",
       estCost: Number(jobForm.estCost) || 0,
       advance: Number(jobForm.advance) || 0,
+      advancePaymentMethod: jobForm.advance>0?jobForm.advancePaymentMethod:undefined,
       sparePartsDeducted: partsDeducted,
       partsCostTotal: partsCost,
       // Owner-only extra cost — e.g. FRP/unlock tool credit, an outsourced
@@ -2841,6 +2846,8 @@ export default function App() {
       issue: "",
       estCost: 0,
       advance: 0,
+
+      advancePaymentMethod: "",
       selectedSparePartId: "",
       serviceType: "",
       otherCost: 0,
@@ -2874,14 +2881,18 @@ export default function App() {
     const j = db.jobs.find((x) => x.id === jobId);
     if (!j) return;
     if(!REPAIR_STAGES.includes(newStatus)||j.status===newStatus)return;
+    if(j.status==="Delivered"||j.deliveredDate){showToast("Delivered ticket is financially closed. Create a new ticket for further work.","amber");return;}
+    if(newStatus==="Delivered"){setRepairDeliveryDraft({jobId:j.id,charge:String(j.estCost||0),method:"",notes:""});return;}
     j.statusHistory=appendRepairStatus(j,newStatus,new Date().toISOString());
     j.status = newStatus;
-    if (newStatus === "Delivered") {
-      j.deliveredDate = todayStr();
-      j.deliveryPaymentMethod = "Cash";
-    }
     saveState({ ...db });
     showToast(`Job ${j.jobNo} updated to ${newStatus}`, "green");
+  };
+
+  const confirmRepairDelivery=()=>{
+    if(!repairDeliveryDraft)return;const latest=dbRef.current;const j=latest.jobs.find(x=>x.id===repairDeliveryDraft.jobId);if(!j){setRepairDeliveryDraft(null);return;}
+    if(!repairDeliveryDraft.charge.trim()){showToast("Enter final charge.","red");return;}
+    try{const next=completeRepairDelivery(j,Number(repairDeliveryDraft.charge),repairDeliveryDraft.method,todayStr(),new Date().toISOString(),repairDeliveryDraft.notes);saveState({...latest,jobs:latest.jobs.map(x=>x.id===j.id?next:x)});setRepairDeliveryDraft(null);showToast(`${j.jobNo} delivered; payment recorded.`,"green");}catch(e){showToast(e instanceof Error?e.message:"Delivery failed","red");}
   };
 
   // Part 2: hide galla/sales history recorded before the staff member's
@@ -4572,12 +4583,13 @@ export default function App() {
                     <div className="hint">{j.device}</div>
                     <div style={{ fontSize: "12.5px", marginTop: "4px" }}>{j.issue}</div>
                     <div className="hint" style={{ marginTop: "6px" }}>
-                      Est: {inr(j.estCost)} • Advance: {inr(j.advance)}
+                      Est: {inr(j.estCost)} • Advance: {inr(j.advance)} {j.advance>0?`(${j.advancePaymentMethod||"mode unverified"})`:""}
+                      {j.deliveredDate&&<div>Final: {inr(j.finalCharge??j.estCost)} • Balance: {j.deliveryPaymentMethod||"No mode recorded"}</div>}
                     </div>
                     {ownerMode && (
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "6px" }}>
                         <span style={{ fontSize: "12px", fontWeight: 800, color: (j.laborProfit || 0) >= 0 ? "var(--green)" : "var(--red)" }}>
-                          Profit: {inr(j.laborProfit || 0)}
+                          {j.status==="Delivered"?"Recorded":"Estimated"} profit: {inr(j.laborProfit || 0)}
                           {(j.otherCost || 0) > 0 && <span className="hint" style={{ fontWeight: 500 }}> (other cost {inr(j.otherCost)})</span>}
                         </span>
                         <button
@@ -4595,6 +4607,7 @@ export default function App() {
                     <div style={{ display: "flex", gap: "6px", marginTop: "10px" }}>
                       <select
                         className="job-status-select"
+                        disabled={!!j.deliveredDate||j.status==="Delivered"}
                         value={j.status}
                         onChange={(e) => handleUpdateJobStatus(j.id, e.target.value)}
                       >
@@ -6227,6 +6240,7 @@ export default function App() {
         />
       )}
 
+      {repairDeliveryDraft&&(()=>{const j=db.jobs.find(x=>x.id===repairDeliveryDraft.jobId);if(!j)return null;const charge=Number(repairDeliveryDraft.charge);const balance=Math.max(0,charge-j.advance);return <div className="overlay show"><div className="modal"><div className="modal-head"><h3>Deliver {j.jobNo}</h3><button onClick={()=>setRepairDeliveryDraft(null)} aria-label="Close delivery">&times;</button></div><div className="field"><label>Final charge (₹)</label><input aria-label="Final repair charge" type="number" min={j.advance} step="0.01" value={repairDeliveryDraft.charge} onChange={e=>setRepairDeliveryDraft({...repairDeliveryDraft,charge:e.target.value})}/></div><p>Advance received: {inr(j.advance)} · Balance to collect: {inr(balance)}</p>{balance>0&&<div className="field"><label>Actual balance payment mode</label><select aria-label="Repair balance payment mode" value={repairDeliveryDraft.method} onChange={e=>setRepairDeliveryDraft({...repairDeliveryDraft,method:e.target.value})}><option value="">Select mode</option>{REPAIR_PAYMENT_METHODS.map(m=><option key={m}>{m}</option>)}</select></div>}<div className="field"><label>Delivery notes</label><input value={repairDeliveryDraft.notes} onChange={e=>setRepairDeliveryDraft({...repairDeliveryDraft,notes:e.target.value})}/></div><p className="hint">Confirm only after actual collection. This locks the delivered ticket against repeated payment.</p><div className="modal-actions"><button className="btn" onClick={()=>setRepairDeliveryDraft(null)}>Cancel</button><button className="btn primary" disabled={!repairDeliveryDraft.charge.trim()||!!repairDeliveryError(j,charge,repairDeliveryDraft.method)} onClick={confirmRepairDelivery}>Confirm delivery & payment</button></div></div></div>})()}
       {isGallaModalOpen && (
         <DailyGallaModal
           db={db}
@@ -6826,6 +6840,7 @@ export default function App() {
                     placeholder="0"
                   />
                 </div>
+                {jobForm.advance>0&&<div className="field"><label>Advance Payment Mode</label><select aria-label="Advance payment mode" value={jobForm.advancePaymentMethod} onChange={e=>setJobForm({...jobForm,advancePaymentMethod:e.target.value})} required><option value="">Select actual mode</option>{REPAIR_PAYMENT_METHODS.map(m=><option key={m}>{m}</option>)}</select></div>}
                 {ownerMode && (
                   <div className="field full" style={{ background: "var(--paper)", padding: "10px 12px", borderRadius: "8px" }}>
                     <label>💰 Actual Cost to Complete this Job (₹, Optional — Owner Only)</label>

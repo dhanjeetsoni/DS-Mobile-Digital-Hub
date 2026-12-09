@@ -485,6 +485,7 @@ export interface RepairJob {
   status: "Received" | "In Progress" | "Ready" | "Delivered" | "Cancelled / Returned";
   estCost: number;
   advance: number;
+  advancePaymentMethod?: string;
   finalCharge?: number;
   sparePartsDeducted?: RepairSpareDeducted[];
   partsCostTotal?: number;

@@ -247,18 +247,17 @@ try{
        assert(geom.text>0&&geom.scroll<=geom.w+1,"Broken platform route "+platform+"/"+key+" "+JSON.stringify(geom));
        if(mobile)await checkMobileLayout(p,"manager-"+key);
        if(mobile){
-        const popupTriggers={jobs:/New Repair Ticket/,supplierKhata:/Add New Supplier \/ Distributor/,expShop:/Record Shop Expense/};
-        const name=popupTriggers[key];
-        if(name){
+        const popupTriggers={jobs:[/New Repair Ticket/],supplierKhata:[/Add New Supplier \/ Distributor/],expShop:[/Record Shop Expense/],purchases:[/New Stock Inward \/ Purchase Bill/,/Download Purchase List \(PDF\)/],customerDirectory:[/^Print \/ PDF$/]};
+        for(const [index,name] of (popupTriggers[key]||[]).entries()){
          await p.getByRole("button",{name}).first().click();
          const dialog=p.locator(".overlay .modal:visible,.modal-backdrop .modal:visible,.modal-backdrop .modal-content:visible").last();
          await dialog.waitFor();
-         await checkMobileLayout(p,"manager-popup-"+key,true);
-         await p.screenshot({path:"visual-review/platforms/"+platform+"-popup-"+key+".png",animations:"disabled"});
-         const cancel=dialog.getByRole("button",{name:"Cancel",exact:true});
+         await checkMobileLayout(p,"manager-popup-"+key+"-"+index,true);
+         await p.screenshot({path:"visual-review/platforms/"+platform+"-popup-"+key+"-"+index+".png",animations:"disabled"});
+         const cancel=dialog.getByRole("button",{name:/^(Cancel|Close)$/});
          if(await cancel.count())await cancel.first().click();else await dialog.locator(".modal-head button").last().click();
          await dialog.waitFor({state:"hidden"});
-         results.push({platform,role,feature:"popup-"+key,status:"functional"});
+         results.push({platform,role,feature:"popup-"+key+"-"+index,status:"functional"});
         }
        }
        results.push({platform,role,feature:key,status:"rendered"});

@@ -56,7 +56,7 @@ try{
    for(const role of ["staff","manager"]){
     const mobile=variant==="mobile";
     const ctx=await browser.newContext({viewport:mobile?{width:390,height:844}:{width:1440,height:900},isMobile:mobile,hasTouch:mobile,serviceWorkers:"block"});
-    let signInCount=0,hasPin=false,disabled=false,serverStock=10,stockReadFailed=false,stockReadCount=0;const unexpected=[],errors=[],rpcCalls=[];
+    let signInCount=0,hasPin=false,disabled=false,serverStock=10,stockReadFailed=false,stockReadCount=0;const unexpected=[],errors=[],rpcCalls=[];let billPosts=0,billSaves=0;const billId="55555555-5555-4555-8555-555555555555";let bill={id:billId,hash:"a".repeat(64),revision:1,status:"needs_verification",payload:{supplier:"CI supplier",invoiceRef:"CI-IMPORT-1",invoiceDate:"2026-12-08",billTotal:100,payment:"",reviewed:false,lines:[{id:"ci-line",name:"CI Imported Cable",brand:"CI",category:"Cable",quantity:2,printedRate:50,gstPercent:0,landedCost:null,sellingPrice:null,confidentialPrice:null,mrp:null,existingId:"",serialized:false,photo:"",photoVerified:false,verified:false}]}};
     const p=await ctx.newPage();p.on("pageerror",e=>errors.push(e.message));
     // Fail-safe isolation: every non-local request is intercepted, no real database,
     // credential, provider, device registration or external notification can be touched.
@@ -86,6 +86,14 @@ try{
       if(name==="verify_own_pin")return json({ok:req.postDataJSON()?.p_pin==="5826",revision:"fixture-r1"});
       if(name==="load_scoped_store_state")return json({state,version:1,storeId:shop});
       if(name==="touch_staff_last_active"||name==="touch_staff_offline_download")return json(null);
+      if(name.includes("purchase_bill_review")){
+       if(role!=="manager")return json({message:"Owner only"},403);
+       const b=req.postDataJSON()||{};
+       if(name==="list_purchase_bill_reviews")return json([{id:bill.id,revision:bill.revision,status:bill.status,supplier:bill.payload.supplier,invoiceRef:bill.payload.invoiceRef,invoiceDate:bill.payload.invoiceDate,total:bill.payload.billTotal,lineCount:bill.payload.lines.length,updatedAt:"2026-12-08T00:00:00Z"}]);
+       if(name==="get_purchase_bill_review")return json(bill);
+       if(name==="save_purchase_bill_review"){assert.equal(b.p_expected_revision,bill.revision);billSaves++;bill={...bill,revision:bill.revision+1,payload:b.p_payload};return json(bill);}
+       if(name==="post_purchase_bill_review"){assert.equal(b.p_revision,bill.revision);assert.equal(bill.payload.reviewed,true);assert.equal(bill.payload.lines[0].landedCost,50);assert.equal(bill.payload.lines[0].sellingPrice,80);assert.equal(bill.payload.lines[0].verified,true);billPosts++;bill={...bill,status:"posted",purchaseId:"66666666-6666-4666-8666-666666666666"};return json({purchaseId:bill.purchaseId,alreadyPosted:false});}
+      }
       // Unimplemented RPCs must fail explicitly; rendered module coverage
       // does not imply its real provider or write path succeeded.
       return json({code:"CI_UNIMPLEMENTED",message:"Synthetic backend does not implement this operation"},503);
@@ -189,6 +197,7 @@ try{
        await nav.getByRole("button",{name:"Add Stock",exact:true}).click();
        await p.getByText(/Add New Item|Add New Product|Add Product/).first().waitFor({timeout:10000});
        assert.equal(await p.getByText(/Original \/ Purchase Price|Confidential Price/,{exact:false}).count(),0,"Staff stock form exposed owner price fields");
+       assert.equal(await p.getByRole("button",{name:/Import purchase bill/i}).count(),0,"Staff received purchase import access");
        await checkMobileLayout(p,"staff-add-stock",true);
        const details=p.locator(".ds-product-editor details.ds-optional-details");
        assert.equal(await details.count(),1,"Optional product tools must remain available");
@@ -234,6 +243,31 @@ try{
        await p.getByRole("button",{name:"Switch to Pro",exact:true}).click();await p.getByTitle("Switch back to Lite Mode").waitFor();
        assert(rpcCalls.includes("verify_own_pin"));
       }
+      await p.getByRole("button",{name:"Open global tool search"}).click();
+      await p.getByRole("textbox",{name:"Find a tool"}).fill("products");
+      await p.locator('[data-command-key="products"]').click();
+      await p.locator('#page[data-current-page="products"]').waitFor();
+      await p.getByRole("button",{name:"Import purchase bill",exact:true}).click();
+      const review=p.getByRole("dialog",{name:"Purchase bill verification"});
+      await review.waitFor();await review.getByRole("button",{name:/CI supplier.*CI-IMPORT-1/}).click();
+      await review.getByText("Verify supplier bill",{exact:true}).waitFor();
+      assert.equal(await review.getByRole("button",{name:"Verify & post purchase"}).isDisabled(),true,"Unverified invoice became postable");
+      assert.equal(billPosts,0);
+      if(mobile)await checkMobileLayout(p,"owner-purchase-review",true);
+      await review.getByLabel("Payment status",{exact:true}).selectOption("Paid Cash");
+      await review.getByLabel("Verified landed cost / unit ₹",{exact:true}).fill("50");
+      await review.getByLabel("Selling price ₹",{exact:true}).fill("80");
+      await review.getByLabel("I have verified this item, quantity, purchase and selling prices.").check();
+      await review.getByLabel("I have checked the original bill, all lines, tax allocation, prices and payment.").check();
+      assert.equal(await review.getByRole("button",{name:"Verify & post purchase"}).isEnabled(),true);
+      await review.getByRole("button",{name:"Save verification draft"}).click();
+      await review.getByText("Draft saved. Stock still unchanged.",{exact:true}).waitFor();assert.equal(billPosts,0);assert.equal(billSaves,1);
+      p.once("dialog",d=>d.accept());await review.getByRole("button",{name:"Verify & post purchase"}).click();
+      await review.getByText("Posted purchase",{exact:true}).waitFor();assert.equal(billPosts,1);assert.equal(await review.getByRole("button",{name:"Verify & post purchase"}).isDisabled(),true);
+      await p.screenshot({path:"visual-review/platforms/"+platform+"-purchase-review.png",animations:"disabled"});
+      await review.getByRole("button",{name:"Close bill verification"}).click();await review.waitFor({state:"detached"});
+      results.push({platform,role,feature:"owner-purchase-review-save-and-post",status:"functional"});
+      console.log("PASS owner purchase review UI: blank prices blocked, draft save no posting, verified posting once; mocked cloud");
       // Actual production-variant UI navigation, not a desktop build
       // merely resized to phone width. Mock data only, no live writes.
       for(const key of modules){

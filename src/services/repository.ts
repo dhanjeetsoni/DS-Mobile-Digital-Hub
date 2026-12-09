@@ -440,6 +440,7 @@ export async function queueOfflineOperation(
   if (!profile?.store_id || operation === "snapshot" || operation === "snapshot_conflict") {emitSyncEvent(QUEUE_WAKE);return operationId;}
 
   try{
+  // Preserve account-change failures: never report another account’s queued sale as successful.
   await assertReplayScope(profile);
   const { error } = await supabase.from("sync_queue").upsert({
     store_id: profile.store_id,
@@ -456,8 +457,7 @@ export async function queueOfflineOperation(
   }, { onConflict: "store_id,operation_id", ignoreDuplicates: true });
 
   if (error) console.warn("Cloud sync queue unavailable; operation remains local", error);
-  }catch(error){console.warn("Cloud queue upload deferred; scoped operation remains local",error);}
-  finally{emitSyncEvent(QUEUE_WAKE);}
+  }finally{emitSyncEvent(QUEUE_WAKE);}
   return operationId;
 }
 

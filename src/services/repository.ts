@@ -602,9 +602,10 @@ async function processOperation(row: any, storeId: string) {
     });
     if (resolveError) throw resolveError;
 
-    const { data: movementId, error } = await supabase.rpc("atomic_apply_stock_adjustment", {
+    const { data: movementId, error } = await supabase.rpc("atomic_apply_stock_adjustment_checked", {
       p_store_id: storeId,
       p_product_id: realProductId,
+      p_expected_stock:adj.expectedStock??adj.stockQty??null,
       p_delta: adj.delta,
       p_reason: adj.reason || null,
       p_idempotency_key: row.operation_id,
@@ -887,7 +888,8 @@ async function flushOfflineQueueInner() {
       }
     }catch(err:any){
       failed++;
-      await markSync(row.id,{status:"failed",last_error:String(err?.message||err)},profile,lease);
+      const message=String(err?.message||err);
+      await markSync(row.id,{status:/STOCK_CHANGED|LOCAL_STOCK_REVIEW_REQUIRED/.test(message)?"abandoned":"failed",last_error:message},profile,lease);
     }
   }
   return { processed, failed };

@@ -20,3 +20,5 @@ it("coalesces multiple pending sales conservatively and ignores other devices an
 });
 
 it("a renamed SKU or changed client alias cannot hide a confirmed available product",()=>{const first=reconcileStockRead(emptyStockView(scope),{p:7,[skuStockKey("SKU")]:7},{},scope);const renamed=reconcileStockRead(first,{p:12,[skuStockKey("NEW")]:12},{},scope);expect(availableStock(p,renamed,scope)).toBe(12);const remapped=reconcileStockRead(first,{newId:4,[skuStockKey("SKU")]:4},{},scope);expect(availableStock(p,remapped,scope)).toBe(4);});
+
+it("offline negative adjustment reserves stock but unconfirmed increases never create sellable units",()=>{const row=(delta:number)=>({operation:"stock_adjustment",payload:{deviceId:"d",payload:{adjustment:{productId:"p",expectedStock:10,delta}}}});expect(pendingSaleCaps([row(-3),row(5)],"d")).toEqual({p:7});});

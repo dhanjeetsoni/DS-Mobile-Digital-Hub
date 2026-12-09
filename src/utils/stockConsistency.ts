@@ -23,8 +23,15 @@ export function combineStockCaps(a:QtyMap,b:QtyMap):QtyMap{
 export function pendingSaleCaps(rows:readonly {operation:string;payload:any}[],deviceId:string):QtyMap{
  let caps:QtyMap={};
  for(const row of rows){
-  if(row.operation!=="sale"||row.payload?.deviceId!==deviceId)continue;
-  const payload=row.payload?.payload;const items=(payload?.sale||payload)?.items;
+  if(row.payload?.deviceId!==deviceId)continue;
+  const payload=row.payload?.payload;
+  if(row.operation==="stock_adjustment"){
+   const adj=payload?.adjustment||payload;
+   const before=adj?.expectedStock??adj?.stockQty;
+   if(typeof adj?.productId==="string"&&valid(before)&&typeof adj.delta==="number"&&Number.isFinite(adj.delta)&&adj.delta<0){const after=Math.max(0,before+adj.delta);const next:QtyMap={[adj.productId]:after};if(adj.sku)next[skuStockKey(adj.sku)]=after;caps=combineStockCaps(caps,next);}
+   continue;
+  }
+  if(row.operation!=="sale")continue;const items=(payload?.sale||payload)?.items;
   if(!Array.isArray(items))continue;
   for(const item of items){
    if(item?.isService||typeof item?.productId!=="string")continue;

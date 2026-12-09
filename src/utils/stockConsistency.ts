@@ -1,8 +1,8 @@
 type QtyMap=Record<string,number>;
 type StockProduct={id:string;sku?:string|null;stock:number};
-export type StockView={scope:string;stock:QtyMap;caps:QtyMap};
+export type StockView={scope:string;stock:QtyMap;caps:QtyMap;missing:string[]};
 export const skuStockKey=(sku:string)=>"\u0000sku:"+sku;
-export const emptyStockView=(scope=""):StockView=>({scope,stock:{},caps:{}});
+export const emptyStockView=(scope=""):StockView=>({scope,stock:{},caps:{},missing:[]});
 const valid=(n:unknown):n is number=>typeof n==="number"&&Number.isFinite(n)&&n>=0;
 export function availableStock(p:StockProduct,view:StockView,scope:string):number{
  const local=valid(p.stock)?p.stock:0;
@@ -10,9 +10,10 @@ export function availableStock(p:StockProduct,view:StockView,scope:string):numbe
  const keys=[p.id,...(p.sku?[skuStockKey(p.sku)]:[])];
  const authoritative=keys.map(k=>view.stock[k]).filter(valid);
  const caps=keys.map(k=>view.caps[k]).filter(valid);
- // Prefer current SKU if a previously deleted client alias has a tombstone.
- const server=p.sku&&valid(view.stock[skuStockKey(p.sku)])?view.stock[skuStockKey(p.sku)]:authoritative[0];
- return Math.min(server??local,...caps);
+ // Known current IDs take precedence over deleted aliases. A previously
+ // confirmed missing product cannot fall back to a stale positive blob.
+ const server=authoritative.length?Math.min(...authoritative):keys.some(k=>view.missing.includes(k))?0:local;
+ return Math.min(server,...caps);
 }
 export function combineStockCaps(a:QtyMap,b:QtyMap):QtyMap{
  const out={...a};
@@ -40,18 +41,18 @@ export function pendingSaleCaps(rows:readonly {operation:string;payload:any}[],d
 // stays until the local operation is durably removed after server replay.
 export function reconcileStockRead(previous:StockView,fresh:QtyMap,pending:QtyMap,scope:string):StockView{
  const stock={...fresh};
- if(previous.scope===scope)for(const k of Object.keys(previous.stock))if(!Object.prototype.hasOwnProperty.call(stock,k))stock[k]=0;
- return {scope,stock,caps:pending};
+ const missing=previous.scope===scope?[...new Set([...previous.missing,...Object.keys(previous.stock)])].filter(k=>!Object.prototype.hasOwnProperty.call(stock,k)):[];
+ return {scope,stock,caps:pending,missing};
 }
 export function readScopedStock(scope:string):StockView{
  if(!scope)return emptyStockView();
  try{
   const value=JSON.parse(localStorage.getItem("dsmdh-confirmed-stock-v1:"+scope)||"null");
   if(value?.scope!==scope||!value.stock||typeof value.stock!=="object"||Array.isArray(value.stock))return emptyStockView(scope);
-  return {scope,stock:Object.fromEntries(Object.entries(value.stock).filter(([,v])=>valid(v))) as QtyMap,caps:{}};
+  return {scope,stock:Object.fromEntries(Object.entries(value.stock).filter(([,v])=>valid(v))) as QtyMap,caps:{},missing:Array.isArray(value.missing)?value.missing.filter((k:unknown)=>typeof k==="string"):[]};
  }catch{return emptyStockView(scope);}
 }
 export function cacheScopedStock(view:StockView){
  if(!view.scope)return;
- try{localStorage.setItem("dsmdh-confirmed-stock-v1:"+view.scope,JSON.stringify({scope:view.scope,stock:view.stock}));}catch{/* durable queue and existing scoped cache remain authoritative offline */}
+ try{localStorage.setItem("dsmdh-confirmed-stock-v1:"+view.scope,JSON.stringify({scope:view.scope,stock:view.stock,missing:view.missing}));}catch{/* durable queue and existing scoped cache remain authoritative offline */}
 }

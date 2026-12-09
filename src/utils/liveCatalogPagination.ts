@@ -17,7 +17,7 @@ export function stockMapFromRows(rows:{id:string;client_id?:string|null;sku?:str
  const result:Record<string,number>=Object.create(null);
  for(const row of rows){
   const n=Number(row.stock_qty);
-  if(row.stock_qty==null||!Number.isFinite(n))throw Error("Invalid live stock quantity");
+  if(row.stock_qty==null||!Number.isFinite(n)||n<0)throw Error("Invalid live stock quantity");
   result[row.id]=n;
   if(row.client_id)result[row.client_id]=n;
   if(row.sku)result["\u0000sku:"+row.sku]=n;

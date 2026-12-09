@@ -1332,7 +1332,9 @@ export default function App() {
     window.addEventListener("online",invalidate);window.addEventListener("offline",invalidate);
     window.addEventListener("focus",resume);document.addEventListener("visibilitychange",resume);
     window.addEventListener(QUEUE_CHANGED,invalidate);window.addEventListener(STATE_DIRTY,invalidate);
-    const interval=window.setInterval(()=>{if(!document.hidden&&navigator.onLine)wake();},5000);
+    // Large stores avoid repeatedly scanning tens of thousands of rows on a short interval.
+    let lastPoll=0;
+    const interval=window.setInterval(()=>{const delay=dbRef.current.products.length>1000?15000:5000;if(!document.hidden&&navigator.onLine&&Date.now()-lastPoll>=delay){lastPoll=Date.now();wake();}},5000);
     wake();
     return()=>{active=false;stockEpoch.current++;pump.stop();window.clearTimeout(timer);window.clearInterval(interval);window.removeEventListener("online",invalidate);window.removeEventListener("offline",invalidate);window.removeEventListener("focus",resume);document.removeEventListener("visibilitychange",resume);window.removeEventListener(QUEUE_CHANGED,invalidate);window.removeEventListener(STATE_DIRTY,invalidate);supabase.removeChannel(stockChannel);};
   },[cloudReady,stockScope]);
@@ -2181,6 +2183,7 @@ export default function App() {
     const subtotal = cart.reduce((a, i) => a + i.price * i.qty, 0);
     if(!Number.isFinite(subtotal)||!Number.isFinite(cartDiscount)||cartDiscount<0||cartDiscount>subtotal){showToast("Invalid bill amount or discount.","red");return;}
     const { taxAmount, total } = computeSaleTotals(subtotal, cartDiscount, db.settings.gstEnabled, db.settings.gstPercent);
+    const checkoutScope=cloudBaseRef.current;
     const checkoutBase:Database=structuredClone(dbRef.current);
     const workingDb: Database = structuredClone(checkoutBase);
     const idempotencyKey = crypto.randomUUID();
@@ -2505,19 +2508,25 @@ export default function App() {
       createdAt: new Date().toISOString(),
     };
 
+    workingDb.sales.push(saleRecord);
+    // An account change while awaiting the server must not publish the sale
+    // into another store or account. Preserve scoped recovery instead.
+    if(checkoutScope?!scopeMatches(cloudBaseRef.current,checkoutScope):!!cloudBaseRef.current){
+      if(checkoutScope)try{await archiveSnapshotRecovery({scope:{profileId:checkoutScope.profileId,storeId:checkoutScope.storeId},base:checkoutBase,local:workingDb,version:checkoutScope.version,conflicts:["checkout-account-changed"]});}catch(error){console.warn("Checkout recovery requires review",error);}
+      showToast("Account changed. Verify the original invoice before retrying.","amber");return;
+    }
     // Only enqueue customer metadata after sale commit or safe offline queueing.
     if(customerId&&!db.customers.some(c=>c.id===customerId)){
       const cust=workingDb.customers.find(c=>c.id===customerId);
       if(cust)void queueOfflineOperation("customer","customers",{kind:"upsert",customer:{id:cust.id,name:cust.name,phone:cust.phone,address:cust.address,openingDue:dueAmount}}).catch(()=>{});
     }
-    workingDb.sales.push(saleRecord);
     if(stockScope&&stockViewRef.current.scope===stockScope){stockEpoch.current++;publishStock({...stockViewRef.current,caps:combineStockCaps(stockViewRef.current.caps,saleCaps)});}
     // A cloud response may arrive while checkout awaits the atomic RPC. Never
     // overwrite unrelated changes with the pre-checkout clone.
     const mergedCheckout=mergeStoreState(checkoutBase,workingDb,dbRef.current);
     if(mergedCheckout.conflicts.length){
       const scope=cloudBaseRef.current;
-      if(scope){await archiveSnapshotRecovery({scope:{profileId:scope.profileId,storeId:scope.storeId},base:checkoutBase,local:workingDb,version:scope.version,conflicts:mergedCheckout.conflicts});snapshotReviewRef.current=true;setCloudStatus("sync-error");}
+      if(scope){try{await archiveSnapshotRecovery({scope:{profileId:scope.profileId,storeId:scope.storeId},base:checkoutBase,local:workingDb,version:scope.version,conflicts:mergedCheckout.conflicts});}catch(error){console.warn("Concurrent checkout recovery write failed",error);}if(!scopeMatches(cloudBaseRef.current,scope))return;snapshotReviewRef.current=true;setCloudStatus("sync-error");}
       // Preserve the committed sale in the current view without inventing a
       // conflicting stock/FIFO history. The recovery copy keeps all local edits.
       const latest=dbRef.current;

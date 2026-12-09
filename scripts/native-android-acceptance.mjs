@@ -8,7 +8,9 @@ const results=[];
 const navSource=readFileSync("src/components/Sidebar.tsx","utf8");
 const modules=[...navSource.matchAll(/\{\s*key:\s*"([^"]+)",\s*label:\s*"([^"]+)"/g)].map(m=>m[1]);
 mkdirSync("visual-review/platforms",{recursive:true});
-const state={products:[],settings:{shopName:"CI Synthetic Shop",setupWizardDismissed:true}};
+const stockProbe={id:"ci-stock-local",sku:"CI-STOCK-SYNC",name:"CI Stock Sync Probe",brand:"CI",category:"Chargers & Cables",stock:10,minStock:1,purchasePrice:5,sellingPrice:20,pendingCost:false,photo:"",compatibleModels:[],units:[],warrantyEnabled:false,warrantyMonths:0,requireCustomerDetails:false,createdAt:"2026-01-01",updatedAt:"2026-01-01"};
+const state={products:[stockProbe],settings:{shopName:"CI Synthetic Shop",setupWizardDismissed:true}};
+const stockServerId="44444444-4444-4444-8444-444444444444";
 const token=role=>["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",Buffer.from(JSON.stringify({sub:ids[role],aud:"authenticated",role:"authenticated",exp:Math.floor(Date.now()/1000)+3600})).toString("base64url"),"ci-only-signature"].join(".");
 const user=role=>({id:ids[role],aud:"authenticated",role:"authenticated",email:role+"@staff.dsmdh.internal",app_metadata:{provider:"email",providers:["email"]},user_metadata:{},created_at:"2026-01-01T00:00:00Z"});
 const profile=(role,enabled=true)=>({id:ids[role],email:user(role).email,full_name:"CI "+role,staff_name:"CI "+role,staff_login_id:role,store_id:shop,role,access_enabled:enabled,access_mode:"no_restriction",access_expires_at:null,access_granted_at:null,visibility_from:null,force_logout_at:null});
@@ -87,7 +89,7 @@ for(const role of ["staff","manager"]){
   assert(ctx&&p,"Native WebView app page missing after startup wait");
   const url=new URL(p.url()).origin;
   assert(/^https?:\/\/(tauri\.localhost|localhost)(:\d+)?$/.test(url),"Unexpected native origin "+url);
-    let signInCount=0,hasPin=false,disabled=false;const unexpected=[],errors=[],rpcCalls=[];
+    let signInCount=0,hasPin=false,disabled=false,serverStock=10,stockReadFailed=false,stockReadCount=0;const unexpected=[],errors=[],rpcCalls=[];
     p.on("pageerror",e=>errors.push(e.message));
     // Fail-safe isolation: every non-local request is intercepted, no real database,
     // credential, provider, device registration or external notification can be touched.
@@ -121,6 +123,11 @@ for(const role of ["staff","manager"]){
       // does not imply its real provider or write path succeeded.
       return json({code:"CI_UNIMPLEMENTED",message:"Synthetic backend does not implement this operation"},503);
      }
+     if(u.pathname==="/rest/v1/products_staff_view"&&req.method()==="GET"){
+      if(u.searchParams.has("id")&&u.searchParams.get("id").startsWith("gt."))return json([]);
+      if((u.searchParams.get("select")||"").includes("stock_qty")){stockReadCount++;if(stockReadFailed)return json({message:"CI transient stock read failure"},503);}
+      return json([{id:stockServerId,client_id:stockProbe.id,sku:stockProbe.sku,model:stockProbe.name,brand:stockProbe.brand,category:stockProbe.category,stock_qty:serverStock,min_stock:1,selling_price:20,mrp:null}]);
+     }
      if(u.pathname.startsWith("/rest/v1/")&&req.method()==="GET")return json([]);
      if(u.pathname.startsWith("/functions/v1/"))return json({error:"External providers disabled in fixture"},503);
      unexpected.push(req.method()+" "+u.pathname);return json({error:"Unexpected fixture request"},503);
@@ -142,6 +149,23 @@ for(const role of ["staff","manager"]){
      await p.getByRole("textbox",{name:"Find a tool"}).fill("sell");
      await p.locator('[data-command-key="sell"]').click();
      await p.locator('#page[data-current-page="sell"]').waitFor();
+     // Backend changes without delivering a WebSocket event. The state blob
+     // intentionally stays at 10 throughout: it must never resurrect stock.
+     const stockCard=p.locator(".seller-product").filter({hasText:stockProbe.name});
+     await stockCard.getByText("10",{exact:true}).waitFor();
+     serverStock=7;await p.evaluate(()=>window.dispatchEvent(new Event("focus")));
+     await stockCard.getByText("7",{exact:true}).waitFor({timeout:15000});
+     stockReadFailed=true;const beforeRead=stockReadCount;await p.evaluate(()=>window.dispatchEvent(new Event("focus")));
+     for(let i=0;i<30&&stockReadCount===beforeRead;i++)await new Promise(r=>setTimeout(r,100));
+     assert(stockReadCount>beforeRead,"Stock refresh did not attempt a read");
+     assert.equal(await stockCard.getByText("7",{exact:true}).count(),1,"Failed read resurrected stale stock");
+     stockReadFailed=false;serverStock=0;
+     // Do not dispatch focus here: periodic reconciliation must recover a missed event.
+     await stockCard.waitFor({state:"detached",timeout:20000});
+     serverStock=12;await p.evaluate(()=>window.dispatchEvent(new Event("online")));
+     await stockCard.getByText("12",{exact:true}).waitFor({timeout:15000});
+     results.push({platform,role,feature:"cross-device-stock-reconciliation",status:"functional"});
+     console.log("PASS authoritative stock 10→7→0→12 with stale snapshot and missed events "+platform+"/"+role);
      await p.getByRole("button",{name:"+ Custom Service",exact:true}).click();
      const service=p.getByRole("dialog",{name:"Quick Miscellany & Service Key"});
      if(mobile)await checkMobileLayout(p,role+"-quick-service",true);

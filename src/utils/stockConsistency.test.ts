@@ -18,3 +18,5 @@ it("coalesces multiple pending sales conservatively and ignores other devices an
  expect(pendingSaleCaps([row("d",[{productId:"p",qty:2,stockAfterSale:8}]),row("d",[{productId:"p",qty:3,stockAfterSale:5}]),row("other",[{productId:"p",qty:5,stockAfterSale:0}]),row("d",[{productId:"p",isService:true,stockAfterSale:0}])],"d")).toEqual({p:5});
  expect(combineStockCaps({p:5},{p:7})).toEqual({p:5});
 });
+
+it("a renamed SKU or changed client alias cannot hide a confirmed available product",()=>{const first=reconcileStockRead(emptyStockView(scope),{p:7,[skuStockKey("SKU")]:7},{},scope);const renamed=reconcileStockRead(first,{p:12,[skuStockKey("NEW")]:12},{},scope);expect(availableStock(p,renamed,scope)).toBe(12);const remapped=reconcileStockRead(first,{newId:4,[skuStockKey("SKU")]:4},{},scope);expect(availableStock(p,remapped,scope)).toBe(4);});

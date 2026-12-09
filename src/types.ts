@@ -567,6 +567,10 @@ export interface DailyGallaClosing {
   cashXeroxTotal: number;
   cashRepairCollected: number;
   cashExtraIncome?: number;
+  cashOtherIn?: number;
+  cashOtherOut?: number;
+  scope?: "shop" | "counter";
+  reviewExceptions?: string[];
   cashExpensesPaid: number;
   cashSupplierPaid: number;
   cashRefundsPaid: number;
@@ -577,7 +581,7 @@ export interface DailyGallaClosing {
   expectedOnlinePayment: number;
   onlineDiff: number;
   denominations?: { [key: string]: number };
-  status: "Closed & Verified";
+  status: "Closed & Verified" | "Closed with exceptions";
   notes?: string;
 }
 

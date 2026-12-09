@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {buildDayBusinessReview,paymentChannel} from "./dayBusinessReview";
+import {buildDayBusinessReview,paymentChannel,gallaRecordedAmounts} from "./dayBusinessReview";
 import type {Database} from "../types";
 const date="2026-12-09";
 const make=(patch:Partial<Database>={})=>({settings:{openingCashDefault:100},sales:[],returns:[],exchanges:[],jobs:[],xeroxEntries:[],customers:[],suppliers:[],purchases:[],supplierPayments:[],expenses:{shop:[],other:[],personal:[]},extraIncome:[],lenderTransactions:[],products:[],gallaClosings:[],...patch} as unknown as Database);
@@ -12,3 +12,6 @@ describe("daily business review",()=>{
  it("keeps khata recoveries and loan principal out of profit",()=>{const r=buildDayBusinessReview(make({customers:[{id:"c",name:"C",totalDue:120,payments:[{date,amount:50,method:"Cash"}]}] as any,supplierPayments:[{date,amount:60,method:"UPI"}] as any,lenderTransactions:[{date,type:"Additional Principal Taken",amount:500,method:"Cash"},{date,type:"Interest Paid",amount:15,method:"Cash"}] as any}),date);expect(r.netProfit).toBe(-15);expect(r.totalIn).toBe(550);expect(r.totalOut).toBe(75);expect(r.customerDue).toBe(120);});
  it("classifies actual cash refund label",()=>{expect(paymentChannel("Cash (From Counter Galla)")).toBe("cash");expect(paymentChannel("Paid Online")).toBe("online");expect(paymentChannel("Credit")).toBe("unallocated");});
 });
+
+it("reconciles cash repair advance, online delivery and loan movements using the same engine",()=>{const r=buildDayBusinessReview(make({jobs:[{receivedDate:date,status:"Delivered",advance:50,advancePaymentMethod:"Cash",deliveredDate:date,finalCharge:300,partsCostTotal:80,deliveryPaymentMethod:"UPI"}] as any,lenderTransactions:[{date,type:"Additional Principal Taken",amount:500,method:"Cash"},{date,type:"Principal Repayment",amount:40,method:"Cash"}] as any}),date);const g=gallaRecordedAmounts(r);expect(g.cashRepairs).toBe(50);expect(g.cashOtherIn).toBe(500);expect(g.cashOtherOut).toBe(40);expect(g.expectedOnline).toBe(250);expect(g.totalCashIn).toBe(550);expect(r.expectedCash).toBe(610);});
+it("does not count store credit as a money refund; period includes both dates",()=>{const r=buildDayBusinessReview(make({sales:[{...sale,date:"2026-12-08"},sale] as any,returns:[{date,subtotalRefund:100,settlementAmount:100,refundMethod:"Store Credit",items:[]}] as any}),"2026-12-08",date);expect(r.turnover).toBe(1900);expect(r.totalOut).toBe(0);expect(r.sales.length).toBe(2);});

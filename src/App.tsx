@@ -6244,11 +6244,12 @@ export default function App() {
       {isGallaModalOpen && (
         <DailyGallaModal
           db={db}
+          completeLedger={ownerMode&&!isStaffIdentity}
           onClose={() => setIsGallaModalOpen(false)}
           onOpenPettyCash={() => setIsPettyCashModalOpen(true)}
           onSaveGalla={(g) => {
             saveState({ ...db });
-            showToast("Daily Galla verified and closed!", "green");
+            showToast(g.status==="Closed & Verified"?"Daily Galla verified and closed!":"Galla saved with reconciliation exceptions.",g.status==="Closed & Verified"?"green":"amber");
           }}
         />
       )}

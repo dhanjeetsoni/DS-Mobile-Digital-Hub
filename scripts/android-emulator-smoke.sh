@@ -17,8 +17,22 @@ collect_diagnostics() {
 trap collect_diagnostics EXIT
 adb wait-for-device
 adb shell input keyevent 82 || true
+baseline="${4:-}"
+if [ -n "$baseline" ]; then
+  old="$(find "$baseline" -type f -name '*universal*.apk' | sort | head -n1)"
+  test -n "$old"
+  adb install -r "$old" | tee "$out/baseline-install.txt"
+  grep -q Success "$out/baseline-install.txt"
+  oldcode="$(adb shell dumpsys package "$package" | sed -nE 's/^[[:space:]]*versionCode=([0-9]+).*/\1/p' | head -n1)"
+  [[ "$oldcode" =~ ^[0-9]+$ ]]
+fi
 adb install -r "$apk" | tee "$out/install.txt"
 grep -q 'Success' "$out/install.txt"
+if [ -n "$baseline" ]; then
+  newcode="$(adb shell dumpsys package "$package" | sed -nE 's/^[[:space:]]*versionCode=([0-9]+).*/\1/p' | head -n1)"
+  [[ "$newcode" =~ ^[0-9]+$ ]] && test "$newcode" -gt "$oldcode"
+  printf '{"samePackageUpgrade":true,"previousVersionCode":%s,"newVersionCode":%s,"scope":"OS install over signed prior APK; not OTA provider verification"}\n' "$oldcode" "$newcode" > "$out/upgrade-verification.json"
+fi
 adb shell pm clear "$package" | tee "$out/clear.txt"
 grep -q 'Success' "$out/clear.txt"
 adb logcat -c

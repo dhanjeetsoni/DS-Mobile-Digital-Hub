@@ -488,11 +488,25 @@ jobs:
       matrix:
         variant: [mobile, staff, owner]
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     permissions:
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v6
+      - name: Validate previous signed unified APK provenance for this release candidate
+        if: github.ref_name == 'hardening/production-reliability-role-builds-20261209' && matrix.variant == 'mobile'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/48252330195" | jq -e '.head_sha == "b0490eb2742e38412baf36f7fb7182e61d440d98" and .conclusion == "success"'
+      - uses: actions/download-artifact@v7
+        if: github.ref_name == 'hardening/production-reliability-role-builds-20261209' && matrix.variant == 'mobile'
+        with:
+          name: mobile-android-apk
+          path: previous-apk
+          run-id: 48252330195
+          github-token: ${{ github.token }}
       - uses: actions/download-artifact@v7
         with:
           name: ${{ matrix.variant }}-android-apk
@@ -509,7 +523,7 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: bash scripts/android-emulator-smoke.sh emulator-apk android-runtime-review "${{ matrix.variant }}"
+          script: bash scripts/android-emulator-smoke.sh emulator-apk android-runtime-review "${{ matrix.variant }}" "${{ github.ref_name == 'hardening/production-reliability-role-builds-20261209' && matrix.variant == 'mobile' && 'previous-apk' || '' }}"
       - uses: actions/upload-artifact@v6
         if: always()
         with:

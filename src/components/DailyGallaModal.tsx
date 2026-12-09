@@ -196,7 +196,7 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
         {isSaved && savedRecord ? (
           <div id="print-area">
             <div className="invoice-paper" style={{ padding: "24px" }}>
-              <div className="status-strip ok">DAILY GALLA CLOSING VOUCHER</div>
+              <div className="jam-invoice-devotion">॥ जय माता दी ॥</div><div className="status-strip ok">DAILY GALLA CLOSING VOUCHER</div>
               <div style={{ display: "flex", justifyContent: "space-between", borderBottom: "1px solid var(--line)", paddingBottom: "12px", marginTop: "12px" }}>
                 <div>
                   <h2 style={{ margin: 0, color: "var(--navy)" }}>{db.settings.shopName}</h2>

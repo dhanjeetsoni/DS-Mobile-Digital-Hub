@@ -3115,6 +3115,7 @@ export default function App() {
 
         return (
           <div>
+            <div className="jam-shop-banner"><img src="./jai-ambey-portrait.webp" alt="Mata Rani" width="96" height="80"/><div><span>॥ जय माता दी ॥</span><strong>{db.settings.shopName}</strong><small>जय अम्बे मोबाइल्स एवं इलेक्ट्रॉनिक्स</small></div></div>
             <RetailHero kind="dashboard" title="Your shop, at a glance" subtitle="Billing, inventory and everyday counter operations in one workspace." detail={`${todaySales.length} bills today · ${lowStock.length} low-stock items`} onPrimary={()=>setCurrentPage("sell")} primaryLabel="Start a bill" onSecondary={()=>setCurrentPage("products")} secondaryLabel="Browse stock"/>
             <PersonalizedMetrics key={(cloudProfile?.id||"local")+":"+String(ownerMode)} scope={(cloudProfile?.id||"local")+":"+String(ownerMode)} metrics={[
               {id:"sales",label:"Today's Total Sales",value:inr(todayNetSales),caption:todaySales.length+" bills today",className:"blue"},

@@ -2,6 +2,7 @@ import {chromium} from "playwright";
 import {execFileSync,spawn} from "node:child_process";
 import {mkdirSync,writeFileSync,readFileSync,rmSync} from "node:fs";
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
 const host="https://dsmdh-ci.invalid",shop="11111111-1111-4111-8111-111111111111";
 const ids={manager:"22222222-2222-4222-8222-222222222222",staff:"33333333-3333-4333-8333-333333333333"};
 const results=[];
@@ -56,7 +57,7 @@ try{
    for(const role of ["staff","manager"]){
     const mobile=variant==="mobile";
     const ctx=await browser.newContext({viewport:mobile?{width:390,height:844}:{width:1440,height:900},isMobile:mobile,hasTouch:mobile,serviceWorkers:"block"});
-    let signInCount=0,hasPin=false,disabled=false,serverStock=10,stockReadFailed=false,stockReadCount=0;const unexpected=[],errors=[],rpcCalls=[];let billPosts=0,billSaves=0;const billId="55555555-5555-4555-8555-555555555555";let bill={id:billId,hash:"a".repeat(64),revision:1,status:"needs_verification",payload:{supplier:"CI supplier",invoiceRef:"CI-IMPORT-1",invoiceDate:"2026-12-08",billTotal:100,payment:"",reviewed:false,lines:[{id:"ci-line",name:"CI Imported Cable",brand:"CI",category:"Cable",quantity:2,printedRate:50,gstPercent:0,landedCost:null,sellingPrice:null,confidentialPrice:null,mrp:null,existingId:"",serialized:false,photo:"",photoVerified:false,verified:false}]}};
+    let signInCount=0,hasPin=false,disabled=false,serverStock=10,stockReadFailed=false,stockReadCount=0;const unexpected=[],errors=[],rpcCalls=[];let billPosts=0,billSaves=0,archiveUploads=0;let archiveBytes=null;let archiveHash="";const billId="55555555-5555-4555-8555-555555555555";let bill={id:billId,hash:"a".repeat(64),revision:1,status:"needs_verification",payload:{supplier:"CI supplier",invoiceRef:"CI-IMPORT-1",invoiceDate:"2026-12-08",billTotal:100,payment:"",reviewed:false,lines:[{id:"ci-line",name:"CI Imported Cable",brand:"CI",category:"Cable",quantity:2,printedRate:50,gstPercent:0,landedCost:null,sellingPrice:null,confidentialPrice:null,mrp:null,existingId:"",serialized:false,photo:"",photoVerified:false,verified:false}]}};
     const p=await ctx.newPage();p.on("pageerror",e=>errors.push(e.message));
     // Fail-safe isolation: every non-local request is intercepted, no real database,
     // credential, provider, device registration or external notification can be touched.
@@ -91,7 +92,7 @@ try{
        const b=req.postDataJSON()||{};
        if(name==="list_purchase_bill_reviews")return json([{id:bill.id,revision:bill.revision,status:bill.status,supplier:bill.payload.supplier,invoiceRef:bill.payload.invoiceRef,invoiceDate:bill.payload.invoiceDate,total:bill.payload.billTotal,lineCount:bill.payload.lines.length,updatedAt:"2026-12-08T00:00:00Z"}]);
        if(name==="get_purchase_bill_review")return json(bill);
-       if(name==="save_purchase_bill_review"){assert.equal(b.p_expected_revision,bill.revision);billSaves++;bill={...bill,revision:bill.revision+1,payload:b.p_payload};return json(bill);}
+       if(name==="save_purchase_bill_review"){billSaves++;if(b.p_id===null){assert.equal(b.p_hash,archiveHash);bill={id:billId,hash:b.p_hash,revision:1,status:"needs_verification",payload:b.p_payload};}else{assert.equal(b.p_expected_revision,bill.revision);bill={...bill,revision:bill.revision+1,payload:b.p_payload};}return json(bill);}
        if(name==="post_purchase_bill_review"){assert.equal(b.p_revision,bill.revision);assert.equal(bill.payload.reviewed,true);assert.equal(bill.payload.lines[0].landedCost,50);assert.equal(bill.payload.lines[0].sellingPrice,80);assert.equal(bill.payload.lines[0].verified,true);billPosts++;bill={...bill,status:"posted",purchaseId:"66666666-6666-4666-8666-666666666666"};return json({purchaseId:bill.purchaseId,alreadyPosted:false});}
       }
       // Unimplemented RPCs must fail explicitly; rendered module coverage
@@ -104,6 +105,17 @@ try{
       return json([{id:stockServerId,client_id:stockProbe.id,sku:stockProbe.sku,model:stockProbe.name,brand:stockProbe.brand,category:stockProbe.category,stock_qty:serverStock,min_stock:1,selling_price:20,mrp:null}]);
      }
      if(u.pathname.startsWith("/rest/v1/")&&req.method()==="GET")return json([]);
+     if(u.pathname.includes("/storage/v1/object/")&&u.pathname.includes("/purchase-bill-originals/")){
+      if(role!=="manager")return json({message:"Owner only"},403);
+      if(!archiveBytes||!u.pathname.endsWith("/"+shop+"/"+billId+"/"+archiveHash))return json({message:"Original missing"},404);
+      if(req.method()==="POST"){archiveUploads++;return json({Key:"purchase-bill-originals/"+shop+"/"+billId+"/"+archiveHash});}
+      if(req.method()==="GET"&&archiveUploads>0)return route.fulfill({status:200,headers:{...headers,"content-type":"image/png"},body:archiveBytes});
+      return json({message:"Original missing"},404);
+     }
+     if(u.pathname==="/functions/v1/ai-gateway/ocr-purchase-invoice"&&role==="manager"){
+      assert.equal(req.postDataJSON()?.image?.startsWith("data:image/png;base64,"),true);
+      return json({success:true,data:{supplier:"CI archive supplier",invoiceRef:"CI-ARCHIVE-2",invoiceDate:"2026-12-08",total:100,lines:[{name:"CI Screenshot Product",brand:"CI",category:"Cable",quantity:2,unitPrice:50,gstPercent:0,photoBox:{x:0.1,y:0.1,width:0.4,height:0.4}}]}});
+     }
      if(u.pathname.startsWith("/functions/v1/"))return json({error:"External providers disabled in fixture"},503);
      unexpected.push(req.method()+" "+u.pathname);return json({error:"Unexpected fixture request"},503);
     };
@@ -300,7 +312,21 @@ try{
       p.once("dialog",d=>d.accept());await review.getByRole("button",{name:"Verify & post purchase"}).click();
       await review.getByText("Posted purchase",{exact:true}).waitFor();assert.equal(billPosts,1);assert.equal(await review.getByRole("button",{name:"Verify & post purchase"}).isDisabled(),true);
       await p.screenshot({path:"visual-review/platforms/"+platform+"-purchase-review.png",animations:"disabled"});
+      // Actual image input and crop, with mocked OCR and private object API.
+      const png=await p.evaluate(()=>{const c=document.createElement("canvas");c.width=120;c.height=120;const x=c.getContext("2d");x.fillStyle="#ffffff";x.fillRect(0,0,120,120);x.fillStyle="#003377";x.fillRect(12,12,48,48);return c.toDataURL("image/png").split(",")[1];});
+      archiveBytes=Buffer.from(png,"base64");archiveHash=createHash("sha256").update(archiveBytes).digest("hex");
+      await review.getByLabel(/I am authorized to send this invoice image/).check();
+      await review.getByLabel("Upload purchase bill screenshot",{exact:true}).setInputFiles({name:"ci-original.png",mimeType:"image/png",buffer:archiveBytes});
+      await review.getByText("Original saved privately in cloud",{exact:true}).waitFor({timeout:30000});
+      assert.equal(archiveUploads,1);assert.equal(bill.hash,archiveHash);assert.equal(bill.status,"needs_verification");assert.equal(bill.payload.lines[0].sellingPrice,null);assert.equal(bill.payload.lines[0].landedCost,null);assert.match(bill.payload.lines[0].photo,/^data:image\/jpeg;base64,/);assert.equal(billPosts,1);
       await review.getByRole("button",{name:"Close bill verification"}).click();await review.waitFor({state:"detached"});
+      await p.getByRole("button",{name:"Import purchase bill",exact:true}).click();await review.waitFor();
+      await review.getByRole("button",{name:/CI archive supplier.*CI-ARCHIVE-2/}).click();
+      await review.getByText("Original saved privately in cloud",{exact:true}).waitFor({timeout:30000});
+      assert.equal(await review.getByRole("button",{name:"Verify & post purchase"}).isDisabled(),true);
+      await review.getByRole("button",{name:"Close bill verification"}).click();await review.waitFor({state:"detached"});
+      results.push({platform,role,feature:"bill-image-upload-ocr-crop-private-archive-reopen",status:"functional"});
+      console.log("PASS original screenshot input, OCR candidate crop, unverified prices and private archive reopen (mocked cloud)");
       results.push({platform,role,feature:"owner-purchase-review-save-and-post",status:"functional"});
       console.log("PASS owner purchase review UI: blank prices blocked, draft save no posting, verified posting once; mocked cloud");
       // Actual production-variant UI navigation, not a desktop build

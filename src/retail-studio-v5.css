@@ -295,3 +295,17 @@
   #app .retail-quick-rail button>span:last-child{min-width:0;overflow-wrap:anywhere;}
  }
 }
+
+/* Customer print preview: keep paper content inside the modal on small screens;
+   screen rules do not change the printed customer list or hide any columns. */
+@media screen {
+ .ds-customer-print-modal .ds-customer-print-area{box-sizing:border-box;width:100%;max-width:100%;min-width:0;overflow-wrap:anywhere;}
+ .ds-customer-print-modal .ds-customer-print-area table{width:100%;max-width:100%;table-layout:fixed;min-width:0;}
+ .ds-customer-print-modal .ds-customer-print-area th,.ds-customer-print-modal .ds-customer-print-area td{min-width:0;white-space:normal;overflow-wrap:anywhere;word-break:normal;}
+ .ds-customer-print-modal .ds-customer-print-area th:first-child{width:7%;}
+}
+@media screen and (max-width:600px){
+ .ds-customer-print-modal .ds-customer-print-area{padding:8px!important;}
+ .ds-customer-print-modal .ds-customer-print-area th,.ds-customer-print-modal .ds-customer-print-area td{font-size:11px;padding:3px!important;}
+ .ds-customer-print-modal .modal-actions{flex-wrap:wrap;}
+}

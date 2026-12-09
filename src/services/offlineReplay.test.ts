@@ -11,5 +11,13 @@ describe("offline replay conditional ownership",()=>{
  afterEach(()=>vi.unstubAllGlobals());
  it("does not replay after another device wins the claim",async()=>{loseClaim=true;const {flushOfflineQueue}=await import("./repository");expect(await flushOfflineQueue()).toEqual({processed:0,failed:0});expect(m.rpc).not.toHaveBeenCalled();expect(updates[0].filters).toMatchObject({id:"row-1",status:"pending",attempts:0,store_id:"shop",queued_by:"owner"});});
  it("only marks the claimed attempt complete and preserves other-account local records",async()=>{local=[["op","sale","sales",JSON.stringify({scope:{storeId:"shop",profileId:"other"},deviceId:"device",operationId:"op"})]];const {flushOfflineQueue}=await import("./repository");expect(await flushOfflineQueue()).toEqual({processed:1,failed:0});expect(m.rpc).toHaveBeenCalledWith("atomic_complete_sale_v2",expect.objectContaining({p_store_id:"shop",p_idempotency_key:"op"}));expect(updates[1].filters).toMatchObject({status:"syncing",attempts:1,queued_by:"owner",store_id:"shop"});expect(m.remove).not.toHaveBeenCalled();});
+ it("coalesces 100 simultaneous retry callers into one idempotent cloud replay",async()=>{
+  const {flushOfflineQueue}=await import("./repository");
+  const results=await Promise.all(Array.from({length:100},()=>flushOfflineQueue()));
+  expect(results.every(r=>r.processed===1&&r.failed===0)).toBe(true);
+  expect(m.rpc).toHaveBeenCalledTimes(1);
+  expect(updates.filter(x=>x.patch.status==="syncing")).toHaveLength(1);
+  expect(updates.filter(x=>x.patch.status==="done"||x.patch.status==="synced"||x.patch.status==="processed")).toHaveLength(1);
+ });
  it("retains pending records when account changes",async()=>{account="other";const {flushOfflineQueue}=await import("./repository");await expect(flushOfflineQueue()).rejects.toThrow("SYNC_ACCOUNT_CHANGED");expect(m.rpc).not.toHaveBeenCalled();expect(updates).toHaveLength(0);});
 });

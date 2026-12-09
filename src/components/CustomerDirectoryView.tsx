@@ -916,13 +916,13 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
       {/* Print Customer Directory Modal */}
       {isPrintOpen && (
         <div className="overlay show">
-          <div className="modal wide">
+          <div className="modal wide ds-customer-print-modal" role="dialog" aria-label="Customer list print preview">
             <div className="modal-head">
               <h3>Customer List — Print / Save as PDF</h3>
               <button onClick={() => setIsPrintOpen(false)}>&times;</button>
             </div>
 
-            <div id="print-area" style={{ padding: "16px", background: "#fff", color: "#111" }}>
+            <div id="print-area" className="ds-customer-print-area" style={{ padding: "16px", background: "#fff", color: "#111" }}>
               <h2 style={{ marginBottom: "2px" }}>{db.settings.shopName || "Our Shop"}</h2>
               <div style={{ fontSize: "12px", marginBottom: "10px" }}>Customer List — {rangeLabel} — Generated {todayStr()}</div>
               <table style={{ width: "100%", borderCollapse: "collapse" }}>

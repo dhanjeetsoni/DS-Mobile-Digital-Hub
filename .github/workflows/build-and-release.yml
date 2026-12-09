@@ -218,15 +218,8 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        # Phase 17.2 (2026-09-20, PROJECT_PLAN.md): the dedicated "staff"
-        # and "owner" Android APKs are retired — "mobile" (DS Mobile, the
-        # unified login for both roles, see App.tsx's VITE_APP_VARIANT
-        # handling) is now the only Android build this workflow produces.
-        # No app_versions row had ever been published for any platform and
-        # no real device had ever signed in (verified against the live
-        # Supabase project before removing these) — so nothing depends on
-        # the old builds still being produced.
-        variant: [mobile]
+        # Preserve the unified package and add distinct role-restricted shells.
+        variant: [mobile, staff, owner]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -305,7 +298,8 @@ jobs:
         run: |
           echo "VITE_SUPABASE_URL=${{ secrets.VITE_SUPABASE_URL }}" >> .env
           echo "VITE_SUPABASE_PUBLISHABLE_KEY=${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}" >> .env
-          echo "VITE_APP_VARIANT=${{ matrix.variant }}" >> .env
+          echo "VITE_APP_VARIANT=mobile" >> .env
+          echo "VITE_APP_ANDROID_ROLE=${{ matrix.variant }}" >> .env
           echo "VITE_APP_PLATFORM=${{ matrix.variant }}-android" >> .env
           echo "VITE_APP_VERSION=${{ env.APP_VERSION }}" >> .env
           echo "VITE_APP_BUILD=${{ env.APP_BUILD_NUMBER }}" >> .env
@@ -451,7 +445,10 @@ jobs:
         shell: bash
         env:
           REQUIRE_RELEASE_SIGNING: ${{ startsWith(github.ref, 'refs/tags/v') }}
-        run: python3 scripts/verify-native-apk.py src-tauri/gen/android/app/build/outputs/apk "$APP_BUILD_NUMBER" dist
+        run: python3 scripts/verify-native-apk.py src-tauri/gen/android/app/build/outputs/apk "$APP_BUILD_NUMBER" dist "${{ matrix.variant }}"
+
+      - name: Name verification report uniquely
+        run: mv src-tauri/gen/android/app/build/outputs/apk/apk-verification.json src-tauri/gen/android/app/build/outputs/apk/apk-verification-${{ matrix.variant }}.json
 
       - name: Upload ${{ matrix.variant }} APK
         uses: actions/upload-artifact@v6
@@ -459,7 +456,7 @@ jobs:
           name: ${{ matrix.variant }}-android-apk
           path: |
             src-tauri/gen/android/app/build/outputs/apk/**/*.apk
-            src-tauri/gen/android/app/build/outputs/apk/apk-verification.json
+            src-tauri/gen/android/app/build/outputs/apk/apk-verification-${{ matrix.variant }}.json
           if-no-files-found: error
 
   windows-runtime:
@@ -486,15 +483,33 @@ jobs:
 
   android-emulator:
     needs: [android]
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [mobile, staff, owner]
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     permissions:
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v6
+      - name: Validate previous signed unified APK provenance for this release candidate
+        if: github.ref_name == 'hardening/production-reliability-role-builds-20261209' && matrix.variant == 'mobile'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/48252330195" | jq -e '.head_sha == "b0490eb2742e38412baf36f7fb7182e61d440d98" and .conclusion == "success"'
       - uses: actions/download-artifact@v7
+        if: github.ref_name == 'hardening/production-reliability-role-builds-20261209' && matrix.variant == 'mobile'
         with:
           name: mobile-android-apk
+          path: previous-apk
+          run-id: 48252330195
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v7
+        with:
+          name: ${{ matrix.variant }}-android-apk
           path: emulator-apk
       - name: Enable KVM for Android emulator
         run: |
@@ -508,11 +523,11 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: bash scripts/android-emulator-smoke.sh emulator-apk android-runtime-review
+          script: bash scripts/android-emulator-smoke.sh emulator-apk android-runtime-review "${{ matrix.variant }}" "${{ github.ref_name == 'hardening/production-reliability-role-builds-20261209' && matrix.variant == 'mobile' && 'previous-apk' || '' }}"
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: android-runtime-review
+          name: android-runtime-review-${{ matrix.variant }}
           path: android-runtime-review/
           if-no-files-found: warn
 

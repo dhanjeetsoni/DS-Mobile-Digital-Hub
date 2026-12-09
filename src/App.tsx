@@ -114,6 +114,7 @@ import { FunMotionOverlay, AnimationType } from "./components/FunMotionOverlay";
 import { getParkedCarts, parkCart, ParkedCart, heldCartScope } from "./services/parkedCartsService";
 import { playScanPip, playPaymentChime, playHoldTone } from "./utils/counterAudio";
 import { PettyCashExpenseModal } from "./components/PettyCashExpenseModal";
+import { roleAllowedInAndroidShell } from "./services/androidShellRole";
 import { staffSignIn, isAccessWindowExpired, isOutsideDailyWindow, cacheStaffSession, readCachedStaffSession, clearCachedStaffSession } from "./services/staffAuth";
 import { syncPinFromServer, verifyPin, setMyPin, hasPinConfigured, isBiometricEnabled, setBiometricEnabled } from "./services/pinAuth";
 import { biometricCheck, authenticateBiometric, getMyStaffAccessPolicy } from "./services/phase6";
@@ -504,6 +505,7 @@ export default function App() {
   // the VITE_APP_VARIANT="staff"/"owner" code paths below are kept only for
   // anyone still running one of those old, no-longer-built APKs.)
   const APP_VARIANT = (import.meta as any).env?.VITE_APP_VARIANT || "full";
+  const ANDROID_SHELL_ROLE = (import.meta as any).env?.VITE_APP_ANDROID_ROLE;
   const [gateStage, setGateStage] = useState<"choose" | "ownerAuth" | "staffAuth" | "staffDenied" | "personalPin">(
     APP_VARIANT === "staff" || APP_VARIANT === "mobile" ? "staffAuth" : APP_VARIANT === "owner" ? "ownerAuth" : "choose"
   );
@@ -632,7 +634,7 @@ export default function App() {
     setStaffLoginBusy(true);
     setStaffLoginError("");
     try {
-      const result = await staffSignIn(staffLoginId.trim(), staffLoginPassword);
+      const result = await staffSignIn(staffLoginId.trim(), staffLoginPassword, ANDROID_SHELL_ROLE);
       if (result.status === "ok") {
         try { localStorage.setItem(STAFF_LOGIN_ID_REMEMBER_KEY, staffLoginId.trim()); } catch {}
         const isFullAccess = result.profile?.role === "manager";
@@ -1106,6 +1108,7 @@ export default function App() {
             const profile=JSON.parse(localStorage.getItem(profileCacheKey(sessionUser.id))||"null");
             const cached=profile?.store_id?await readScopedSnapshot(sessionUser.id,profile.store_id):null;
             if(!profile||profile.id!==sessionUser.id||!cached?.base||!cached?.local||cached.storeId!==profile.store_id)throw new Error("Reconnect to verify account and load its offline data");
+            if(!roleAllowedInAndroidShell(ANDROID_SHELL_ROLE,profile.role))throw new Error("Account role does not match this Android app");
             if(profile.role!=="owner"&&(!profile.access_enabled||isAccessWindowExpired(profile)))throw new Error("Account disabled or expired");
             if(profile.role==="staff"){
               const policy=readCachedStaffSession();
@@ -1137,6 +1140,10 @@ export default function App() {
           }
         }
         const profile = await getCurrentProfile();
+        if(profile&&!roleAllowedInAndroidShell(ANDROID_SHELL_ROLE,profile.role)){
+          clearCachedStaffSession();await supabase.auth.signOut({scope:"local"}).catch(()=>{});
+          setCloudUser(null);setCloudProfile(null);setOwnerMode(false);setGateUnlocked(false);setGateStage("staffAuth");setStaffLoginError("Account role does not match this Android app.");setCloudStatus("offline");setCloudReady(true);return;
+        }
         setCloudProfile(profile);
         if(data.user&&!profile)throw new Error("Signed-in account profile unavailable");
         if(profile&&profile.role!=="owner"){
@@ -1547,6 +1554,7 @@ export default function App() {
         const profile=await getCurrentProfile();
         if(cancelled)return;
         if(!profile||profile.id!==cloudProfile.id)return;
+        if(!roleAllowedInAndroidShell(ANDROID_SHELL_ROLE,profile.role)){void forceStaffLogout("disabled");return;}
         if(!guardError&&allowed===true){const {data:registered,error:registerError}=await supabase.rpc("register_staff_session",{p_installation_id:deviceId});if(cancelled)return;if(!registerError&&registered!==true){void forceStaffLogout("disabled");return;}}
         if(!profile.access_enabled){void forceStaffLogout("disabled");return;}
         if(isAccessWindowExpired(profile)){void forceStaffLogout("expired");return;}
@@ -1621,7 +1629,7 @@ export default function App() {
             showToast("Owner ne aapko is device se turant logout kar diya.", "amber");
             return;
           }
-          if (!row.access_enabled || isAccessWindowExpired(row)) {
+          if (!roleAllowedInAndroidShell(ANDROID_SHELL_ROLE,row.role) || !row.access_enabled || isAccessWindowExpired(row)) {
             discardCloudView();clearCachedStaffSession();
             supabase.auth.signOut().catch(() => {});
             setCloudUser(null);
@@ -5584,7 +5592,7 @@ export default function App() {
               <div className="warn-badge" style={{ background: "#1d4ed8" }}><Users size={22} /></div>
               <div>
                 <h3>Login</h3>
-                <p>Android Access Area se mila Login ID &amp; Password daalo (Staff ya Owner-level)</p>
+                <p>Android Access Area se mila Login ID &amp; Password daalo {ANDROID_SHELL_ROLE==="staff"?"(Staff only)":ANDROID_SHELL_ROLE==="owner"?"(Full Access only)":"(Staff ya Owner-level)"}</p>
               </div>
             </div>
 
@@ -5597,7 +5605,7 @@ export default function App() {
                   spellCheck={false}
                   autoComplete="username"
                   autoCapitalize="none"
-                  autoFocus={!staffLoginId}
+                  autoFocus={APP_VARIANT==='full'&&!staffLoginId}
                   value={staffLoginId}
                   onChange={(e) => setStaffLoginId(e.target.value)}
                   placeholder="e.g. rahul01"
@@ -5610,7 +5618,7 @@ export default function App() {
                   disabled={staffLoginBusy}
                   autoComplete="current-password"
                   type="password"
-                  autoFocus={!!staffLoginId}
+                  autoFocus={APP_VARIANT==='full'&&!!staffLoginId}
                   value={staffLoginPassword}
                   onChange={(e) => setStaffLoginPassword(e.target.value)}
                   placeholder="Password"
@@ -5620,7 +5628,7 @@ export default function App() {
                 <div role="alert" className="notice" style={{ marginTop: 10, color: "var(--red)" }}>{staffLoginError}</div>
               )}
               <div className="modal-actions" style={{ marginTop: 18 }}>
-                <button type="submit" className="btn primary" style={{ width: "100%", justifyContent: "center" }} disabled={staffLoginBusy}>
+                <button type="submit" aria-label={staffLoginBusy?"Checking login":"Login"} className="btn primary" style={{ width: "100%", justifyContent: "center" }} disabled={staffLoginBusy}>
                   {staffLoginBusy ? <Loader2 size={15} className="spin" /> : <LogIn size={15} />} {staffLoginBusy ? "Checking…" : "Login"}
                 </button>
               </div>
@@ -5640,9 +5648,9 @@ export default function App() {
               {APP_VARIANT === "mobile" || APP_VARIANT === "staff" ? "Clear login" : "← Back to selection"}
             </button>
 
-            {APP_VARIANT === "mobile" && (
+            {APP_VARIANT === "mobile" && ANDROID_SHELL_ROLE !== "staff" && (
               <div className="hint" style={{ marginTop: 14, padding: "10px 12px", borderRadius: 8, background: "rgba(29,78,216,0.08)", border: "1px solid rgba(29,78,216,0.25)" }}>
-                <strong>Owner — pehli baar DS Mobile use kar rahe ho?</strong>
+                <strong>Owner — pehli baar Jai Ambey app use kar rahe ho?</strong>
                 <br />
                 Yeh Login ID yahan tumhare paas nahi aayega tab tak jab tak tum
                 khud isse banao nahi. Apne Windows app ko update karke kholo →

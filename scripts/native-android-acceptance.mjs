@@ -137,7 +137,9 @@ for(const role of ["staff","manager"]){
      if(!mobile)await p.getByText("Login (ID / Password)",{exact:true}).click();
      const login=p.locator("#staff-gate-login-id"),password=p.locator("#staff-gate-password"),submit=p.getByRole("button",{name:"Login",exact:true});
      await login.waitFor();
-     await submit.click();await p.getByRole("alert").getByText("Login ID aur Password dono bharo.").waitFor();assert.equal(signInCount,0);
+     await submit.waitFor({state:"visible",timeout:30000});
+     await submit.scrollIntoViewIfNeeded({timeout:30000});
+     await submit.click({timeout:45000});await p.getByRole("alert").getByText("Login ID aur Password dono bharo.").waitFor();assert.equal(signInCount,0);
      await login.fill(role);await password.fill("invalid");await submit.click();await p.getByText("Galat Login ID ya Password.",{exact:true}).waitFor();assert.equal(signInCount,1);
      await password.fill("CI-synthetic-only");await submit.click();await p.locator("#app").waitFor({timeout:30000});
      results.push({platform,role,feature:"cold-launch-login",elapsedMs:Math.round(performance.now()-launchStart),launchOutput,status:"measured"});

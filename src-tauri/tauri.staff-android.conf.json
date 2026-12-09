@@ -1,0 +1,20 @@
+{
+  "productName": "Jai Ambey Staff",
+  "identifier": "com.dsmobile.digitalhub.staff",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Jai Ambey Staff",
+        "url": "index.html",
+        "create": true,
+        "visible": true
+      }
+    ]
+  },
+  "bundle": {
+    "android": {
+      "minSdkVersion": 24
+    }
+  }
+}

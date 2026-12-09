@@ -1,3 +1,4 @@
+import { roleAllowedInAndroidShell } from "./androidShellRole";
 // Staff Access Management (Part 1): owner creates a staff login ID +
 // password, can flip access on/off any time, and staff sign in on the
 // Android/desktop app using just that ID + password (no email needed).
@@ -268,7 +269,7 @@ export type StaffSignInResult =
   | { status: "error"; message: string };
 
 /** Staff: sign in with the owner-issued Login ID + password. */
-export async function staffSignIn(loginId: string, password: string): Promise<StaffSignInResult> {
+export async function staffSignIn(loginId: string, password: string, shell?: string): Promise<StaffSignInResult> {
   if (!isCloudConfigured) {
     return { status: "error", message: "Cloud sync is not set up on this device yet — ask the owner to configure it." };
   }
@@ -293,6 +294,10 @@ export async function staffSignIn(loginId: string, password: string): Promise<St
   if (!profile || !["staff", "manager"].includes(profile.role)) {
     await supabase.auth.signOut();
     return { status: "error", message: "Ye account is login form se sign in ke liye valid nahi hai." };
+  }
+  if (!roleAllowedInAndroidShell(shell,profile.role)) {
+    clearCachedStaffSession();await supabase.auth.signOut({scope:"local"});
+    return {status:"error",message:"Account role does not match this Android app."};
   }
   if (!profile.access_enabled) {
     await supabase.auth.signOut();

@@ -47,9 +47,9 @@ async function checkMobileLayout(p, feature, modal=false) {
 }
 const browser=await chromium.launch({headless:true});
 try{
- for(const [variant,platform,port] of [["full","windows",4191],["mobile","mobile-android",4192]]){
+ for(const [variant,platform,port,shell] of [["full","windows",4191,""],["mobile","mobile-android",4192,"mobile"],["mobile","staff-android",4193,"staff"],["mobile","owner-android",4194,"owner"]]){
   const dir="dist-ci-"+variant,url="http://127.0.0.1:"+port;
-  execFileSync(process.execPath,["node_modules/vite/bin/vite.js","build","--outDir",dir],{stdio:"inherit",env:{...process.env,VITE_SUPABASE_URL:host,VITE_SUPABASE_PUBLISHABLE_KEY:"synthetic-test-public-key",VITE_APP_VARIANT:variant,VITE_APP_PLATFORM:platform,VITE_APP_VERSION:"0.0.0-ci-only",VITE_APP_BUILD:"1"}});
+  execFileSync(process.execPath,["node_modules/vite/bin/vite.js","build","--outDir",dir],{stdio:"inherit",env:{...process.env,VITE_SUPABASE_URL:host,VITE_SUPABASE_PUBLISHABLE_KEY:"synthetic-test-public-key",VITE_APP_VARIANT:variant,VITE_APP_ANDROID_ROLE:shell,VITE_APP_PLATFORM:platform,VITE_APP_VERSION:"0.0.0-ci-only",VITE_APP_BUILD:"1"}});
   const server=spawn(process.execPath,["node_modules/vite/bin/vite.js","preview","--outDir",dir,"--host","127.0.0.1","--port",String(port),"--strictPort"],{stdio:"inherit"});
   try{
    let ready=false;for(let i=0;i<50;i++){try{if((await fetch(url)).ok){ready=true;break;}}catch{}await new Promise(r=>setTimeout(r,200));}assert(ready);
@@ -60,7 +60,7 @@ try{
     const p=await ctx.newPage();p.on("pageerror",e=>errors.push(e.message));
     // Fail-safe isolation: every non-local request is intercepted, no real database,
     // credential, provider, device registration or external notification can be touched.
-    await ctx.route("**/*",async route=>{
+    const fixtureRoute=async route=>{
      const req=route.request(),u=new URL(req.url());
      if(u.origin===url)return route.continue();
      if(u.origin!==host)return route.abort();
@@ -106,7 +106,8 @@ try{
      if(u.pathname.startsWith("/rest/v1/")&&req.method()==="GET")return json([]);
      if(u.pathname.startsWith("/functions/v1/"))return json({error:"External providers disabled in fixture"},503);
      unexpected.push(req.method()+" "+u.pathname);return json({error:"Unexpected fixture request"},503);
-    });
+    };
+    await ctx.route("**/*",fixtureRoute);
     try{
      await p.goto(url+"?page=loanTracker",{waitUntil:"domcontentloaded"});
      if(!mobile)await p.getByText("Login (ID / Password)",{exact:true}).click();
@@ -114,7 +115,13 @@ try{
      await login.waitFor();
      await submit.click();await p.getByRole("alert").getByText("Login ID aur Password dono bharo.").waitFor();assert.equal(signInCount,0);
      await login.fill(role);await password.fill("invalid");await submit.click();await p.getByText("Galat Login ID ya Password.",{exact:true}).waitFor();assert.equal(signInCount,1);
-     await password.fill("CI-synthetic-only");await submit.click();await p.locator("#app").waitFor({timeout:30000});
+     await password.fill("CI-synthetic-only");await submit.click();
+     if((shell==="staff"&&role!=="staff")||(shell==="owner"&&role!=="manager")){
+      await p.getByText("Account role does not match this Android app.",{exact:true}).waitFor();
+      assert.equal(await p.locator("#app").count(),0);
+      results.push({platform,role,feature:"wrong-role-login",status:"functional"});continue;
+     }
+     await p.locator("#app").waitFor({timeout:30000});
      assert.equal(signInCount,2);
      assert.equal(await p.locator("#staff-gate-password").count(),0);
      // Operate the actual POS in each platform/role, with the network
@@ -140,6 +147,34 @@ try{
      await stockCard.getByText("12",{exact:true}).waitFor({timeout:15000});
      results.push({platform,role,feature:"cross-device-stock-reconciliation",status:"functional"});
      console.log("PASS authoritative stock 10→7→0→12 with stale snapshot and missed events "+platform+"/"+role);
+     if(shell==="mobile"&&role==="staff"){
+      // Two independent browser contexts share only the synthetic backend, not
+      // browser storage or a WebSocket event. Both must reconcile independently.
+      const peer=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:"block",storageState:await ctx.storageState()});
+      await peer.route("**/*",fixtureRoute);
+      try{
+       const q=await peer.newPage();const peerErrors=[];q.on("pageerror",e=>peerErrors.push(e.message));
+       await q.goto(url+"?page=sell",{waitUntil:"domcontentloaded"});
+       await q.locator("#app").waitFor({timeout:30000});
+       await q.getByRole("navigation",{name:"Primary navigation"}).getByRole("button",{name:"Sell",exact:true}).click();
+       const peerCard=q.locator(".seller-product").filter({hasText:stockProbe.name});
+       await peerCard.getByText("12",{exact:true}).waitFor({timeout:15000});
+       // Five minutes of repeated two-client stock reconciliation, including
+       // zero stock, restock and an intentionally missed notification.
+       const started=Date.now();let cycles=0;
+       while(Date.now()-started<300000){
+        serverStock=cycles%5===4?0:20+(cycles%7);
+        await p.evaluate(()=>window.dispatchEvent(new Event("online")));
+        await q.evaluate(()=>window.dispatchEvent(new Event("focus")));
+        if(serverStock===0){await Promise.all([stockCard.waitFor({state:"detached",timeout:20000}),peerCard.waitFor({state:"detached",timeout:20000})]);}
+        else{await Promise.all([stockCard.getByText(String(serverStock),{exact:true}).waitFor({timeout:20000}),peerCard.getByText(String(serverStock),{exact:true}).waitFor({timeout:20000})]);}
+        cycles++;await new Promise(r=>setTimeout(r,3000));
+       }
+       assert(cycles>=10,"Insufficient two-client stability cycles");assert.deepEqual(peerErrors,[]);
+       serverStock=12;await p.evaluate(()=>window.dispatchEvent(new Event("online")));await stockCard.getByText("12",{exact:true}).waitFor({timeout:15000});
+       results.push({platform,role,feature:"two-independent-client-stock-soak",cycles,durationMs:Date.now()-started,status:"functional"});
+      }finally{await peer.close();}
+     }
      await p.getByRole("button",{name:"+ Custom Service",exact:true}).click();
      const service=p.getByRole("dialog",{name:"Quick Miscellany & Service Key"});
      if(mobile)await checkMobileLayout(p,role+"-quick-service",true);

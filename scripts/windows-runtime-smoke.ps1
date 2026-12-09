@@ -40,12 +40,26 @@ function Wait-Native([string]$Pattern,[string]$Phase) {
  throw "Native accessibility contract failed: $Phase"
 }
 function Invoke-NativeButton([string]$Pattern){
+ # The WebView can expose heading and input nodes before the button's UIA
+ # InvokePattern is ready. Wait for the exact enabled button, not just text.
+ for($attempt=0;$attempt -lt 40;$attempt++){
+  try{
+   $nodes=@(Get-NativeNodes)
+   $matches=@($nodes|Where-Object{$_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and $_.Current.IsEnabled -and -not $_.Current.IsOffscreen -and $_.Current.Name -match $Pattern})
+   if($matches.Count -gt 1){throw "Ambiguous native button: $Pattern"}
+   if($matches.Count -eq 1){
+    $patternObj=$null
+    if($matches[0].TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$patternObj)){
+     ([System.Windows.Automation.InvokePattern]$patternObj).Invoke()
+     return
+    }
+   }
+  }catch [System.Windows.Automation.ElementNotAvailableException]{}
+  Start-Sleep -Milliseconds 750
+ }
  $nodes=@(Get-NativeNodes)
- $matches=@($nodes|Where-Object{$_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and $_.Current.IsEnabled -and $_.Current.Name -match $Pattern})
- if($matches.Count -ne 1){throw "Expected one native button: $Pattern (found $($matches.Count))"}
- $patternObj=$null
- if(!$matches[0].TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$patternObj)){throw "Native button does not support InvokePattern"}
- ([System.Windows.Automation.InvokePattern]$patternObj).Invoke()
+ @($nodes|ForEach-Object{"$($_.Current.ControlType.ProgrammaticName) | $($_.Current.Name) | enabled=$($_.Current.IsEnabled) | offscreen=$($_.Current.IsOffscreen)"}) | Set-Content (Join-Path $OutputDirectory "button-readiness-failure.txt")
+ throw "Native button readiness timed out: $Pattern"
 }
 try{
  Wait-Native "Owner Confidential Area.*Login \(ID / Password\)|Login \(ID / Password\).*Owner Confidential Area" "selection"

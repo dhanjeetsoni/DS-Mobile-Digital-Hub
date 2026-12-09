@@ -40,6 +40,9 @@ def main():
     root=pathlib.Path(sys.argv[1])
     version_code=int(sys.argv[2])
     dist=pathlib.Path(sys.argv[3])
+    variant=sys.argv[4] if len(sys.argv)>4 else "mobile"
+    if variant not in ("mobile","staff","owner"): raise SystemExit("Unknown APK variant")
+    expected_package="com.dsmobile.digitalhub"+("" if variant=="mobile" else "."+variant)
     refs=frontend_refs(dist)
     sdk=pathlib.Path(os.environ.get("ANDROID_HOME") or os.environ["ANDROID_SDK_ROOT"])
     tools=sorted((sdk/"build-tools").glob("*"),key=lambda p:tuple(int(x) for x in re.findall(r"\d+",p.name)),reverse=True)
@@ -54,7 +57,7 @@ def main():
             except ValueError as e: raise SystemExit(f"{apk.name}: {e}")
         badging=subprocess.check_output([str(tool/"aapt"),"dump","badging",str(apk)],text=True)
         match=re.search(r"package: name='([^']+)' versionCode='([^']+)' versionName='([^']*)'",badging)
-        if not match or match.group(1)!="com.dsmobile.digitalhub" or int(match.group(2))!=version_code:
+        if not match or match.group(1)!=expected_package or int(match.group(2))!=version_code:
             raise SystemExit(f"{apk.name}: wrong package/versionCode: {match.groups() if match else 'missing'}")
         permissions=subprocess.check_output([str(tool/"aapt"),"dump","permissions",str(apk)],text=True)
         required=["CAMERA","USE_BIOMETRIC","BLUETOOTH_SCAN","BLUETOOTH_CONNECT","INTERNET"]

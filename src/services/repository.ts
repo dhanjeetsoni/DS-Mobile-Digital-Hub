@@ -3,6 +3,7 @@ import type { Database } from "../types";
 import {collectCatalogRows,stockMapFromRows} from "../utils/liveCatalogPagination";
 import { sqliteEnqueue, sqliteList, sqliteRemove, sqliteReplace,sqliteTransaction } from "./localSqlite";
 import {sameState} from "./syncMerge";
+import {createSyncWake,emitSyncEvent,QUEUE_WAKE,QUEUE_CHANGED} from "./syncWake";
 
 const LOCAL_KEY = "dsmdh_cache_v4";
 const DEVICE_ID_KEY = "dsmdh_device_id";
@@ -430,13 +431,15 @@ export async function queueOfflineOperation(
   payload: unknown,
   operationId = crypto.randomUUID()
 ) {
-  const profile = await getCurrentProfile().catch(() => null);
+  const profile = typeof navigator!=="undefined"&&!navigator.onLine?null:await getCurrentProfile().catch(() => null);
   const scope = profile?.store_id ? { storeId: String(profile.store_id), profileId: String(profile.id) } : await readOfflineQueueScope();
   if (profile?.store_id) rememberOfflineQueueScope(String(profile.id), String(profile.store_id));
   await sqliteEnqueue(operation, entity, { operationId, deviceId, payload, scope }, operationId);
 
-  if (!profile?.store_id || operation === "snapshot" || operation === "snapshot_conflict") return operationId;
+  emitSyncEvent(QUEUE_CHANGED);
+  if (!profile?.store_id || operation === "snapshot" || operation === "snapshot_conflict") {emitSyncEvent(QUEUE_WAKE);return operationId;}
 
+  try{
   await assertReplayScope(profile);
   const { error } = await supabase.from("sync_queue").upsert({
     store_id: profile.store_id,
@@ -453,6 +456,8 @@ export async function queueOfflineOperation(
   }, { onConflict: "store_id,operation_id", ignoreDuplicates: true });
 
   if (error) console.warn("Cloud sync queue unavailable; operation remains local", error);
+  }catch(error){console.warn("Cloud queue upload deferred; scoped operation remains local",error);}
+  finally{emitSyncEvent(QUEUE_WAKE);}
   return operationId;
 }
 
@@ -472,7 +477,7 @@ async function markSync(id:string,patch:Record<string,unknown>,scope:QueueScope,
 async function removeMatchingLocal(operationId:string,scope:QueueScope){
   const local=(await sqliteList()).find(r=>String(r[0])===operationId);
   if(!local)return;
-  try{const e=JSON.parse(String(local[3]));if(e.scope?.storeId===scope.store_id&&e.scope?.profileId===scope.id&&e.deviceId===deviceId&&e.operationId===operationId)await sqliteRemove(operationId);}catch(e){console.warn("Local queue cleanup deferred",e);}
+  try{const e=JSON.parse(String(local[3]));if(e.scope?.storeId===scope.store_id&&e.scope?.profileId===scope.id&&e.deviceId===deviceId&&e.operationId===operationId){await sqliteRemove(operationId);emitSyncEvent(QUEUE_CHANGED);}}catch(e){console.warn("Local queue cleanup deferred",e);}
 }
 
 async function processOperation(row: any, storeId: string) {
@@ -889,26 +894,18 @@ async function flushOfflineQueueInner() {
 }
 
 export function startConnectivitySync(onResult?: (result: { processed: number; failed: number }) => void) {
-  let busy = false;
-  const run = async () => {
-    if (busy || !navigator.onLine) return;
-    busy = true;
-    try {
-      const result = await flushOfflineQueue();
-      onResult?.(result);
-    } catch (error) {
-      console.warn("Background sync failed", error);
-    } finally {
-      busy = false;
-    }
-  };
-  window.addEventListener("online", run);
-  const timer = window.setInterval(run, 15000);
-  void run();
-  return () => {
-    window.removeEventListener("online", run);
-    window.clearInterval(timer);
-  };
+  const pump=createSyncWake(async()=>{
+    try{const result=await flushOfflineQueue();onResult?.(result);}
+    catch(error){console.warn("Background sync failed",error);}
+  },()=>navigator.onLine);
+  const run=()=>{void pump.wake();};
+  const resume=()=>{if(!document.hidden)run();};
+  window.addEventListener("online",run);
+  window.addEventListener(QUEUE_WAKE,run);
+  document.addEventListener("visibilitychange",resume);
+  const timer=window.setInterval(run,10000);
+  run();
+  return()=>{pump.stop();window.removeEventListener("online",run);window.removeEventListener(QUEUE_WAKE,run);document.removeEventListener("visibilitychange",resume);window.clearInterval(timer);};
 }
 
 // Phase 6: staff performance tracking. Owner/manager only -- the RPC

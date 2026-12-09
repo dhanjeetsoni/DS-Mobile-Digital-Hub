@@ -3486,7 +3486,7 @@ export default function App() {
 
         const bundleSuggestions=cartHasPhone?suggestCompatibleAccessories(catalogProducts,cart,stockOf):[];
         const CATEGORY_TABS = [
-          { id: "ALL", label: "All Items ()" },
+          { id: "ALL", label: "All Items" },
           { id: "Smartphones", label: "📱 Mobiles" },
           { id: "Tempered Glass", label: "🛡️ Glass" },
           { id: "Curved Glass", label: "🛡️✨ Curved Glass" },
@@ -3530,7 +3530,7 @@ export default function App() {
               // name. This was the single most-used search box in the
               // whole app (Sell/POS), so this was the highest-value place
               // to fix it — ModelSearchView already did this correctly.
-              p.sku.toLowerCase().includes(q) ||
+              (p.sku || "").toLowerCase().includes(q) ||
               (p.barcode || "").toLowerCase().includes(q) ||
               (p.units || []).some((u) => (u.imei1||"").includes(q)||(u.imei2||"").includes(q)) ||
               aiIds.has(p.id)
@@ -3552,7 +3552,7 @@ export default function App() {
         const favorites=!sellSearchQuery&&sellCategoryFilter==="ALL"?favoriteRows<Product>(posFavorites.ids,candidateProds,8):[];
         return (
           <>
-          <RetailHero kind="sell" title="Sell" subtitle="Search, add, bill." detail={`${filteredProds.length} available items · ${cart.reduce((n,i)=>n+i.qty,0)} in cart`} onPrimary={()=>setIsCameraScannerOpen(true)} primaryLabel="Scan item"/>
+          <div className="jam-pos-bar"><div><strong>Quick Billing</strong><span>{filteredProds.length} available · {cart.reduce((n,i)=>n+i.qty,0)} in cart</span></div><div className="jam-pos-actions"><button className="btn sm" onClick={()=>setIsCameraScannerOpen(true)}><Camera size={15}/> Scan</button><button className="btn sm" onClick={()=>setIsQuickServiceOpen(true)}>+ Service</button><button className="btn primary sm" onClick={()=>document.getElementById("pos-cart-section")?.scrollIntoView({block:"start",behavior:"smooth"})}>View bill</button></div></div>
           <div className="grid cols-2 seller-marketplace" style={{ alignItems: "flex-start", gap: "16px" }}>
             {/* Catalog Selection */}
             <div className="section seller-catalog">
@@ -3623,7 +3623,7 @@ export default function App() {
                       aiIds.has(p.id) &&
                       !(
                         matchesProduct(p) ||
-                        p.sku.toLowerCase().includes(sellSearchQuery.toLowerCase()) ||
+                        (p.sku || "").toLowerCase().includes(sellSearchQuery.toLowerCase()) ||
                         (p.barcode || "").toLowerCase().includes(sellSearchQuery.toLowerCase())
                       );
                     return (

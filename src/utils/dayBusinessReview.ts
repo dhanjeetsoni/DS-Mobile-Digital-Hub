@@ -1,0 +1,77 @@
+import type {Database,SaleItem} from "../types";
+import {activeSale,saleReceipts} from "./retailIntegrity";
+import {jobCharge,jobCost} from "./profitEngine";
+export type FlowChannel="cash"|"online"|"cheque"|"unallocated";
+export const paymentChannel=(method?:string):FlowChannel=>{
+ const m=(method||"").trim().toLowerCase();
+ if(/^cash(?:\b|$)/.test(m)||m==="paid cash")return "cash";
+ if(/^(upi|card|bank transfer|online|paid online)(?:\b|$)/.test(m))return "online";
+ if(/^cheque\b/.test(m))return "cheque";
+ return "unallocated";
+};
+const paise=(n:unknown)=>typeof n==="number"&&Number.isFinite(n)?Math.round(n*100):0;
+const amount=(n:number)=>n/100;
+const buckets=()=>({cash:0,online:0,cheque:0,unallocated:0});
+const itemCost=(i:SaleItem)=>typeof i.cost==="number"&&Number.isFinite(i.cost)?paise(i.cost):paise((i.purchasePrice||0)*i.qty);
+export function buildDayBusinessReview(db:Database,date:string){
+ const issues=new Set<string>(), actions:string[]=[];
+ const rows:{label:string;inflow:Record<FlowChannel,number>;outflow:Record<FlowChannel,number>}[]=[];
+ const flow=(label:string,method:FlowChannel,value:number)=>{if(!value)return;let row=rows.find(r=>r.label===label);if(!row){row={label,inflow:buckets(),outflow:buckets()};rows.push(row);}if(value>0)row.inflow[method]+=value;else row.outflow[method]-=value;};
+ const sales=(db.sales||[]).filter(s=>s.date===date&&activeSale(s));
+ const cancelled=(db.sales||[]).filter(s=>s.date===date&&!activeSale(s));
+ const returns=(db.returns||[]).filter(r=>r.date===date);
+ const exchanges=(db.exchanges||[]).filter(r=>r.date===date);
+ const xerox=(db.xeroxEntries||[]).filter(x=>x.date===date);
+ const delivered=(db.jobs||[]).filter(j=>j.deliveredDate===date&&j.status==="Delivered");
+ const received=(db.jobs||[]).filter(j=>j.receivedDate===date);
+ let gross=0,tax=0,cost=0,credit=0,financeFee=0,returnValue=0,exchangeChange=0,serviceRevenue=0,serviceCost=0,repairRevenue=0,repairCost=0,extra=0,expense=0,interest=0,purchases=0,purchaseCredit=0,purchasePaid=0,supplierPaid=0,customerPaid=0,drawings=0;
+ const top=new Map<string,{name:string;qty:number;revenue:number;cost:number}>();
+ for(const s of sales){
+  gross+=paise(s.total);tax+=paise(s.taxAmount);credit+=paise(s.dueAmount);
+  const receipts=saleReceipts(s);flow("POS receipts","cash",paise(receipts.cash));flow("POS receipts","online",paise(receipts.online));
+  const remaining=paise(s.amountPaid)-paise(receipts.cash)-paise(receipts.online);
+  if(remaining>0)flow("POS receipts",paymentChannel(s.payment),remaining);
+  if(remaining<0)issues.add("One or more POS receipts exceed recorded paid amount.");
+  if(s.isFinance){financeFee+=paise(s.financeDetails?.dbdAmount);if(!s.financeDetails)issues.add("Finance invoice missing settlement details.");}
+  for(const i of s.items||[]){const c=itemCost(i);cost+=c;if(!Number.isFinite(i.cost)||(!c&&!i.isGift&&!i.isService))issues.add("Some POS item costs are missing or zero; verify margins.");
+   const key=i.productId||i.name;const t=top.get(key)||{name:i.name,qty:0,revenue:0,cost:0};t.qty+=i.qty;t.revenue+=paise(i.price*i.qty);t.cost+=c;top.set(key,t);
+  }
+ }
+ for(const r of returns){returnValue+=paise(r.subtotalRefund);cost-=(r.items||[]).reduce((a,i)=>a+paise(i.purchasePrice*i.qty),0);flow("Return refunds",paymentChannel(r.refundMethod),-paise(r.settlementAmount));}
+ for(const e of exchanges){exchangeChange+=paise(e.replacementValue)-paise(e.returnedValue);cost+=(e.replacementItems||[]).reduce((a,i)=>a+itemCost(i),0)-(e.returnedItems||[]).reduce((a,i)=>a+paise(i.purchasePrice*i.qty),0);
+  const channel=paymentChannel(e.settlementMethod);if(channel==="unallocated"&&/credit|udhaar|khata/i.test(e.settlementMethod))issues.add("Exchange credit settlement: reconcile customer account.");else flow("Exchange settlements",channel,paise(e.differenceAmount));}
+ if(returns.length||exchanges.length)issues.add("Return/exchange GST adjustments are not separately recorded here; reconcile posted tax and returned-item costs.");
+ for(const x of xerox){serviceRevenue+=paise(x.totalAmount);serviceCost+=paise(x.costAmount);flow("Cyber / Xerox",paymentChannel(x.paymentMethod),paise(x.totalAmount));if(x.costAmount==null)issues.add("Some cyber services have no recorded cost.");}
+ for(const j of received){if(j.status==="Cancelled / Returned"){if(j.advance)issues.add("Cancelled repair advance/refund needs reconciliation.");continue;}flow("Repair advances","unallocated",paise(j.advance));if(j.advance)issues.add("Repair advance payment mode is not stored; shown as unallocated.");}
+ for(const j of delivered){repairRevenue+=paise(jobCharge(j));repairCost+=paise(jobCost(j));flow("Repair delivery balance",paymentChannel(j.deliveryPaymentMethod),Math.max(0,paise(jobCharge(j))-paise(j.advance)));if(j.finalCharge==null)issues.add("Delivered repair uses estimated charge; verify final amount.");if(j.partsCostTotal==null&&j.otherCost==null)issues.add("Delivered repair cost not recorded.");}
+ for(const c of db.customers||[])for(const p of c.payments||[])if(p.date===date){customerPaid+=paise(p.amount);flow("Customer khata collection",paymentChannel(p.method),paise(p.amount));}
+ for(const s of (db.sales||[]).filter(activeSale)){const f=s.financeDetails;if(f?.payoutStatus==="Settled in Bank"&&f.settlementDate===date){if(f.utrRef?.trim())flow("Finance bank settlement","online",paise(f.netBankReceivable));else issues.add("Finance marked settled without UTR reference; excluded from cash flow.");}}
+ for(const p of db.purchases||[])if(p.date===date){const n=paise(p.total);purchases+=n;if(p.paymentStatus==="Purchased on Credit (Udhaar)")purchaseCredit+=n;else if(p.paymentStatus){purchasePaid+=n;flow("Stock purchases",paymentChannel(p.paymentStatus),-n);}else{issues.add("Purchase payment status missing; verify whether paid or credit.");}}
+ for(const p of db.supplierPayments||[])if(p.date===date){supplierPaid+=paise(p.amount);flow("Supplier repayments",paymentChannel(p.method),-paise(p.amount));}
+ for(const x of [...(db.expenses?.shop||[]),...(db.expenses?.other||[])])if(x.date===date){expense+=paise(x.amount);flow("Operating expenses",paymentChannel(x.method),-paise(x.amount));}
+ for(const x of db.expenses?.personal||[])if(x.date===date){drawings+=paise(x.amount);flow("Owner drawings",paymentChannel(x.method),-paise(x.amount));}
+ for(const x of db.extraIncome||[])if(x.date===date){extra+=paise(x.amount);flow("Other recorded income",paymentChannel(x.method),paise(x.amount));}
+ for(const x of db.lenderTransactions||[])if(x.date===date){const n=paise(x.amount);if(x.type==="Interest Paid"){interest+=n;flow("Loan interest",paymentChannel(x.method),-n);}else if(x.type==="Principal Repayment")flow("Loan principal repayment",paymentChannel(x.method),-n);else if(x.type==="Additional Principal Taken")flow("Loan proceeds",paymentChannel(x.method),n);}
+ if((db.secondHandKYCs||[]).some(x=>x.date===date))issues.add("Second-hand purchases: reconcile KYC payments against purchase records to prevent double counting.");
+ if((db.lapuWallets||[]).some(x=>x.date===date))issues.add("LAPU wallet activity is separate; verify transfers and commissions before closing.");
+ const inflow=buckets(),outflow=buckets();for(const row of rows)for(const k of Object.keys(inflow) as FlowChannel[]){inflow[k]+=row.inflow[k];outflow[k]+=row.outflow[k];}
+ if(inflow.unallocated||outflow.unallocated)issues.add("Unallocated payment modes must be checked against cash or bank records.");
+ const netSales=gross-returnValue+exchangeChange,turnover=netSales+serviceRevenue+repairRevenue,grossProfit=turnover-tax-cost-serviceCost-repairCost-financeFee,netProfit=grossProfit+extra-expense-interest;
+ const customers=(db.customers||[]).filter(x=>x.totalDue>0).sort((a,b)=>b.totalDue-a.totalDue);
+ const suppliers=(db.suppliers||[]).filter(x=>x.totalPayable>0).sort((a,b)=>b.totalPayable-a.totalPayable);
+ const lowStock=(db.products||[]).filter(x=>x.reviewStatus!=="pending_review"&&x.stock<=x.minStock);
+ const ranked=[...top.values()].sort((a,b)=>b.qty-a.qty);
+ if(ranked.length)actions.push("Check replenishment for "+ranked[0].name+" ("+ranked[0].qty+" units billed today).");
+ if(ranked.some(x=>x.revenue<x.cost))actions.push("Review negative item-level margins before discounts/tax; confirm the underlying cost.");
+ if(customers.length)actions.push("Follow up with "+customers.length+" customers with outstanding balances.");
+ if(suppliers.length)actions.push("Plan supplier payments against available cash; avoid treating new credit as profit.");
+ if(lowStock.length)actions.push("Review "+lowStock.length+" low-stock products before ordering; prioritize proven demand.");
+ if(issues.size)actions.push("Resolve data and payment exceptions before relying on the day's profit estimate.");
+ const closing=(db.gallaClosings||[]).find(g=>g.date===date);
+ const prior=(db.gallaClosings||[]).filter(g=>g.date<date).sort((a,b)=>b.date.localeCompare(a.date))[0];
+ const opening=closing?.openingCash??prior?.actualCashCounted??db.settings.openingCashDefault??0;
+ const rupees=(b:Record<FlowChannel,number>)=>({cash:amount(b.cash),online:amount(b.online),cheque:amount(b.cheque),unallocated:amount(b.unallocated)});
+ const sum=(b:Record<FlowChannel,number>)=>Object.values(b).reduce((a,n)=>a+n,0);
+ return {date,sales,cancelled,returns,exchanges,xerox,received,delivered,opening,closing,issues:[...issues],actions,topProducts:ranked.map(x=>({...x,revenue:amount(x.revenue),cost:amount(x.cost)})),customers,suppliers,lowStock,
+ gross:amount(gross),tax:amount(tax),cost:amount(cost),returnValue:amount(returnValue),exchangeChange:amount(exchangeChange),netSales:amount(netSales),serviceRevenue:amount(serviceRevenue),serviceCost:amount(serviceCost),repairRevenue:amount(repairRevenue),repairCost:amount(repairCost),financeFee:amount(financeFee),turnover:amount(turnover),grossProfit:amount(grossProfit),netProfit:amount(netProfit),extra:amount(extra),expense:amount(expense),interest:amount(interest),credit:amount(credit),purchases:amount(purchases),purchaseCredit:amount(purchaseCredit),purchasePaid:amount(purchasePaid),supplierPaid:amount(supplierPaid),customerPaid:amount(customerPaid),drawings:amount(drawings),inflow:rupees(inflow),outflow:rupees(outflow),totalIn:amount(sum(inflow)),totalOut:amount(sum(outflow)),netFlow:amount(sum(inflow)-sum(outflow)),expectedCash:opening+amount(inflow.cash-outflow.cash),customerDue:amount(customers.reduce((a,c)=>a+paise(c.totalDue),0)),supplierDue:amount(suppliers.reduce((a,s)=>a+paise(s.totalPayable),0)),financeDue:amount((db.sales||[]).filter(s=>activeSale(s)&&s.isFinance&&s.financeDetails?.payoutStatus!=="Settled in Bank").reduce((a,s)=>a+paise(s.financeDetails?.netBankReceivable),0)),flows:rows.map(r=>({...r,inflow:rupees(r.inflow),outflow:rupees(r.outflow)}))};
+}

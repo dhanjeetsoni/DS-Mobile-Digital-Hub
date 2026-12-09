@@ -1,243 +1,29 @@
-import React, { useState } from "react";
-import { Calendar, Printer, DollarSign, ShoppingCart, Layers, Wrench, ArrowDownRight, ArrowUpRight, TrendingUp } from "lucide-react";
-import { Database } from "../types";
-import { inr, round2 } from "../utils/indianCurrency";
-import { todayStr } from "../utils/fifoEngine";
-import { saleCost, xeroxCost, jobCost, jobCharge, jobProfit } from "../utils/profitEngine";
-import { MiniShareBars } from "./MiniCharts";
-
-interface DailyReviewViewProps {
-  db: Database;
-}
-
-export const DailyReviewView: React.FC<DailyReviewViewProps> = ({ db }) => {
-  const [selectedDate, setSelectedDate] = useState(todayStr());
-
-  // Filter entities for the selected date
-  const daySales = db.sales.filter((s) => s.date === selectedDate);
-  const dayReturns = db.returns.filter((r) => r.date === selectedDate);
-  const dayXerox = (db.xeroxEntries || []).filter((x) => x.date === selectedDate);
-  // Repair/unlock jobs (incl. FRP bypass etc) counted on the day the ticket
-  // was received — that's when the money/advance actually landed.
-  const dayJobs = db.jobs.filter((j) => j.receivedDate === selectedDate);
-  const dayExpenses = (db.expenses?.shop || []).filter((e) => e.date === selectedDate);
-  const dayDrawings = (db.expenses?.personal || []).filter((e) => e.date === selectedDate);
-
-  // Sales Totals
-  const grossSales = daySales.reduce((a, s) => a + s.total, 0);
-  const totalCost = daySales.reduce((a, s) => a + saleCost(s), 0);
-  const totalRefunds = dayReturns.reduce((a, r) => a + r.settlementAmount, 0);
-  const netSales = round2(grossSales - totalRefunds);
-  const productProfit = round2(netSales - totalCost);
-
-  // Cybercafe / Xerox — now cost-aware. Falls back to 0 cost (full amount =
-  // profit) for any entry the owner never priced a cost for, same as before.
-  const xeroxRevenue = dayXerox.reduce((a, x) => a + x.totalAmount, 0);
-  const xeroxCostTotal = dayXerox.reduce((a, x) => a + xeroxCost(x), 0);
-  const xeroxProfitTotal = round2(xeroxRevenue - xeroxCostTotal);
-
-  // Repair jobs / Mobile Unlock incl. FRP bypass — was missing from this
-  // report entirely before; now counted like every other revenue stream.
-  const jobRevenue = dayJobs.reduce((a, j) => a + jobCharge(j), 0);
-  const jobCostTotal = dayJobs.reduce((a, j) => a + jobCost(j), 0);
-  const jobProfitTotal = round2(jobRevenue - jobCostTotal);
-
-  const grossProfit = round2(productProfit + xeroxProfitTotal + jobProfitTotal);
-
-  // Cash Inflows for the day
-  const cashSales = daySales.filter((s) => !s.isFinance && s.payment === "Cash").reduce((a, s) => a + s.amountPaid, 0);
-  const cashXerox = dayXerox.filter((x) => x.paymentMethod === "Cash").reduce((a, x) => a + x.totalAmount, 0);
-  const upiSales = daySales.filter((s) => !s.isFinance && s.payment === "UPI").reduce((a, s) => a + s.amountPaid, 0);
-  const upiXerox = dayXerox.filter((x) => x.paymentMethod === "UPI").reduce((a, x) => a + x.totalAmount, 0);
-  const jobAdvanceCash = dayJobs.reduce((a, j) => a + (j.advance || 0), 0);
-
-  // Cash Outflows
-  const cashExpenses = dayExpenses.filter((e) => e.method === "Cash").reduce((a, e) => a + e.amount, 0);
-  const cashDrawings = dayDrawings.filter((d) => d.method === "Cash").reduce((a, d) => a + d.amount, 0);
-  const totalDayExpenses = dayExpenses.reduce((a, e) => a + e.amount, 0);
-  const netDayProfit = round2(grossProfit - totalDayExpenses);
-
-  const sourceBreakdown = [
-    { label: "Product Sales", value: productProfit, color: "var(--blue)" },
-    { label: "Cybercafe / Xerox", value: xeroxProfitTotal, color: "var(--amber)" },
-    { label: "Repairs / Unlock", value: jobProfitTotal, color: "var(--purple)" },
-  ];
-
-  const handlePrint = () => {
-    window.print();
-  };
-
-  return (
-    <div>
-      <div className="section">
-        <div className="section-head">
-          <div>
-            <h2>📅 Daily Business Review &amp; EOD Closing Slip</h2>
-            <span style={{ fontSize: "12px", color: "var(--ink-soft)" }}>
-              Complete End-of-Day cash reconciliation, sales turnover, and operational report
-            </span>
-          </div>
-
-          <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
-            <input
-              type="date"
-              value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value)}
-              style={{ width: "160px", padding: "6px 10px" }}
-            />
-            <button className="btn primary sm" onClick={handlePrint}>
-              <Printer size={14} /> Print Daily EOD Report
-            </button>
-          </div>
-        </div>
-
-        {/* 4 Summary Cards */}
-        <div className="grid cols-4" style={{ marginBottom: "20px" }}>
-          <div className="card accent">
-            <h3>Total Day Turnover</h3>
-            <div className="big blue">{inr(grossSales + xeroxRevenue + jobRevenue)}</div>
-            <div className="foot">{daySales.length} Invoices + {dayXerox.length} Xerox + {dayJobs.length} Jobs</div>
-          </div>
-          <div className="card">
-            <h3>Cash Received at Counter</h3>
-            <div className="big green">{inr(cashSales + cashXerox + jobAdvanceCash)}</div>
-            <div className="foot">Direct Cash Inflow to Galla (incl. job advances)</div>
-          </div>
-          <div className="card">
-            <h3>Digital UPI / Bank Inflow</h3>
-            <div className="big purple">{inr(upiSales + upiXerox)}</div>
-            <div className="foot">Settled directly in Bank</div>
-          </div>
-          <div className="card">
-            <h3>Total Profit Today — Sab Milaake</h3>
-            <div className="big" style={{ color: netDayProfit >= 0 ? "var(--green)" : "var(--red)" }}>
-              {inr(netDayProfit)}
-            </div>
-            <div className="foot">Products + Cybercafe + Repairs, minus expenses</div>
-          </div>
-        </div>
-
-        {/* Detailed Breakdown */}
-        <div className="grid cols-2" style={{ gap: "18px" }}>
-          {/* Revenue Breakdown */}
-          <div style={{ background: "var(--paper)", padding: "16px", borderRadius: "10px" }}>
-            <h3 style={{ margin: "0 0 12px", fontSize: "14px", fontWeight: 800, color: "var(--ink)" }}>
-              🛒 1. Sales &amp; Counter Income Breakdown
-            </h3>
-            <div className="kv"><span>Product Sales Gross Revenue</span><b>{inr(grossSales)}</b></div>
-            <div className="kv"><span>Cost of Products Sold (COGS)</span><b>-{inr(totalCost)}</b></div>
-            <div className="kv"><span>Customer Returns &amp; Refunds</span><b>-{inr(totalRefunds)}</b></div>
-            <div className="kv"><span>Xerox &amp; Cyber Services Income</span><b>+{inr(xeroxRevenue)}</b></div>
-            <div className="kv"><span>Xerox &amp; Cyber Services Cost</span><b>-{inr(xeroxCostTotal)}</b></div>
-            <div className="kv"><span>Repairs / Unlock (incl. FRP) Income</span><b>+{inr(jobRevenue)}</b></div>
-            <div className="kv"><span>Repairs / Unlock Cost (parts + other)</span><b>-{inr(jobCostTotal)}</b></div>
-            <div className="kv" style={{ fontWeight: 800, color: "var(--blue)" }}>
-              <span>Gross Counter Profit (all sources):</span>
-              <b>{inr(grossProfit)}</b>
-            </div>
-          </div>
-
-          {/* Cash Drawer Flow */}
-          <div style={{ background: "var(--paper)", padding: "16px", borderRadius: "10px" }}>
-            <h3 style={{ margin: "0 0 12px", fontSize: "14px", fontWeight: 800, color: "var(--ink)" }}>
-              💰 2. Counter Cash Movement
-            </h3>
-            <div className="kv"><span>Cash from POS Sales</span><b>+{inr(cashSales)}</b></div>
-            <div className="kv"><span>Cash from Xerox / Cyber</span><b>+{inr(cashXerox)}</b></div>
-            <div className="kv"><span>Cash Advance from Repair/Unlock Jobs</span><b>+{inr(jobAdvanceCash)}</b></div>
-            <div className="kv"><span>Cash Paid for Shop Expenses</span><b>-{inr(cashExpenses)}</b></div>
-            <div className="kv"><span>Cash Taken for Personal Drawings</span><b>-{inr(cashDrawings)}</b></div>
-            <div className="kv" style={{ fontWeight: 800, color: "var(--green)" }}>
-              <span>Net Cash Generated Today:</span>
-              <b>{inr(cashSales + cashXerox + jobAdvanceCash - cashExpenses - cashDrawings)}</b>
-            </div>
-          </div>
-        </div>
-
-        {/* Profit by source chart */}
-        <div style={{ marginTop: "20px" }}>
-          <h3 style={{ margin: "0 0 10px", fontSize: "14px", fontWeight: 800, color: "var(--ink)" }}>
-            <TrendingUp size={14} style={{ verticalAlign: "-2px", marginRight: "5px" }} />
-            Today's Profit by Source
-          </h3>
-          <MiniShareBars data={sourceBreakdown} />
-        </div>
-
-        {/* Activity Tables */}
-        <div style={{ marginTop: "20px" }}>
-          <h3 style={{ margin: "0 0 10px", fontSize: "14px", fontWeight: 800, color: "var(--ink)" }}>
-            Invoices Generated on {selectedDate} ({daySales.length})
-          </h3>
-          <div className="table-wrap">
-            {daySales.length === 0 ? (
-              <div className="empty">No sales invoices recorded on this date.</div>
-            ) : (
-              <table>
-                <thead>
-                  <tr>
-                    <th>Invoice #</th>
-                    <th>Time</th>
-                    <th>Customer</th>
-                    <th>Items</th>
-                    <th>Mode</th>
-                    <th>Total</th>
-                    <th>Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {daySales.map((s) => (
-                    <tr key={s.id}>
-                      <td><b>{s.invoiceNo}</b></td>
-                      <td>{s.time}</td>
-                      <td>{s.customer?.name || "Walk-in"}</td>
-                      <td>{s.items.length} item(s)</td>
-                      <td><span className="badge info">{s.payment}</span></td>
-                      <td><b>{inr(s.total)}</b></td>
-                      <td><span className={`badge ${s.dueAmount > 0.005 ? "due" : "paid"}`}>{s.status}</span></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
-        </div>
-
-        {/* Repair / Unlock jobs table for the day, with profit */}
-        {dayJobs.length > 0 && (
-          <div style={{ marginTop: "20px" }}>
-            <h3 style={{ margin: "0 0 10px", fontSize: "14px", fontWeight: 800, color: "var(--ink)" }}>
-              <Wrench size={14} style={{ verticalAlign: "-2px", marginRight: "5px" }} />
-              Repair &amp; Unlock Tickets on {selectedDate} ({dayJobs.length})
-            </h3>
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Job #</th>
-                    <th>Customer</th>
-                    <th>Issue / Service</th>
-                    <th>Charge</th>
-                    <th>Cost</th>
-                    <th>Profit</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {dayJobs.map((j) => (
-                    <tr key={j.id}>
-                      <td><b>{j.jobNo}</b></td>
-                      <td>{j.customerName}</td>
-                      <td>{j.issue}</td>
-                      <td>{inr(jobCharge(j))}</td>
-                      <td>{inr(jobCost(j))}</td>
-                      <td style={{ fontWeight: 800, color: jobProfit(j) >= 0 ? "var(--green)" : "var(--red)" }}>{inr(jobProfit(j))}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-      </div>
-    </div>
-  );
+import React,{useMemo,useState} from "react";
+import {Printer,Download} from "lucide-react";
+import type {Database} from "../types";
+import {inr} from "../utils/indianCurrency";
+import {todayStr} from "../utils/fifoEngine";
+import {jobCharge,jobCost} from "../utils/profitEngine";
+import {buildDayBusinessReview,type FlowChannel} from "../utils/dayBusinessReview";
+const channels:FlowChannel[]=["cash","online","cheque","unallocated"];
+const labels={cash:"Cash",online:"UPI / bank / card",cheque:"Cheque",unallocated:"Needs verification"};
+const csvCell=(v:unknown)=>{const s=String(v??"");return '"'+(/^[=+@-]/.test(s)&&typeof v==="string"?"'"+s:s).replace(/"/g,'""')+'"';};
+const KV=({name,value}:{name:string;value:number})=><div className="kv"><span>{name}</span><b>{inr(value)}</b></div>;
+export const DailyReviewView:React.FC<{db:Database}>=({db})=>{
+ const [date,setDate]=useState(todayStr());
+ const r=useMemo(()=>buildDayBusinessReview(db,date),[db,date]);
+ const cards=[["Net turnover",r.turnover,"Sales + services, after returns/exchanges"],["Estimated net profit",r.netProfit,"Recorded costs, tax, expenses and interest"],["Money received",r.totalIn,"Including khata, advances and loan proceeds"],["Money paid",r.totalOut,"Including stock, supplier and owner payments"],["Cash movement",r.inflow.cash-r.outflow.cash,"Cash in less cash out"],["New customer credit",r.credit,"Today's invoice due"],["Customer khata",r.customerDue,"Current outstanding, not historical"],["Supplier baaki",r.supplierDue,"Current outstanding, not historical"]] as const;
+ const exportCsv=()=>{const data:unknown[][]=[["Date",date],["Metric","Amount (INR)"],...cards.map(c=>[c[0],c[1]]),["Stock purchases",r.purchases],["New supplier credit",r.purchaseCredit],["Supplier repayments",r.supplierPaid],["Customer collections",r.customerPaid],["Recorded net cash flow",r.netFlow],[],["Source",...channels.flatMap(c=>[labels[c]+" in",labels[c]+" out"])],...r.flows.map(f=>[f.label,...channels.flatMap(c=>[f.inflow[c],f.outflow[c]])]),[],["Review exceptions"],...r.issues.map(x=>[x])];const url=URL.createObjectURL(new Blob(["\uFEFF"+data.map(row=>row.map(csvCell).join(",")).join("\r\n")],{type:"text/csv;charset=utf-8;"}));const a=document.createElement("a");a.href=url;a.download="jai-ambey-daily-review-"+date+".csv";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
+ return <div className="section jam-day-review"><div className="section-head"><div><div className="jam-devotion">॥ जय माता दी ॥</div><h2>Daily Business Review · Roz ka hisaab</h2><p className="hint">Owner-only operational estimate from recorded transactions. Not a bank reconciliation or posted statutory profit report.</p></div><div className="jam-review-toolbar"><input aria-label="Review date" type="date" value={date} onChange={e=>setDate(e.target.value)}/><button className="btn sm" onClick={exportCsv}><Download size={14}/> CSV</button><button className="btn primary sm" onClick={()=>window.print()}><Printer size={14}/> Print</button></div></div>
+ <div className="jam-review-metrics">{cards.map(([name,v,desc])=><div className="card" key={name}><h3>{name}</h3><div className={"big "+(v<0?"red":"blue")}>{inr(v)}</div><p className="hint">{desc}</p></div>)}</div>
+ {r.issues.length>0&&<div className="jam-review-warning"><strong>Needs verification · {r.issues.length} data exceptions</strong><ul>{r.issues.map(x=><li key={x}>{x}</li>)}</ul></div>}
+ <div className="grid cols-2 jam-review-grid"><div className="card"><h3>Revenue &amp; profit bridge</h3><KV name="Gross POS sales" value={r.gross}/><KV name="Sales returns" value={-r.returnValue}/><KV name="Exchange adjustment" value={r.exchangeChange}/><KV name="Net POS sales" value={r.netSales}/><KV name="Cyber / Xerox revenue" value={r.serviceRevenue}/><KV name="Delivered repair revenue" value={r.repairRevenue}/><KV name="Recorded sales tax" value={-r.tax}/><KV name="Net cost of sold items" value={-r.cost}/><KV name="Cyber cost" value={-r.serviceCost}/><KV name="Repair cost" value={-r.repairCost}/><KV name="Finance dealer subvention" value={-r.financeFee}/><KV name="Gross recorded margin" value={r.grossProfit}/><KV name="Other income" value={r.extra}/><KV name="Shop + other expenses" value={-r.expense}/><KV name="Loan interest" value={-r.interest}/><KV name="Estimated net profit" value={r.netProfit}/><p className="hint">Stock purchases, loan principal and personal drawings do not reduce today's operating profit.</p></div>
+ <div className="card"><h3>Cash flow &amp; outstanding</h3><KV name="Stock purchases booked" value={r.purchases}/><KV name="Purchases paid at booking" value={r.purchasePaid}/><KV name="New supplier credit" value={r.purchaseCredit}/><KV name="Supplier repayments" value={r.supplierPaid}/><KV name="Customer khata recovered" value={r.customerPaid}/><KV name="Owner drawings" value={r.drawings}/><KV name="Net recorded movement (all modes)" value={r.netFlow}/><KV name="Current finance receivable" value={r.financeDue}/><KV name="Opening cash (recorded / carried)" value={r.opening}/><KV name="Expected cash from recorded cash movements" value={r.expectedCash}/>{r.closing?<><KV name="Saved closing expected cash" value={r.closing.expectedCash}/><KV name="Physical cash counted" value={r.closing.actualCashCounted}/><KV name="Saved cash difference" value={r.closing.overageOrShortage}/><KV name="Saved online difference" value={r.closing.onlineDiff}/></>:<p className="hint">No saved physical closing for this date.</p>}<p className="hint">Unallocated flows are excluded from expected cash. Compare with physical Galla and bank statement.</p></div></div>
+ <h3>Payment mode breakdown</h3><div className="table-wrap"><table><thead><tr><th>Mode</th><th>Received</th><th>Paid</th><th>Net</th></tr></thead><tbody>{channels.map(c=><tr key={c}><td>{labels[c]}</td><td>{inr(r.inflow[c])}</td><td>{inr(r.outflow[c])}</td><td>{inr(r.inflow[c]-r.outflow[c])}</td></tr>)}</tbody></table></div>
+ <h3>Money movement by source</h3><div className="table-wrap"><table><thead><tr><th>Source</th><th>Received</th><th>Paid</th></tr></thead><tbody>{r.flows.map(f=><tr key={f.label}><td>{f.label}</td><td>{inr(Object.values(f.inflow).reduce((a,b)=>a+b,0))}</td><td>{inr(Object.values(f.outflow).reduce((a,b)=>a+b,0))}</td></tr>)}</tbody></table></div>
+ <div className="grid cols-2 jam-review-grid"><div className="card"><h3>Today's next actions</h3>{r.actions.length?<ul>{r.actions.map(x=><li key={x}>{x}</li>)}</ul>:<p className="hint">No actionable trend in recorded transactions yet.</p>}</div><div className="card"><h3>Activity</h3><div className="kv"><span>Active invoices / cancelled</span><b>{r.sales.length} / {r.cancelled.length}</b></div><div className="kv"><span>Cyber transactions</span><b>{r.xerox.length}</b></div><div className="kv"><span>Repair received / delivered</span><b>{r.received.length} / {r.delivered.length}</b></div><div className="kv"><span>Returns / exchanges</span><b>{r.returns.length} / {r.exchanges.length}</b></div></div></div>
+ <h3>Top billed products · before invoice discount / returns / tax</h3><div className="table-wrap"><table><thead><tr><th>Product</th><th>Qty</th><th>Line value</th><th>Recorded cost</th></tr></thead><tbody>{r.topProducts.slice(0,20).map((x,i)=><tr key={i}><td>{x.name}</td><td>{x.qty}</td><td>{inr(x.revenue)}</td><td>{inr(x.cost)}</td></tr>)}</tbody></table></div>
+ <details><summary>Current customer / supplier balances</summary><div className="grid cols-2 jam-review-grid"><div className="card"><h3>Customer outstanding</h3>{r.customers.slice(0,25).map(c=><KV key={c.id} name={c.name} value={c.totalDue}/>)}</div><div className="card"><h3>Supplier outstanding</h3>{r.suppliers.slice(0,25).map(s=><KV key={s.id} name={s.name} value={s.totalPayable}/>)}</div></div></details>
+ <h3>Invoice activity ({r.sales.length+r.cancelled.length})</h3><div className="table-wrap"><table><thead><tr><th>Invoice</th><th>Time</th><th>Customer</th><th>Items</th><th>Mode</th><th>Total</th><th>Status</th></tr></thead><tbody>{[...r.sales,...r.cancelled].map(s=><tr key={s.id}><td>{s.invoiceNo}</td><td>{s.time}</td><td>{s.customer?.name||"Walk-in"}</td><td>{s.items.length}</td><td>{s.payment}</td><td>{inr(s.total)}</td><td>{s.status}</td></tr>)}</tbody></table></div>
+ <h3>Delivered repair activity</h3><div className="table-wrap"><table><thead><tr><th>Job</th><th>Customer</th><th>Service</th><th>Charge</th><th>Cost</th><th>Margin</th></tr></thead><tbody>{r.delivered.map(j=><tr key={j.id}><td>{j.jobNo}</td><td>{j.customerName}</td><td>{j.issue}</td><td>{inr(jobCharge(j))}</td><td>{inr(jobCost(j))}</td><td>{inr(jobCharge(j)-jobCost(j))}</td></tr>)}</tbody></table></div></div>;
 };

@@ -3,6 +3,7 @@ import { DollarSign, Printer, CheckCircle2, ChevronDown, ChevronUp, Smartphone, 
 import { Database, DailyGallaClosing } from "../types";
 import { inr, round2 } from "../utils/indianCurrency";
 import {activeSale,saleReceipts} from "../utils/retailIntegrity";
+import {paymentChannel} from "../utils/dayBusinessReview";
 import { uid, todayStr, nowTimeStr } from "../utils/fifoEngine";
 import { useAnimatedClose } from "../hooks/useAnimatedClose";
 import { buildDailyGallaEodMessage, openWhatsApp } from "../services/whatsapp";
@@ -116,7 +117,7 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
   const cashExpenses = (db.expenses.shop || []).concat(db.expenses.personal || [], db.expenses.other || [])
     .filter((e) => e.date === selectedDate && (!e.method || e.method === "Cash")).reduce((a, e) => a + e.amount, 0);
   const cashSupplierPaid = round2((db.supplierPayments || []).filter((p) => p.date === selectedDate && p.method === "Cash").reduce((a, p) => a + p.amount, 0)+(db.purchases||[]).filter(p=>p.date===selectedDate&&p.paymentStatus==="Paid Cash").reduce((a,p)=>a+p.total,0));
-  const cashRefunds = db.returns.filter((r) => r.date === selectedDate && r.refundMethod === "Cash").reduce((a, r) => a + (r.settlementAmount || 0), 0);
+  const cashRefunds = db.returns.filter((r) => r.date === selectedDate && paymentChannel(r.refundMethod) === "cash").reduce((a, r) => a + (r.settlementAmount || 0), 0);
   const cashExtraIncome = (db.extraIncome || []).filter((e) => e.date === selectedDate && (!e.method || e.method === "Cash")).reduce((a, e) => a + e.amount, 0);
 
   const totalCashIn = cashSales + cashKhata + cashXerox + cashRepairs + cashExtraIncome;

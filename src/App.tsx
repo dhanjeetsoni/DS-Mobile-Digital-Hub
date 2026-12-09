@@ -128,6 +128,7 @@ import {scopedQueueRows, scopeMatches, chooseSnapshotRecovery} from "./services/
 import { saveSnapshotRecovery, readSnapshotRecovery, clearSnapshotRecovery, archiveSnapshotRecovery } from "./services/repository";
 import {EncryptedBackupPanel} from "./components/EncryptedBackupPanel";
 import {TelegramBillMonitor} from "./components/TelegramBillMonitor";
+import {emitSyncEvent,QUEUE_CHANGED,STATE_DIRTY} from "./services/syncWake";
 import { openTelegramConnection, pollTelegramConnection, sendTelegramTest, sendTelegramSecurityAlert } from "./services/telegram";
 import { getRepairDiagnosis, getDetailedRepairDiagnostics, DetailedRepairDiagnostics } from "./services/aiOps";
 import { findAiSearchMatches } from "./services/aiSearch";
@@ -1086,6 +1087,7 @@ export default function App() {
   useEffect(() => {
     let active = true;
     let staffStatePoll: number|undefined;
+    let staffResume:(()=>void)|undefined;
     let channel: any = null;
     let stockChannel: any = null;
     let catalogChannel: any = null;
@@ -1286,14 +1288,19 @@ export default function App() {
           // The shared mirror cannot enforce per-person history visibility.
           // Poll the account-scoped state instead; live product stock retains
           // its separate redacted catalog subscription.
+          let refreshingStaff=false;
           const refreshStaffState=async()=>{
-            if(!stillCurrent()||!navigator.onLine||savingCloudRef.current)return;
+            if(refreshingStaff||!stillCurrent()||!navigator.onLine||savingCloudRef.current)return;
+            refreshingStaff=true;
             try{
               const fresh=await loadCloudState();
               if(stillCurrent()&&fresh?.storeId===profile.store_id)await acceptRemoteState(fresh.state,fresh.version,profile.id,profile.store_id);
             }catch(error){console.warn("Scoped staff state refresh unavailable",error);}
+            finally{refreshingStaff=false;}
           };
-          staffStatePoll=window.setInterval(()=>void refreshStaffState(),5000);
+          staffResume=()=>{if(!document.hidden)void refreshStaffState();};
+          window.addEventListener("online",staffResume);document.addEventListener("visibilitychange",staffResume);
+          staffStatePoll=window.setInterval(staffResume,3000);
 
         }
         await flushOfflineQueue();
@@ -1302,7 +1309,7 @@ export default function App() {
     bootstrap();
     const reconnect=async()=>{if(offlineBootstrapRef.current){const base=cloudBaseRef.current;if(!base||await cacheCloudSnapshot(base,dbRef.current))window.location.reload();else showToast("Local recovery cache unavailable; reconnect reload paused to protect unsynced records.","red");}};
     window.addEventListener("online",reconnect);
-    return () => { window.removeEventListener("online",reconnect); active = false; if(staffStatePoll!==undefined)window.clearInterval(staffStatePoll); if (channel) supabase.removeChannel(channel); if (stockChannel) supabase.removeChannel(stockChannel); if (catalogChannel) supabase.removeChannel(catalogChannel); };
+    return () => { window.removeEventListener("online",reconnect); active = false; if(staffStatePoll!==undefined)window.clearInterval(staffStatePoll); if(staffResume){window.removeEventListener("online",staffResume);document.removeEventListener("visibilitychange",staffResume);} if (channel) supabase.removeChannel(channel); if (stockChannel) supabase.removeChannel(stockChannel); if (catalogChannel) supabase.removeChannel(catalogChannel); };
   }, []);
 
   useEffect(() => {
@@ -1355,23 +1362,15 @@ export default function App() {
       } catch(error){console.warn("Cloud snapshot save failed; local recovery retained",error);if(active&&scopeMatches(cloudBaseRef.current,base))setCloudStatus("sync-error");}
       finally{savingCloudRef.current=false;}
     };
-    const timer=window.setTimeout(run,650), interval=window.setInterval(run,2000);
-    window.addEventListener("online",run);
-    return()=>{active=false;window.clearTimeout(timer);window.clearInterval(interval);window.removeEventListener("online",run);};
+    let dirtyTimer:number|undefined;
+    const dirty=()=>{window.clearTimeout(dirtyTimer);dirtyTimer=window.setTimeout(run,150);};
+    const timer=window.setTimeout(run,150), interval=window.setInterval(run,2000);
+    window.addEventListener(STATE_DIRTY,dirty);window.addEventListener("online",run);
+    return()=>{active=false;window.clearTimeout(timer);window.clearTimeout(dirtyTimer);window.clearInterval(interval);window.removeEventListener(STATE_DIRTY,dirty);window.removeEventListener("online",run);};
   }, [cloudReady,cloudProfile?.store_id,cloudProfile?.id,gateUnlocked]);
 
-  useEffect(() => {
-    if (!cloudUser) return;
-    const timer = window.setInterval(async () => {
-      try {
-        await flushOfflineQueue();
-        if (!document.hidden) await supabase.functions.invoke("telegram-outbox-worker", { body: { trigger: "client-pump" } });
-      } catch (error) {
-        console.warn("Background worker pump failed", error);
-      }
-    }, 15000);
-    return () => window.clearInterval(timer);
-  }, [cloudUser]);
+  // Server-side committed-outbox wake is authoritative. The connectivity
+  // scheduler below handles local queue replay; do not poll the worker separately.
 
   // Part 3: "X sales pending sync" — counts operations still sitting in the
   // local offline queue (sql.js, on-device) that haven't been replayed to
@@ -1395,8 +1394,9 @@ export default function App() {
       }
     };
     check();
+    window.addEventListener(QUEUE_CHANGED,check);
     const t = window.setInterval(check, 4000);
-    return () => { active = false; window.clearInterval(t); };
+    return () => { active = false; window.removeEventListener(QUEUE_CHANGED,check);window.clearInterval(t); };
   }, [cloudProfile?.id,cloudProfile?.store_id]);
 
   // Phase 17.6 (DS Mobile usability suggestion §8.3): "a small persistent
@@ -1782,6 +1782,7 @@ export default function App() {
     // the many stock-changing call sites.
     syncOutOfStockTimestamps(updated.products);
     dbRef.current=updated;setDb(updated);
+    emitSyncEvent(STATE_DIRTY);
     try {
       const base=cloudBaseRef.current;
       if(base)void cacheCloudSnapshot(base,updated);
@@ -2430,7 +2431,7 @@ export default function App() {
           ...(officialWhatsApp?{p_whatsapp_consent:true}:{}),
         });
         if (atomicError) throw atomicError;
-        if (atomicSaleId) {showToast("Cloud transaction committed atomically", "green");if(officialWhatsApp)void supabase.functions.invoke("whatsapp-invoice-worker",{body:{trigger:"checkout"}}).catch(()=>{});}
+        if (atomicSaleId) {showToast("Sale synced", "green");if(officialWhatsApp)void supabase.functions.invoke("whatsapp-invoice-worker",{body:{trigger:"checkout"}}).catch(()=>{});}
       } catch (e: any) {
         const msg = String(e?.message || e || "");
         const businessFailure = /insufficient|inventory mismatch|selling price|not authorized|invoice number already exists|invalid quantity|invalid payment amount|hardening_nonnegative_stock|IMEI reservation/i.test(msg);
@@ -2524,7 +2525,7 @@ export default function App() {
     // handled entirely server-side now — see the `enqueue_invoice_telegram`
     // trigger on `public.invoices` (supabase/migrations) which enqueues into
     // `telegram_outbox`, plus the deferred sale and snapshot service triggers. The `telegram-outbox-worker` function which a
-    // pg_cron job sweeps every 2 minutes regardless of whether any device's
+    // database wakes immediately after outbox insert and pg_cron retries every 15 seconds regardless of whether any device's
     // app is open. That path always resolves the shop's Owner/Manager chat
     // (not the specific signed-in user), includes "Sold By", and works for
     // staff sales made while fully offline, once the sale syncs to cloud.

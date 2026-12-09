@@ -13,13 +13,14 @@ export async function collectCatalogRows<T extends {id:string}>(read:(after:stri
  }
  throw Error("Catalog pagination did not finish");
 }
-export function stockMapFromRows(rows:{id:string;client_id?:string|null;stock_qty:unknown}[]):Record<string,number>{
+export function stockMapFromRows(rows:{id:string;client_id?:string|null;sku?:string|null;stock_qty:unknown}[]):Record<string,number>{
  const result:Record<string,number>=Object.create(null);
  for(const row of rows){
   const n=Number(row.stock_qty);
   if(row.stock_qty==null||!Number.isFinite(n))throw Error("Invalid live stock quantity");
   result[row.id]=n;
   if(row.client_id)result[row.client_id]=n;
+  if(row.sku)result["\u0000sku:"+row.sku]=n;
  }
  return result;
 }

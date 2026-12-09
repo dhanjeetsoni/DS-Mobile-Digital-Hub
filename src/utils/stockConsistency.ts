@@ -1,0 +1,57 @@
+type QtyMap=Record<string,number>;
+type StockProduct={id:string;sku?:string|null;stock:number};
+export type StockView={scope:string;stock:QtyMap;caps:QtyMap};
+export const skuStockKey=(sku:string)=>"\u0000sku:"+sku;
+export const emptyStockView=(scope=""):StockView=>({scope,stock:{},caps:{}});
+const valid=(n:unknown):n is number=>typeof n==="number"&&Number.isFinite(n)&&n>=0;
+export function availableStock(p:StockProduct,view:StockView,scope:string):number{
+ const local=valid(p.stock)?p.stock:0;
+ if(!scope||view.scope!==scope)return local;
+ const keys=[p.id,...(p.sku?[skuStockKey(p.sku)]:[])];
+ const authoritative=keys.map(k=>view.stock[k]).filter(valid);
+ const caps=keys.map(k=>view.caps[k]).filter(valid);
+ // Prefer current SKU if a previously deleted client alias has a tombstone.
+ const server=p.sku&&valid(view.stock[skuStockKey(p.sku)])?view.stock[skuStockKey(p.sku)]:authoritative[0];
+ return Math.min(server??local,...caps);
+}
+export function combineStockCaps(a:QtyMap,b:QtyMap):QtyMap{
+ const out={...a};
+ for(const [k,v] of Object.entries(b))if(valid(v))out[k]=valid(out[k])?Math.min(out[k],v):v;
+ return out;
+}
+export function pendingSaleCaps(rows:readonly {operation:string;payload:any}[],deviceId:string):QtyMap{
+ let caps:QtyMap={};
+ for(const row of rows){
+  if(row.operation!=="sale"||row.payload?.deviceId!==deviceId)continue;
+  const payload=row.payload?.payload;const items=(payload?.sale||payload)?.items;
+  if(!Array.isArray(items))continue;
+  for(const item of items){
+   if(item?.isService||typeof item?.productId!=="string")continue;
+   const after=valid(item.stockAfterSale)?item.stockAfterSale:valid(item.stockAtSale)&&valid(item.qty)?Math.max(0,item.stockAtSale-item.qty):null;
+   if(after===null)continue;
+   const next:QtyMap={[item.productId]:after};
+   if(typeof item.sku==="string"&&item.sku)next[skuStockKey(item.sku)]=after;
+   caps=combineStockCaps(caps,next);
+  }
+ }
+ return caps;
+}
+// A complete successful read can retire transient caps. A queued sale cap
+// stays until the local operation is durably removed after server replay.
+export function reconcileStockRead(previous:StockView,fresh:QtyMap,pending:QtyMap,scope:string):StockView{
+ const stock={...fresh};
+ if(previous.scope===scope)for(const k of Object.keys(previous.stock))if(!Object.prototype.hasOwnProperty.call(stock,k))stock[k]=0;
+ return {scope,stock,caps:pending};
+}
+export function readScopedStock(scope:string):StockView{
+ if(!scope)return emptyStockView();
+ try{
+  const value=JSON.parse(localStorage.getItem("dsmdh-confirmed-stock-v1:"+scope)||"null");
+  if(value?.scope!==scope||!value.stock||typeof value.stock!=="object"||Array.isArray(value.stock))return emptyStockView(scope);
+  return {scope,stock:Object.fromEntries(Object.entries(value.stock).filter(([,v])=>valid(v))) as QtyMap,caps:{}};
+ }catch{return emptyStockView(scope);}
+}
+export function cacheScopedStock(view:StockView){
+ if(!view.scope)return;
+ try{localStorage.setItem("dsmdh-confirmed-stock-v1:"+view.scope,JSON.stringify({scope:view.scope,stock:view.stock}));}catch{/* durable queue and existing scoped cache remain authoritative offline */}
+}

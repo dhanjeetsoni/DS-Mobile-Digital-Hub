@@ -125,7 +125,7 @@ async function readAllLiveProductRows(storeId:string,columns:string):Promise<any
  });
 }
 export async function fetchLiveStock(storeId: string): Promise<Record<string, number>> {
-  return stockMapFromRows(await readAllLiveProductRows(storeId,"id,client_id,stock_qty"));
+  return stockMapFromRows(await readAllLiveProductRows(storeId,"id,client_id,sku,stock_qty"));
 }
 
 /**
@@ -140,21 +140,21 @@ export async function fetchLiveStock(storeId: string): Promise<Record<string, nu
  * SELECT, so a staff session subscribing directly to `products` never
  * receives a single event (no error either — it just silently never fires).
  */
-export function subscribeToLiveStock(storeId: string, onChange: (productId: string, stockQty: number) => void) {
+export function subscribeToLiveStock(storeId: string, onChange: (productId: string, stockQty: number) => void,onReady?:()=>void) {
   const channel = supabase
     .channel(`live-stock-${storeId}`)
     .on(
       "postgres_changes",
       { event: "*", schema: "public", table: "products_staff_view", filter: `store_id=eq.${storeId}` },
       (payload: any) => {
-        if(payload.eventType==="DELETE")return;
+        if(payload.eventType==="DELETE"){if(payload.old?.id)onChange(payload.old.id,0);return;}
         const row=payload.new;
         if(!row?.id||row.stock_qty==null||!Number.isFinite(Number(row.stock_qty)))return;
         onChange(row.id,Number(row.stock_qty));
         if(row.client_id&&row.client_id!==row.id)onChange(row.client_id,Number(row.stock_qty));
       }
     )
-    .subscribe();
+    .subscribe(status=>{if(status==="SUBSCRIBED")onReady?.();});
   return channel;
 }
 

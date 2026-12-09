@@ -113,6 +113,8 @@ jobs:
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
             version="$REQUESTED_VERSION"
+          elif [ "$GITHUB_REF_NAME" = "hardening/production-reliability-stable-1.1.0-20261209" ]; then
+            version="1.1.0"
           elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
             version="${GITHUB_REF_NAME#v}"
           else
@@ -149,7 +151,7 @@ jobs:
           fi
 
       - name: Require updater signing for tagged releases
-        if: startsWith(github.ref, 'refs/tags/v') && steps.signing_check.outputs.has_key != 'true'
+        if: (startsWith(github.ref, 'refs/tags/v') || github.ref_name == 'hardening/production-reliability-stable-1.1.0-20261209') && steps.signing_check.outputs.has_key != 'true'
         run: exit 1
 
       - name: Disable updater signing if no key is set yet
@@ -272,6 +274,8 @@ jobs:
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
             version="$REQUESTED_VERSION"
+          elif [ "$GITHUB_REF_NAME" = "hardening/production-reliability-stable-1.1.0-20261209" ]; then
+            version="1.1.0"
           elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
             version="${GITHUB_REF_NAME#v}"
           else
@@ -377,7 +381,7 @@ jobs:
         run: node scripts/ci-wire-android-biometric-permission.mjs src-tauri/gen/android/app/src/main/AndroidManifest.xml
 
       - name: Require Android release keystore for tagged releases
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || github.ref_name == 'hardening/production-reliability-stable-1.1.0-20261209'
         shell: bash
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -450,7 +454,7 @@ jobs:
       - name: Verify packaged APK, permissions, signing and version
         shell: bash
         env:
-          REQUIRE_RELEASE_SIGNING: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          REQUIRE_RELEASE_SIGNING: ${{ startsWith(github.ref, 'refs/tags/v') || github.ref_name == 'hardening/production-reliability-stable-1.1.0-20261209' }}
         run: python3 scripts/verify-native-apk.py src-tauri/gen/android/app/build/outputs/apk "$APP_BUILD_NUMBER" dist
 
       - name: Upload ${{ matrix.variant }} APK
@@ -517,7 +521,7 @@ jobs:
           if-no-files-found: warn
 
   release:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || github.ref_name == 'hardening/production-reliability-stable-1.1.0-20261209'
     needs: [windows, android, android-emulator, windows-runtime]
     runs-on: ubuntu-latest
     # Needed so the built-in GITHUB_TOKEN can create a Release and attach
@@ -539,7 +543,10 @@ jobs:
       - name: Create GitHub Release with all builds attached
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ github.event_name == 'workflow_dispatch' && format('manual-{0}-run{1}', github.event.inputs.version, github.run_number) || github.ref_name }}
+          tag_name: ${{ github.ref_name == 'hardening/production-reliability-stable-1.1.0-20261209' && format('staged-1.1.0-run{0}', github.run_number) || (github.event_name == 'workflow_dispatch' && format('manual-{0}-run{1}', github.event.inputs.version, github.run_number) || github.ref_name) }}
+          target_commitish: ${{ github.sha }}
+          draft: ${{ github.ref_name == 'hardening/production-reliability-stable-1.1.0-20261209' }}
+          name: ${{ github.ref_name == 'hardening/production-reliability-stable-1.1.0-20261209' && 'DS Mobile Digital Hub 1.1.0 — signed draft' || github.ref_name }}
           # Attach every build so a human downloads + uploads them into the
           # Owner app's App Versions panel - this workflow never publishes
           # to app_versions/Supabase itself (see file header comment).

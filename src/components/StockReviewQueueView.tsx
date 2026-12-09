@@ -40,6 +40,7 @@ export const StockReviewQueueView: React.FC<StockReviewQueueViewProps> = ({ db, 
     setBusyId(product.id);
     try {
       if (storeId) await setProductReviewStatus(storeId, product.id, true);
+      for(const batch of db.stockBatches||[])if(batch.productId===product.id&&batch.source==="opening-stock"&&batch.qty===batch.remainingQty)batch.purchasePrice=product.purchasePrice!;
       product.reviewStatus = "live";
       onUpdate();
       toast(`${product.name} ab Live hai — Sell mein dikhega`, "green");
@@ -51,6 +52,7 @@ export const StockReviewQueueView: React.FC<StockReviewQueueViewProps> = ({ db, 
   };
 
   const handleReject = async (product: Product) => {
+    if(!ownerMode||busyId)return;
     if (!window.confirm(`"${product.name}" ko hata dein? Yeh wapas nahi aayega.`)) return;
     setBusyId(product.id);
     try {

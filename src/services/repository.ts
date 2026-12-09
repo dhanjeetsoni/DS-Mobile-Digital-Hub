@@ -341,9 +341,14 @@ export async function upsertProductCatalog(storeId: string, product: any): Promi
  * touch an already-approved/live product, even by mistake.
  */
 export async function setProductReviewStatus(storeId: string, productId: string, approve: boolean): Promise<void> {
+  // Fast-stock drafts may carry a device-generated client ID, not a server UUID.
+  const isUuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(productId);
+  const {data:row,error:lookupError}=await supabase.from("products").select("id").eq("store_id",storeId).eq(isUuid?"id":"client_id",productId).maybeSingle();
+  if(lookupError)throw lookupError;
+  if(!row?.id)throw new Error("Pending product is not synchronized yet. Reopen after sync.");
   const { error } = await supabase.rpc("set_product_review_status", {
     p_store_id: storeId,
-    p_product_id: productId,
+    p_product_id: row.id,
     p_approve: approve,
   });
   if (error) throw error;

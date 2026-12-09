@@ -94,6 +94,9 @@ export interface AppUpdateInfo extends LiveAppVersion {
  * has ever been published for this platform yet.
  */
 export async function checkForAppUpdate(): Promise<AppUpdateInfo | null> {
+  // Dedicated package IDs must never receive the unified APK. Until a
+  // separately verified backend update channel exists, install these manually.
+  if (env.VITE_APP_ANDROID_ROLE === "staff" || env.VITE_APP_ANDROID_ROLE === "owner") return null;
   const platform = detectRunningPlatform();
   const installed = getInstalledVersion();
   let rows: LiveAppVersion[];

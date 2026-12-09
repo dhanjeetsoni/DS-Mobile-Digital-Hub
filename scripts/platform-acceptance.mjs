@@ -47,9 +47,9 @@ async function checkMobileLayout(p, feature, modal=false) {
 }
 const browser=await chromium.launch({headless:true});
 try{
- for(const [variant,platform,port] of [["full","windows",4191],["mobile","mobile-android",4192]]){
+ for(const [variant,platform,port,shell] of [["full","windows",4191,""],["mobile","mobile-android",4192,"mobile"],["mobile","staff-android",4193,"staff"],["mobile","owner-android",4194,"owner"]]){
   const dir="dist-ci-"+variant,url="http://127.0.0.1:"+port;
-  execFileSync(process.execPath,["node_modules/vite/bin/vite.js","build","--outDir",dir],{stdio:"inherit",env:{...process.env,VITE_SUPABASE_URL:host,VITE_SUPABASE_PUBLISHABLE_KEY:"synthetic-test-public-key",VITE_APP_VARIANT:variant,VITE_APP_PLATFORM:platform,VITE_APP_VERSION:"0.0.0-ci-only",VITE_APP_BUILD:"1"}});
+  execFileSync(process.execPath,["node_modules/vite/bin/vite.js","build","--outDir",dir],{stdio:"inherit",env:{...process.env,VITE_SUPABASE_URL:host,VITE_SUPABASE_PUBLISHABLE_KEY:"synthetic-test-public-key",VITE_APP_VARIANT:variant,VITE_APP_ANDROID_ROLE:shell,VITE_APP_PLATFORM:platform,VITE_APP_VERSION:"0.0.0-ci-only",VITE_APP_BUILD:"1"}});
   const server=spawn(process.execPath,["node_modules/vite/bin/vite.js","preview","--outDir",dir,"--host","127.0.0.1","--port",String(port),"--strictPort"],{stdio:"inherit"});
   try{
    let ready=false;for(let i=0;i<50;i++){try{if((await fetch(url)).ok){ready=true;break;}}catch{}await new Promise(r=>setTimeout(r,200));}assert(ready);
@@ -106,7 +106,13 @@ try{
      await login.waitFor();
      await submit.click();await p.getByRole("alert").getByText("Login ID aur Password dono bharo.").waitFor();assert.equal(signInCount,0);
      await login.fill(role);await password.fill("invalid");await submit.click();await p.getByText("Galat Login ID ya Password.",{exact:true}).waitFor();assert.equal(signInCount,1);
-     await password.fill("CI-synthetic-only");await submit.click();await p.locator("#app").waitFor({timeout:30000});
+     await password.fill("CI-synthetic-only");await submit.click();
+     if((shell==="staff"&&role!=="staff")||(shell==="owner"&&role!=="manager")){
+      await p.getByText("Account role does not match this Android app.",{exact:true}).waitFor();
+      assert.equal(await p.locator("#app").count(),0);
+      results.push({platform,role,feature:"wrong-role-login",status:"functional"});continue;
+     }
+     await p.locator("#app").waitFor({timeout:30000});
      assert.equal(signInCount,2);
      assert.equal(await p.locator("#staff-gate-password").count(),0);
      // Operate the actual POS in each platform/role, with the network

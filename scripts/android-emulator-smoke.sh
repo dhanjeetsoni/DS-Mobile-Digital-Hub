@@ -5,12 +5,14 @@ out="${2:-android-runtime-review}"
 mkdir -p "$out"
 apk="$(find "$root" -type f -name '*universal*.apk' | sort | head -n1)"
 if [ -z "$apk" ]; then echo "Universal APK missing for emulator test"; exit 1; fi
-package="com.dsmobile.digitalhub"
+variant="${3:-mobile}"
+case "$variant" in mobile) package="com.dsmobile.digitalhub";; staff|owner) package="com.dsmobile.digitalhub.$variant";; *) echo "Unknown APK variant"; exit 1;; esac
 collect_diagnostics() {
   adb shell screencap -p /sdcard/dsmdh-screen.png && adb pull /sdcard/dsmdh-screen.png "$out/screen.png" || true
   adb logcat -d -s AndroidRuntime chromium Tauri > "$out/runtime.txt" || true
   adb shell dumpsys activity activities > "$out/activities.txt" || true
   adb shell dumpsys webviewupdate > "$out/webview-provider.txt" || true
+  adb shell dumpsys meminfo "$package" > "$out/memory-final.txt" || true
 }
 trap collect_diagnostics EXIT
 adb wait-for-device
@@ -60,5 +62,12 @@ wait_for_contract cleared >/dev/null
 adb shell am force-stop "$package"
 adb shell am start -W -n "$activity" | tee "$out/relaunch.txt"
 wait_for_contract cleared >/dev/null
+for iteration in $(seq 1 5); do
+  adb shell am force-stop "$package"
+  adb shell am start -W -n "$activity" > "$out/cold-start-$iteration.txt"
+  grep -q "Status: ok" "$out/cold-start-$iteration.txt"
+  wait_for_contract cleared >/dev/null
+  adb shell dumpsys meminfo "$package" > "$out/memory-$iteration.txt"
+done
 echo '{"installed":true,"loginScreenVerified":true,"emptyCredentialRejectionVerified":true,"resetVerified":true,"typedCredentialMaskingVerified":true,"backgroundResumeVerified":true,"coldRelaunchVerified":true,"scope":"Android emulator unified mobile login; no real account or physical hardware"}' > "$out/boot-verification.json"
 echo "PASS unified mobile APK launch, native login fields, empty credential rejection and reset"

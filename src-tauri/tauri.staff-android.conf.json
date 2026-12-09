@@ -1,0 +1,20 @@
+{
+  "productName": "DS Mobile Staff",
+  "identifier": "com.dsmobile.digitalhub.staff",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "DS Mobile Staff",
+        "url": "index.html",
+        "create": true,
+        "visible": true
+      }
+    ]
+  },
+  "bundle": {
+    "android": {
+      "minSdkVersion": 24
+    }
+  }
+}

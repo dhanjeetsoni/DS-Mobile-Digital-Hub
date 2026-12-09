@@ -1,0 +1,20 @@
+{
+  "productName": "DS Mobile Owner",
+  "identifier": "com.dsmobile.digitalhub.owner",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "DS Mobile Owner",
+        "url": "index.html",
+        "create": true,
+        "visible": true
+      }
+    ]
+  },
+  "bundle": {
+    "android": {
+      "minSdkVersion": 24
+    }
+  }
+}

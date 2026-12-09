@@ -26,7 +26,9 @@
     "functions:deploy:ai": "npx supabase functions deploy ai-gateway ai-price-advisor ai-product-photo ai-product-specs ai-search-match enhance-product-photo --project-ref vjimgnmbgghtsfafamye",
     "functions:deploy:telegram": "npx supabase functions deploy telegram-connect telegram-outbox-worker daily-digest-worker --project-ref vjimgnmbgghtsfafamye",
     "functions:deploy:staff": "npx supabase functions deploy staff-manage --project-ref vjimgnmbgghtsfafamye",
-    "functions:deploy:all": "npx supabase functions deploy --project-ref vjimgnmbgghtsfafamye"
+    "functions:deploy:all": "npx supabase functions deploy --project-ref vjimgnmbgghtsfafamye",
+    "android:staff:build": "tauri android build --config src-tauri/tauri.staff-android.conf.json",
+    "android:owner:build": "tauri android build --config src-tauri/tauri.owner-android.conf.json"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

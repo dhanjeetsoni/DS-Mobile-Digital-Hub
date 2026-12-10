@@ -10,6 +10,12 @@ export function returnSelectionIssue(db:Database,sale:Sale,selection:Record<stri
   const lines=sale.items.filter(i=>i.productId===id);
   if(lines.length!==1)return "Multiple lines share a product. Review exact billed line before returning.";
   const line=lines[0],product=db.products.find(p=>p.id===id);
+  const sameInvoice=(x:{saleId:string;invoiceNo:string})=>x.saleId===sale.id||x.invoiceNo===sale.invoiceNo;
+  const previousLines=[...(db.returns||[]).filter(sameInvoice).flatMap(x=>x.items||[]),...(db.exchanges||[]).filter(sameInvoice).flatMap(x=>x.returnedItems||[])].filter(i=>i.productId===id);
+  const recorded=line.returnedQty??0;
+  if(!Number.isSafeInteger(recorded)||recorded<0||previousLines.some(i=>!Number.isSafeInteger(i.qty)||i.qty<=0))return "Invalid previous return quantity. Reconcile invoice history.";
+  const returned=Math.max(recorded,previousLines.reduce((sum,i)=>sum+i.qty,0));
+  if(qty+returned>line.qty)return "Return exceeds remaining billed quantity.";
   if(!product||line.isService||!Number.isSafeInteger(qty)||qty<=0||qty>line.qty||!Number.isFinite(line.price)||line.price<0||!Number.isFinite(line.purchasePrice)||line.purchasePrice<0)return "Invalid return quantity, product or original cost.";
   if(product.isMobilePhone||line.selectedImeis?.length){
    const imei=verifiedImeis[id];

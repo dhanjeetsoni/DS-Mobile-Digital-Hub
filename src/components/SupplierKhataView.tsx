@@ -2,6 +2,8 @@ import React, { useState } from "react";
 import { BookOpen, Plus, DollarSign, Search, CheckCircle2, Building, Phone, ArrowUpRight } from "lucide-react";
 import { Database, Supplier, SupplierPayment } from "../types";
 import { inr } from "../utils/indianCurrency";
+import {validMoney} from "../utils/counterValidation";
+import {supplierPaymentIssue,supplierBalanceAfterPayment} from "../utils/supplierPaymentGuard";
 import { uid, todayStr } from "../utils/fifoEngine";
 import { queueOfflineOperation } from "../services/repository";
 import {SupplierComparisonPanel} from "./SupplierComparisonPanel";
@@ -48,6 +50,7 @@ export const SupplierKhataView: React.FC<SupplierKhataViewProps> = ({ db, onUpda
       toast("Supplier ka naam daalna zaroori hai", "red");
       return;
     }
+    if(!validMoney(newSupplier.openingPayable)){toast("Opening payable must be valid non-negative money.","red");return;}
     const sup: Supplier = {
       id: uid("sup"),
       name: newSupplier.name.trim(),
@@ -80,16 +83,15 @@ export const SupplierKhataView: React.FC<SupplierKhataViewProps> = ({ db, onUpda
   const handleRecordPayment = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedSupplier) return;
+    const supplier=db.suppliers.find(s=>s.id===selectedSupplier.id);
     const amt = Number(paymentForm.amount);
-    if (!amt || amt <= 0) {
-      toast("Sahi payment amount daalein", "red");
-      return;
-    }
+    const issue=supplierPaymentIssue(supplier,amt,paymentForm.method);
+    if(issue||!supplier){toast(issue||"Supplier missing","red");return;}
 
     const payRecord: SupplierPayment = {
       id: uid("spay"),
-      supplierId: selectedSupplier.id,
-      supplierName: selectedSupplier.name,
+      supplierId: supplier.id,
+      supplierName: supplier.name,
       date: todayStr(),
       amount: amt,
       method: paymentForm.method,
@@ -100,15 +102,15 @@ export const SupplierKhataView: React.FC<SupplierKhataViewProps> = ({ db, onUpda
     if (!db.supplierPayments) db.supplierPayments = [];
     db.supplierPayments.push(payRecord);
 
-    selectedSupplier.totalPayable = Math.max(0, (selectedSupplier.totalPayable || 0) - amt);
+    supplier.totalPayable = supplierBalanceAfterPayment(supplier,payRecord);
     onUpdate();
     queueOfflineOperation("supplier", "supplier_transactions", {
       kind: "payment",
-      payment: { supplierId: selectedSupplier.id, supplierName: selectedSupplier.name, amount: amt, method: paymentForm.method, invoiceRef: payRecord.invoiceRef, notes: payRecord.notes },
+      payment: { supplierId: supplier.id, supplierName: supplier.name, amount: amt, method: paymentForm.method, invoiceRef: payRecord.invoiceRef, notes: payRecord.notes },
     }).catch(() => {});
     setIsPaymentModalOpen(false);
     setPaymentForm({ amount: 0, method: "UPI", invoiceRef: "", notes: "" });
-    toast(`Payment of ${inr(amt)} recorded for ${selectedSupplier.name}`, "green");
+    toast(`Payment of ${inr(amt)} recorded for ${supplier.name}`, "green");
   };
 
   return (

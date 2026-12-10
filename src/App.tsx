@@ -123,7 +123,8 @@ import { syncPinFromServer, verifyPin, setMyPin, hasPinConfigured, isBiometricEn
 import { biometricCheck, authenticateBiometric, getMyStaffAccessPolicy } from "./services/phase6";
 import { MOBILE_LOCK_SERVICES } from "./utils/mobileLockServices";
 import { supabase, getCurrentProfile, isCloudConfigured } from "./services/supabaseClient";
-import {requireReceiptReference} from "./utils/saleConfirmation";
+import {checkoutAcknowledgement,checkoutNeedsReplay} from "./utils/saleConfirmation";
+import {validMoney} from "./utils/counterValidation";
 import { enqueueScopedCheckout,enqueueScopedCustomerPayment,enqueueScopedSupplierPayment,wakeScopedPaymentQueue,deviceId, loadCloudState, saveCloudState, flushOfflineQueue, persistLocalState, startConnectivitySync, fetchLiveStock, subscribeToLiveStock, fetchLiveCatalog, subscribeToLiveCatalog, fetchFullBackup, type LiveCatalogEntry } from "./services/repository";
 import { backfillLegacyProductPhotos, deleteProductPhotoByUrl, cleanupStaleOutOfStockPhotos } from "./services/photoStorage";
 import {applyProductPhotoMigration,clearConfirmedDeletedPhotos} from "./utils/productPhotoIntegrity";
@@ -2217,7 +2218,7 @@ export default function App() {
     if (cart.length === 0 || checkoutInFlight.current) return;
     checkoutInFlight.current=true;setCheckoutBusy(true);
     try {
-    if(!cartIdentifiersValid(cart)||cart.some(i=>!Number.isFinite(i.price)||i.price<0||!Number.isSafeInteger(i.qty)||i.qty<=0)){showToast("Invalid quantity, price or duplicate device identifier.","red");return;}
+    if(!cartIdentifiersValid(cart)||cart.some(i=>!validMoney(i.price)||!Number.isSafeInteger(i.qty)||i.qty<=0)){showToast("Invalid quantity, price or duplicate device identifier.","red");return;}
     const subtotal = cart.reduce((a, i) => a + i.price * i.qty, 0);
     if(!Number.isFinite(subtotal)||!Number.isFinite(cartDiscount)||cartDiscount<0||cartDiscount>subtotal){showToast("Invalid bill amount or discount.","red");return;}
     const { taxAmount, total } = computeSaleTotals(subtotal, cartDiscount, db.settings.gstEnabled, db.settings.gstPercent);
@@ -2227,7 +2228,9 @@ export default function App() {
     const idempotencyKey = crypto.randomUUID();
     // Online: the server reserves the authoritative invoice number atomically.
     // Offline: use a temporary number; sync replaces it with the server number.
-    let invoiceNo = `OFF-${new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14)}-${idempotencyKey.slice(0, 8).toUpperCase()}`;
+    const provisionalInvoiceNo = `OFF-${new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14)}-${idempotencyKey.slice(0, 8).toUpperCase()}`;
+    let invoiceNo = provisionalInvoiceNo;
+    let pendingCloudSale = false;
     workingDb.invoiceSeq = (workingDb.invoiceSeq || 1) + 1;
 
     let customerId: string | null = null;
@@ -2247,7 +2250,7 @@ export default function App() {
         card: cd,
         credit: cr,
       };
-      amountPaid = c + u + cd;
+      amountPaid = round2(c + u + cd);
       dueAmount = cr;
     } else if (paymentMode === "Credit / Udhaar") {
       dueAmount = total;
@@ -2258,7 +2261,7 @@ export default function App() {
     }
 
     if(dueAmount>0&&!customerData.phone.trim()){showToast("Customer phone is required for credit sales.","red");return;}
-    if(isFinanceMode&&(!Number.isFinite(amountPaid)||amountPaid<0||amountPaid>total||!Number.isFinite(financeForm.dbdAmount)||financeForm.dbdAmount<0||financeForm.dbdAmount>total-amountPaid||!Number.isFinite(financeForm.processingFee)||financeForm.processingFee<0||!financeForm.loanAccountNo.trim())){showToast("Invalid finance down payment.","red");return;}
+    if(isFinanceMode&&(!validMoney(amountPaid)||amountPaid>total||!validMoney(financeForm.dbdAmount)||financeForm.dbdAmount>total-amountPaid||!validMoney(financeForm.processingFee)||!financeForm.loanAccountNo.trim())){showToast("Invalid finance down payment.","red");return;}
     if (customerData.phone) {
       let cust = workingDb.customers.find((c) => c.phone === customerData.phone);
       if (!cust) {
@@ -2453,13 +2456,12 @@ export default function App() {
     // The existing local state remains the UI cache and offline fallback.
     if (cloudProfile?.store_id && cloudUser) {
       try {
-        const { data: reservedInvoice, error: reserveError } = await supabase.rpc("reserve_invoice_number", {
+        const reservation = await supabase.rpc("reserve_invoice_number", {
           p_store_id: cloudProfile.store_id,
           p_prefix: workingDb.settings.invoicePrefix || "DSM",
           p_idempotency_key: idempotencyKey,
         });
-        if (reserveError) throw reserveError;
-        invoiceNo = requireReceiptReference(reservedInvoice);
+        const reservedInvoiceNo = checkoutAcknowledgement(reservation);
 
         // Local products only ever carry a client-generated id (e.g. "p_<uuid>")
         // — atomic_complete_sale needs a real row in public.products. Resolve
@@ -2468,7 +2470,7 @@ export default function App() {
         // error and never reaches the server (see resolve_product_for_sale()).
         const resolvedItems = await Promise.all(saleItems.map(async (i) => {
           if(i.isService)return {product_id:null,is_service:true,service_name:i.name,service_category:i.category,service_note:i.customQuote??null,quantity:i.qty,unit_price:i.price};
-          const { data: realId, error: resolveError } = await supabase.rpc("resolve_product_for_sale", {
+          const resolved = await supabase.rpc("resolve_product_for_sale", {
             p_store_id: cloudProfile.store_id,
             p_local_id: String(i.productId),
             p_sku: i.sku,
@@ -2480,13 +2482,12 @@ export default function App() {
             p_stock_qty: i.stockAtSale,
             p_min_stock: i.minStock,
           });
-          if (resolveError) throw resolveError;
-          return { product_id: requireReceiptReference(realId), quantity: i.qty, unit_price: i.price, selected_imeis:i.selectedImeis??[], is_gift: i.isGift ?? false, warranty_enabled: i.warrantyEnabled, warranty_months: i.warrantyMonths, warranty_start: i.warrantyStart ?? null, warranty_end: i.warrantyEnd ?? null };
+          return { product_id: checkoutAcknowledgement(resolved), quantity: i.qty, unit_price: i.price, selected_imeis:i.selectedImeis??[], is_gift: i.isGift ?? false, warranty_enabled: i.warrantyEnabled, warranty_months: i.warrantyMonths, warranty_start: i.warrantyStart ?? null, warranty_end: i.warrantyEnd ?? null };
         }));
 
-        const { data: atomicSaleId, error: atomicError } = await supabase.rpc(officialWhatsApp?"atomic_complete_sale_v3":"atomic_complete_sale_v2", {
+        const committed = await supabase.rpc(officialWhatsApp?"atomic_complete_sale_v3":"atomic_complete_sale_v2", {
           p_store_id: cloudProfile.store_id,
-          p_invoice_no: invoiceNo,
+          p_invoice_no: reservedInvoiceNo,
           p_customer_name: customerData.name || null,
           p_customer_phone: customerData.phone || null,
           p_payment_method: isFinanceMode ? `Finance (${financeForm.company})` : paymentMode,
@@ -2500,26 +2501,42 @@ export default function App() {
           p_finance_net_receivable: financeDetails?.netBankReceivable ?? null,
           ...(officialWhatsApp?{p_whatsapp_consent:true}:{}),
         });
-        if (atomicError) throw atomicError;
-        requireReceiptReference(atomicSaleId);
-        if (atomicSaleId) {showToast("Sale synced", "green");if(officialWhatsApp)void supabase.functions.invoke("whatsapp-invoice-worker",{body:{trigger:"checkout"}}).catch(()=>{});}
+        checkoutAcknowledgement(committed);
+        invoiceNo = reservedInvoiceNo;
+        showToast("Sale synced", "green");
+        if(officialWhatsApp)void supabase.functions.invoke("whatsapp-invoice-worker",{body:{trigger:"checkout"}}).catch(()=>{});
       } catch (e: any) {
         const msg = String(e?.message || e || "");
-        const businessFailure = /insufficient|inventory mismatch|selling price|not authorized|invoice number already exists|invalid quantity|invalid payment amount|hardening_nonnegative_stock|IMEI reservation/i.test(msg);
-        if (businessFailure) {
+        if (!checkoutNeedsReplay(e)) {
           showToast(msg || "Sale rejected by server.", "red");
           return;
         }
         console.warn("Cloud sale unavailable; queuing offline transaction", e);
         try {
           await enqueueScopedCheckout({storeId:cloudProfile.store_id,profileId:cloudProfile.id},"sale", { invoiceNo, items: saleItems, total, payment: isFinanceMode ? `Finance (${financeForm.company})` : paymentMode, customer: customerData, discount: cartDiscount, taxAmount, amountPaid, dueAmount, financeLoanAmount: financeDetails?.loanAmount ?? null, financeNetReceivable: financeDetails?.netBankReceivable ?? null, whatsappConsent:officialWhatsApp }, idempotencyKey);
+          pendingCloudSale = true;
         } catch (queueError) {
-          showToast("Sale could not be safely queued. Please retry.", "red");
+          showToast("Check the cloud invoice and sync queue before rebilling. Device storage failed.", "red");
           return;
         }
       }
     }
 
+    if (invoiceNo !== provisionalInvoiceNo) {
+      for (const item of saleItems) {
+        const product = workingDb.products.find(p => p.id === item.productId);
+        for (const unit of product?.units || []) {
+          if (unit.soldInvoiceNo === provisionalInvoiceNo) unit.soldInvoiceNo = invoiceNo;
+        }
+      }
+      for (const unit of workingDb.imeiRegistry || []) {
+        if (unit.soldInvoiceNo === provisionalInvoiceNo) unit.soldInvoiceNo = invoiceNo;
+      }
+      const customer = workingDb.customers.find(c => c.id === customerId);
+      for (const entry of customer?.loyaltyHistory || []) {
+        if (entry.invoiceNo === provisionalInvoiceNo) entry.invoiceNo = invoiceNo;
+      }
+    }
     const saleRecord: Sale = {
       id: uid("s"),
       syncOperationId: idempotencyKey,
@@ -2580,12 +2597,12 @@ export default function App() {
     setFunAnimation({
       type: "saleSuccess",
       title: `🎉 ₹${total.toLocaleString("en-IN")} Sale Recorded!`,
-      subtitle: `Invoice #${invoiceNo} ready & cash galla updated`,
+      subtitle: pendingCloudSale ? "Saved on this device. Cloud invoice pending." : `Invoice #${invoiceNo} ready & cash galla updated`,
     });
     celebrate();
 
     // Instant WhatsApp Bot Delivery
-    if (autoSendWhatsApp && customerData.phone) {
+    if (autoSendWhatsApp && customerData.phone && !pendingCloudSale) {
       sendInvoiceWhatsApp({
         customerPhone: customerData.phone,
         customerName: customerData.name || "Valued Customer",
@@ -2605,7 +2622,7 @@ export default function App() {
         .catch((e) => console.error("WhatsApp delivery error:", e));
     }
 
-    showToast(`Invoice ${invoiceNo} generated!`, "green");
+    showToast(pendingCloudSale ? "Sale saved for sync. Keep the provisional receipt until confirmed." : `Invoice ${invoiceNo} generated!`, pendingCloudSale ? "amber" : "green");
     setViewingSale(saleRecord);
     setIsCustomerModalOpen(false);
     setIsInvoiceViewerOpen(true);

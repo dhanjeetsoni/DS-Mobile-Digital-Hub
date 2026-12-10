@@ -198,7 +198,7 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
       repairs,
       tier,
     };
-  }, [profileCustomerId, db.customers, db.sales, db.returns, db.imeiRegistry, db.repairJobs]);
+  }, [profileCustomerId, db.customers, db.sales, db.returns, db.imeiRegistry, db.products, db.jobs]);
 
   const buildReportText = () => {
     const shop = db.settings.shopName || "Our Shop";

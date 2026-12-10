@@ -149,8 +149,8 @@ jobs:
             echo "has_key=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Require updater signing for tagged releases
-        if: startsWith(github.ref, 'refs/tags/v') && steps.signing_check.outputs.has_key != 'true'
+      - name: Require updater signing for published releases
+        if: (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')) && steps.signing_check.outputs.has_key != 'true'
         run: exit 1
 
       - name: Disable updater signing if no key is set yet
@@ -182,7 +182,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           $dir = "src-tauri/target/release/bundle/nsis"
           $installers = @(Get-ChildItem "$dir/*.exe" -File)
-          if ($installers.Count -eq 0) { throw "No Windows installer produced" }
+          if ($installers.Count -ne 1) { throw "Expected exactly one NSIS installer" }
           $report = foreach ($file in $installers) {
             $signature = "$($file.FullName).sig"
             $hasSignature = (Test-Path $signature) -and ((Get-Item $signature).Length -gt 0)
@@ -219,7 +219,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        # Preserve the unified package and add distinct role-restricted shells.
+        # Owner and staff use the same package.
         variant: [mobile]
     steps:
       - uses: actions/checkout@v6
@@ -373,8 +373,8 @@ jobs:
       - name: Configure Android keyboard resize
         run: node scripts/ci-wire-android-window-resize.mjs
 
-      - name: Require Android release keystore for tagged releases
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Require Android release keystore for published releases
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
         shell: bash
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -428,15 +428,6 @@ jobs:
           done
 
       - name: Rename unified APK for release
-        # Both matrix jobs produce a file literally named e.g. "app-universal-release.apk"
-        # under their own outputs/apk folder — fine as separate build artifacts (different
-        # artifact NAME above keeps them apart), but the release job below downloads every
-        # artifact into one shared "dist-artifacts" folder and attaches every file to one
-        # GitHub Release. GitHub Release assets must have unique filenames, so whichever
-        # variant's identically-named .apk uploads second silently overwrites/replaces the
-        # first — one whole variant (Staff or Owner) has been missing from every Release,
-        # even though both built successfully. Renaming here (each variant's own build
-        # step, before either touches the shared folder) is the fix.
         shell: bash
         run: |
           find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -print0 | while IFS= read -r -d '' f; do
@@ -447,7 +438,7 @@ jobs:
       - name: Verify packaged APK, permissions, signing and version
         shell: bash
         env:
-          REQUIRE_RELEASE_SIGNING: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          REQUIRE_RELEASE_SIGNING: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') }}
         run: python3 scripts/verify-native-apk.py src-tauri/gen/android/app/build/outputs/apk "$APP_BUILD_NUMBER" dist "${{ matrix.variant }}"
 
       - name: Name verification report uniquely
@@ -555,11 +546,22 @@ jobs:
           pattern: mobile-android-apk
           path: dist-artifacts
 
-      - name: Create GitHub Release with all builds attached
+      - name: Select the verified unified APK and Windows installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -d '' apks < <(find dist-artifacts -type f -name '*.apk' -print0)
+          mapfile -d '' exes < <(find dist-artifacts -type f -name '*.exe' -print0)
+          [[ ${#apks[@]} == 1 && ${#exes[@]} == 1 ]] || { echo "Expected one APK and one EXE"; exit 1; }
+          mkdir -p release
+          cp "${apks[0]}" release/Jai-Ambey-Unified.apk
+          cp "${exes[0]}" release/Jai-Ambey-Windows.exe
+
+      - name: Publish the two installers
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && format('manual-{0}-run{1}', github.event.inputs.version, github.run_number) || github.ref_name }}
-          # Attach every build so a human downloads + uploads them into the
-          # Owner app's App Versions panel - this workflow never publishes
-          # to app_versions/Supabase itself (see file header comment).
-          files: dist-artifacts/**/*
+          fail_on_unmatched_files: true
+          files: |
+            release/Jai-Ambey-Unified.apk
+            release/Jai-Ambey-Windows.exe

@@ -1,2 +1,7 @@
-# Attendance backend release gate
-Live function definitions inspected: staffIncentives are hidden and preserved, staffAttendance was neither filtered nor merged. Candidate SQL adds identity-scoped read and conservative self-reported merge, retaining legacy/owner/other-staff records and rejecting unauthorized overwrites. SQL has not been applied or executed against staging. Before deploying, run candidate tests plus authenticated multi-account read/save, old-client compatibility, owner void and offline reconnection; verify all existing snapshot and sales tests. This is not a migration or a claim of completed production backend isolation. Do not enable release until verified. No business records modified.
+# Staff attendance migration verification
+
+The application reads through `load_scoped_store_state` and writes through `save_store_state_scoped`. The attendance migration scopes those staff snapshots to the signed-in profile and merges self-reported shifts without removing legacy records or owner corrections.
+
+On December 10, 2026, the candidate passed the synthetic merge tests and the authenticated owner/two-staff RPC test using an isolated database with the deployed function definitions. A second rehearsal on the connected project ran the candidate migrations and the attendance, repair, purchase, archive and stock checks inside one rolled-back transaction. The fixture removal and rollback were independently checked. These tests use database JWT claims and exercise the RPCs; they do not exercise native password login.
+
+Run `supabase/sql/staff_attendance_scope_candidate_test.sql` and `supabase/sql/attendance_and_service_receipts_rollback_test.sql` inside a transaction against the migrated test project. Production migration history and actual release activation are separate checks.

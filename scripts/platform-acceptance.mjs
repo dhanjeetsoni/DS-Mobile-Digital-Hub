@@ -57,7 +57,7 @@ try{
    for(const role of ["staff","manager"]){
     const mobile=variant==="mobile";
     const ctx=await browser.newContext({viewport:mobile?{width:390,height:844}:{width:1440,height:900},isMobile:mobile,hasTouch:mobile,serviceWorkers:"block"});
-    let signInCount=0,hasPin=false,disabled=false,serverStock=10,stockReadFailed=false,stockReadCount=0;const unexpected=[],errors=[],rpcCalls=[];let billPosts=0,billSaves=0,archiveUploads=0;let archiveBytes=null;let archiveHash="";const billId="55555555-5555-4555-8555-555555555555";let bill={id:billId,hash:"a".repeat(64),revision:1,status:"needs_verification",payload:{supplier:"CI supplier",invoiceRef:"CI-IMPORT-1",invoiceDate:"2026-12-08",billTotal:100,payment:"",reviewed:false,lines:[{id:"ci-line",name:"CI Imported Cable",brand:"CI",category:"Cable",quantity:2,printedRate:50,gstPercent:0,landedCost:null,sellingPrice:null,confidentialPrice:null,mrp:null,existingId:"",serialized:false,photo:"",photoVerified:false,verified:false}]}};
+    let signInCount=0,hasPin=false,disabled=false,serverStock=10,stockReadFailed=false,stockReadCount=0;const unexpected=[],errors=[],rpcCalls=[];let billPosts=0,billSaves=0,archiveUploads=0;let archiveMime="image/png";let archiveBytes=null;let archiveHash="";const billId="55555555-5555-4555-8555-555555555555";let bill={id:billId,hash:"a".repeat(64),revision:1,status:"needs_verification",payload:{supplier:"CI supplier",invoiceRef:"CI-IMPORT-1",invoiceDate:"2026-12-08",billTotal:100,payment:"",reviewed:false,lines:[{id:"ci-line",name:"CI Imported Cable",brand:"CI",category:"Cable",quantity:2,printedRate:50,gstPercent:0,landedCost:null,sellingPrice:null,confidentialPrice:null,mrp:null,existingId:"",serialized:false,photo:"",photoVerified:false,verified:false}]}};
     const p=await ctx.newPage();p.on("pageerror",e=>errors.push(e.message));
     // Fail-safe isolation: every non-local request is intercepted, no real database,
     // credential, provider, device registration or external notification can be touched.
@@ -109,12 +109,12 @@ try{
       if(role!=="manager")return json({message:"Owner only"},403);
       if(!archiveBytes||!u.pathname.endsWith("/"+shop+"/"+billId+"/"+archiveHash))return json({message:"Original missing"},404);
       if(req.method()==="POST"){archiveUploads++;return json({Key:"purchase-bill-originals/"+shop+"/"+billId+"/"+archiveHash});}
-      if(req.method()==="GET"&&archiveUploads>0)return route.fulfill({status:200,headers:{...headers,"content-type":"image/png"},body:archiveBytes});
+      if(req.method()==="GET"&&archiveUploads>0)return route.fulfill({status:200,headers:{...headers,"content-type":archiveMime},body:archiveBytes});
       return json({message:"Original missing"},404);
      }
      if(u.pathname==="/functions/v1/ai-gateway/ocr-purchase-invoice"&&role==="manager"){
-      assert.equal(req.postDataJSON()?.image?.startsWith("data:image/png;base64,"),true);
-      return json({success:true,data:{supplier:"CI archive supplier",invoiceRef:"CI-ARCHIVE-2",invoiceDate:"2026-12-08",total:100,lines:[{name:"CI Screenshot Product",brand:"CI",category:"Cable",quantity:2,unitPrice:50,gstPercent:0,photoBox:{x:0.1,y:0.1,width:0.4,height:0.4}}]}});
+      assert.equal(req.postDataJSON()?.image,"data:"+archiveMime+";base64,"+archiveBytes.toString("base64"));
+      return json({success:true,data:{supplier:"CI archive supplier",invoiceRef:archiveMime==="application/pdf"?"CI-PDF-3":"CI-ARCHIVE-2",invoiceDate:"2026-12-08",total:100,lines:[{name:"CI Screenshot Product",brand:"CI",category:"Cable",quantity:2,unitPrice:50,gstPercent:0,photoBox:{x:0.1,y:0.1,width:0.4,height:0.4}}]}});
      }
      if(u.pathname.startsWith("/functions/v1/"))return json({error:"External providers disabled in fixture"},503);
      unexpected.push(req.method()+" "+u.pathname);return json({error:"Unexpected fixture request"},503);
@@ -315,8 +315,8 @@ try{
       // Actual image input and crop, with mocked OCR and private object API.
       const png=await p.evaluate(()=>{const c=document.createElement("canvas");c.width=120;c.height=120;const x=c.getContext("2d");x.fillStyle="#ffffff";x.fillRect(0,0,120,120);x.fillStyle="#003377";x.fillRect(12,12,48,48);return c.toDataURL("image/png").split(",")[1];});
       archiveBytes=Buffer.from(png,"base64");archiveHash=createHash("sha256").update(archiveBytes).digest("hex");
-      await review.getByLabel(/I am authorized to send this invoice image/).check();
-      await review.getByLabel("Upload purchase bill screenshot",{exact:true}).setInputFiles({name:"ci-original.png",mimeType:"image/png",buffer:archiveBytes});
+      await review.getByLabel(/I am authorized to send this invoice to/).check();
+      await review.getByLabel("Upload supplier invoice file",{exact:true}).setInputFiles({name:"ci-original.png",mimeType:"image/png",buffer:archiveBytes});
       await review.getByText("Original saved privately in cloud",{exact:true}).waitFor({timeout:30000});
       assert.equal(archiveUploads,1);assert.equal(bill.hash,archiveHash);assert.equal(bill.status,"needs_verification");assert.equal(bill.payload.lines[0].sellingPrice,null);assert.equal(bill.payload.lines[0].landedCost,null);assert.match(bill.payload.lines[0].photo,/^data:image\/jpeg;base64,/);assert.equal(billPosts,1);
       await review.getByRole("button",{name:"Close bill verification"}).click();await review.waitFor({state:"detached"});
@@ -325,6 +325,28 @@ try{
       await review.getByText("Original saved privately in cloud",{exact:true}).waitFor({timeout:30000});
       assert.equal(await review.getByRole("button",{name:"Verify & post purchase"}).isDisabled(),true);
       await review.getByRole("button",{name:"Close bill verification"}).click();await review.waitFor({state:"detached"});
+      const pdfPage=await ctx.newPage();
+      await pdfPage.setContent("<p>Supplier invoice page one</p><p style='break-before:page'>Invoice lines page two</p>");
+      archiveBytes=await pdfPage.pdf();await pdfPage.close();
+      archiveHash=createHash("sha256").update(archiveBytes).digest("hex");archiveMime="application/pdf";
+      await p.getByRole("button",{name:"Import purchase bill",exact:true}).click();
+      await review.getByLabel(/I am authorized to send this invoice to/).check();
+      await review.getByLabel("Upload supplier invoice file").setInputFiles({name:"supplier.pdf",mimeType:archiveMime,buffer:archiveBytes});
+      await review.getByText("Original saved privately in cloud",{exact:true}).waitFor();
+      assert.equal(archiveUploads,2);assert.equal(bill.hash,archiveHash);
+      assert.equal(bill.payload.invoiceRef,"CI-PDF-3");assert.equal(bill.payload.lines[0].photo,"");
+      assert.equal(billPosts,1);assert.equal(await review.getByRole("button",{name:"Verify & post purchase"}).isDisabled(),true);
+      await review.getByRole("button",{name:"Close bill verification"}).click();
+      await p.getByRole("button",{name:"Import purchase bill",exact:true}).click();
+      await review.getByRole("button",{name:/CI archive supplier.*CI-PDF-3/}).click();
+      await review.getByText("Original saved privately in cloud",{exact:true}).waitFor();
+      const downloadEvent=p.waitForEvent("download");
+      await review.getByRole("button",{name:"Download original"}).click();
+      const download=await downloadEvent;
+      assert.match(download.suggestedFilename(),/\.pdf$/);
+      assert.equal(createHash("sha256").update(readFileSync(await download.path())).digest("hex"),archiveHash);
+      await review.getByRole("button",{name:"Close bill verification"}).click();await review.waitFor({state:"detached"});
+      results.push({platform,role,feature:"pdf-bill-ocr-archive-reopen-download",status:"functional"});
       results.push({platform,role,feature:"bill-image-upload-ocr-crop-private-archive-reopen",status:"functional"});
       console.log("PASS original screenshot input, OCR candidate crop, unverified prices and private archive reopen (mocked cloud)");
       results.push({platform,role,feature:"owner-purchase-review-save-and-post",status:"functional"});

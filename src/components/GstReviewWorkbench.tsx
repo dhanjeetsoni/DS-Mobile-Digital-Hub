@@ -1,3 +1,4 @@
+import {Gst2bReviewPanel} from "./Gst2bReviewPanel";
 import React,{useMemo,useState} from "react";
 import type {Database} from "../types";
 import {gstWorksheet,emptyGstLine,type GstLine,type GstMode,type GstTreatment} from "../utils/gstWorksheet";
@@ -27,5 +28,6 @@ export function GstReviewWorkbench({db}:{db:Database}){
  <button type="button" className="btn sm" disabled={lines.length>=100} onClick={()=>setLines(old=>[...old,emptyGstLine()])}>Add item</button>
  {preview.error&&<p role="status" className="hint">{preview.error}</p>}{preview.result&&<><div className="grid cols-2">{Object.entries(preview.result.totals).map(([k,v])=><div className="kv" key={k}><span>{k.toUpperCase()}</span><b>{inr(v)}</b></div>)}</div><button type="button" className="btn sm" onClick={()=>{const r=preview.result;if(r)downloadCsv("gst-worksheet-DRAFT",["Item","HSN/SAC","Qty","Unit price","Discount","GST %","Treatment","Tax inclusive","Net","CGST","SGST","UTGST","IGST","Total"],r.lines.map(l=>[l.name,l.hsn,l.quantity,l.rate,l.discount,l.taxRate,l.treatment,l.inclusive?"yes":"no",l.net,l.cgst,l.sgst,l.utgst,l.igst,l.total]));}}>Export draft worksheet CSV</button></>}
  <h3>Monthly recorded output-tax review</h3><label className="field">Month<input type="month" value={month} onChange={e=>setMonth(e.target.value)}/></label>{tax&&<><div className="grid cols-2"><div className="kv"><span>Recorded invoice net</span><b>{inr(tax.net)}</b></div><div className="kv"><span>Recorded output tax</span><b>{inr(tax.tax)}</b></div></div><p className="hint">{tax.issues.length} exceptions. Historical line rates, place of supply and ITC are not inferred.</p><button type="button" className="btn sm" disabled={!tax.rows.length} onClick={()=>downloadCsv("recorded-gst-review-"+month,["Invoice","Date","Net","Recorded tax","Gross"],tax.rows.map(r=>[r.reference,r.date,r.net,r.tax,r.gross]))}>Export recorded tax CSV</button><button type="button" className="btn sm" disabled={!tax.issues.length} onClick={()=>downloadCsv("gst-review-exceptions-"+month,["Review exception"],tax.issues.map(i=>[i]))}>Export all exceptions</button>{tax.issues.slice(0,15).map((s,i)=><p key={i} className="hint">{s}</p>)}</>}
+ <Gst2bReviewPanel db={db}/>
  </>}</details>;
 }

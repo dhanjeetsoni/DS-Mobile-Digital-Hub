@@ -20,7 +20,7 @@ export function gstWorksheet(lines:GstLine[],mode:GstMode){
    if(q===0n)throw Error("Quantity must be positive.");
    if(l.treatment!=="taxable"&&rate!==0n)throw Error("Non-taxable lines must have a zero tax rate.");
    if(l.treatment==="taxable"&&rate===0n)throw Error("Select the actual zero-rate treatment instead of taxable.");
-   const gross=divide(q*price,1000n);if(discount>gross)throw Error("Discount exceeds line amount.");
+   const gross=divide(q*price,1000n);if(gross>100000000000n)throw Error("Line value exceeds ₹100 crore worksheet limit.");if(discount>gross)throw Error("Discount exceeds line amount.");
    const discounted=gross-discount;
    const tax=l.inclusive?divide(discounted*rate,10000n+rate):divide(discounted*rate,10000n);
    const net=l.inclusive?discounted-tax:discounted;

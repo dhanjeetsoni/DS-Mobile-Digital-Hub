@@ -58,7 +58,7 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
   onOpenExchange,
 }) => {
   const { closing, requestClose } = useAnimatedClose(onClose);
-  const [printFormat, setPrintFormat] = useState<"a4" | "thermal">(
+  const [printFormat, setPrintFormat] = useState<"a4" | "a5" | "thermal">(
     db.settings.thermalDefault ? "thermal" : "a4"
   );
   // 2026-09-06 (Phase 4) — direct ESC/POS printing over Bluetooth/USB,
@@ -227,7 +227,7 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
         </div>
 
         {sale && (
-          <div style={{ display: "flex", gap: "10px", alignItems: "center", marginBottom: "14px" }}>
+          <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap:"wrap", marginBottom: "14px" }}>
             <span style={{ fontSize: "12.5px", color: "var(--ink-soft)" }}>Print Format:</span>
             <select
               value={printFormat}
@@ -235,6 +235,7 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
               style={{ padding: "6px 10px", borderRadius: "8px", border: "1px solid var(--line)" }}
             >
               <option value="a4">📄 Standard A4 Full Invoice</option>
+              <option value="a5">📄 Compact A5 Invoice</option>
               <option value="thermal">🧾 58mm / 80mm POS Thermal Slip</option>
             </select>
             {(isBluetoothPrintSupported() || isSerialPrintSupported()) && (
@@ -280,9 +281,9 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
           </div>
         )}
 
-        <div id="print-area" data-format={sale ? printFormat : "a4"}>
+        <div id="print-area" data-format={sale ? printFormat : "a4"} data-paper-width={paperWidth}>
           {sale && (
-            <div className={`invoice-paper ${printFormat === "thermal" ? "thermal" : ""}`}>
+            <div className={`invoice-paper ${printFormat === "thermal" ? "thermal" : printFormat==="a5"?"compact-a5":""}`}>
               <div className="inv-watermark">{(db.settings.shopName || "DS").trim().slice(0, 2).toUpperCase()}</div>
               {/* Status Header Strip */}
               <div

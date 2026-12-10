@@ -51,8 +51,11 @@ function writeIndexedDb(bytes: Uint8Array): Promise<void> {
   if (!idbAvailable()) return Promise.resolve();
   return new Promise((resolve, reject) => {
     const req = indexedDB.open("ds-mobile-digital-hub", 1);
+    let blocked=false;
     req.onupgradeneeded = () => req.result.createObjectStore(DB_STORE);
+    req.onblocked=()=>{blocked=true;reject(new Error("Offline queue storage blocked; close other app instances and retry."));};
     req.onsuccess = () => {
+      if(blocked){req.result.close();return;}
       const tx = req.result.transaction(DB_STORE, "readwrite");
       tx.objectStore(DB_STORE).put(bytes.buffer, DB_KEY);
       tx.oncomplete = () => { try { req.result.close(); } catch {} ; resolve(); };

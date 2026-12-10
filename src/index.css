@@ -2690,3 +2690,21 @@ html[data-sunlight="true"] select {
  .gate-screen .gate-auth-card .modal-actions { flex-wrap:wrap; }
  .gate-screen .gate-auth-card .modal-actions .btn { min-height:44px; flex:1 1 120px; }
 }
+
+/* Invoice preview and named-page formats. OS/printer paper settings may override CSS. */
+.invoice-paper.compact-a5{max-width:148mm;margin:0 auto}
+.invoice-paper.compact-a5 .ihead{padding:12px;flex-wrap:wrap;gap:8px}
+.invoice-paper.compact-a5 .ibody{padding:12px}
+.invoice-paper.compact-a5 .ibody table{font-size:11px}
+.invoice-paper.compact-a5 .ibody th,.invoice-paper.compact-a5 .ibody td{padding:5px 4px;overflow-wrap:anywhere}
+.invoice-paper.compact-a5 .invoice-tag-row,.invoice-paper.compact-a5 .invoice-foot-grid{grid-template-columns:1fr 1fr;gap:6px}
+@page jam-a5{size:A5 portrait;margin:0}
+@media print{
+ #print-area[data-format="a5"]{page:jam-a5;padding:5mm;max-width:148mm;box-sizing:border-box}
+ #print-area[data-format="a5"] .invoice-paper{width:100%;max-width:none}
+ #print-area[data-format="a5"] tr{break-inside:avoid}
+ #print-area[data-format="a5"] thead{display:table-header-group}
+ #print-area[data-format="thermal"][data-paper-width="58mm"]{width:58mm;max-width:58mm}
+ #print-area[data-format="thermal"][data-paper-width="80mm"]{width:80mm;max-width:80mm}
+ #print-area[data-format="thermal"] .invoice-paper{width:100%;max-width:none}
+}

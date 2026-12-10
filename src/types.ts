@@ -96,7 +96,7 @@ export interface IMEIUnit {
   ramStorage?: string;
   batteryHealth?: string;
   condition?: "Brand New" | "Flawless" | "Good" | "Fair" | "Needs Repair";
-  status: "In Stock" | "Sold" | "Returned" | "Under Repair";
+  status: "In Stock" | "Sold" | "Returned" | "Under Repair" | "Installed in repair";
   soldInvoiceNo?: string;
   soldDate?: string;
   costPrice?: number;
@@ -463,7 +463,9 @@ export interface RepairSpareDeducted {
   productId: string;
   name: string;
   qty: number;
-  costPrice: number;
+  sku?: string;
+  imei?: string;
+  costPrice?: number;
   sellingRate: number;
 }
 
@@ -488,6 +490,7 @@ export interface RepairJob {
   advancePaymentMethod?: string;
   finalCharge?: number;
   sparePartsDeducted?: RepairSpareDeducted[];
+  stockReceiptVersion?: 1;
   partsCostTotal?: number;
   // Owner-only, optional. Any extra real cost paid to actually complete this
   // job that ISN'T an inventory spare part — e.g. an FRP/unlock tool credit,

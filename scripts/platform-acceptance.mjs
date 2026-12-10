@@ -57,7 +57,8 @@ try{
    for(const role of ["staff","manager"]){
     const mobile=variant==="mobile";
     const ctx=await browser.newContext({viewport:mobile?{width:390,height:844}:{width:1440,height:900},isMobile:mobile,hasTouch:mobile,serviceWorkers:"block"});
-    let signInCount=0,hasPin=false,disabled=false,serverStock=10,stockReadFailed=false,stockReadCount=0;const unexpected=[],errors=[],rpcCalls=[];let billPosts=0,billSaves=0,archiveUploads=0;let archiveMime="image/png";let archiveBytes=null;let archiveHash="";const billId="55555555-5555-4555-8555-555555555555";let bill={id:billId,hash:"a".repeat(64),revision:1,status:"needs_verification",payload:{supplier:"CI supplier",invoiceRef:"CI-IMPORT-1",invoiceDate:"2026-12-08",billTotal:100,payment:"",reviewed:false,lines:[{id:"ci-line",name:"CI Imported Cable",brand:"CI",category:"Cable",quantity:2,printedRate:50,gstPercent:0,landedCost:null,sellingPrice:null,confidentialPrice:null,mrp:null,existingId:"",serialized:false,photo:"",photoVerified:false,verified:false}]}};
+    let signInCount=0,hasPin=false,disabled=false,serverStock=10,stockReadFailed=false,stockReadCount=0;const unexpected=[],errors=[],rpcCalls=[];let billPosts=0,billSaves=0,archiveUploads=0,splitPosts=0,rejectSplit=true;let archiveMime="image/png";let archiveBytes=null;let archiveHash="";const billId="55555555-5555-4555-8555-555555555555";let bill={id:billId,hash:"a".repeat(64),revision:1,status:"needs_verification",payload:{supplier:"CI supplier",invoiceRef:"CI-IMPORT-1",invoiceDate:"2026-12-08",billTotal:100,payment:"",reviewed:false,lines:[{id:"ci-line",name:"CI Imported Cable",brand:"CI",category:"Cable",quantity:2,printedRate:50,gstPercent:0,landedCost:null,sellingPrice:null,confidentialPrice:null,mrp:null,existingId:"",serialized:false,photo:"",photoVerified:false,verified:false}]}};
+    let portalReferences=[];
     const p=await ctx.newPage();p.on("pageerror",e=>errors.push(e.message));
     // Fail-safe isolation: every non-local request is intercepted, no real database,
     // credential, provider, device registration or external notification can be touched.
@@ -85,6 +86,31 @@ try{
       if(name==="get_own_pin_status")return json({hasPin,revision:hasPin?"fixture-r1":"fixture-r0",lockedUntil:null});
       if(name==="change_my_pin"){const b=req.postDataJSON();if(role!=="manager"||b?.p_new_pin!=="5826"||hasPin)return json({ok:false});hasPin=true;return json({ok:true,revision:"fixture-r1"});}
       if(name==="verify_own_pin")return json({ok:req.postDataJSON()?.p_pin==="5826",revision:"fixture-r1"});
+      if(name==="gst_portal_reference_register"){
+       if(role!=="manager")return json({message:"Owner only"},403);
+       const body=req.postDataJSON();
+       assert.equal(body.p_invoice,"QA-SPLIT-0001");
+       if (body.p_void_reason) {
+        portalReferences=portalReferences.map(entry=>entry.reference===body.p_reference?{...entry,voidedAt:"2026-12-10T06:30:00Z",voidReason:body.p_void_reason}:entry);
+       } else if (body.p_kind) {
+        assert.equal(body.p_kind,"e_way_bill");
+        assert.equal(body.p_reference,"100000000012");
+        assert.equal(body.p_acknowledgement,null);
+        portalReferences=[...portalReferences,{kind:body.p_kind,reference:body.p_reference,date:body.p_date,acknowledgement:null,voidedAt:null}];
+       }
+       return json({invoice:body.p_invoice,date:"2026-12-08",status:"Partial",total:49.75,references:portalReferences});
+      }
+      if(name==="reserve_invoice_number")return json("QA-SPLIT-0001");
+      if(name==="atomic_complete_split_sale"){
+       const body=req.postDataJSON();
+       assert.deepEqual(body.p_split_payments,{cash:10.25,upi:20.05,card:9.45,credit:10});
+       assert.equal(body.p_amount_paid,39.75);assert.equal(body.p_due_amount,10);
+       assert.equal(body.p_items[0].unit_price,49.75);assert.equal(body.p_items[0].is_service,true);
+       assert.equal(body.p_whatsapp_consent,false);
+       splitPosts++;
+       if(rejectSplit)return json({code:"P0001",message:"QA server rejected this sale"},400);
+       return json("77777777-7777-4777-8777-777777777777");
+      }
       if(name==="load_scoped_store_state")return json({state,version:1,storeId:shop});
       if(name==="touch_staff_last_active"||name==="touch_staff_offline_download")return json(null);
       if(name.includes("purchase_bill_review")){
@@ -218,6 +244,40 @@ try{
      await line.waitFor({state:"detached"});
      results.push({platform,role,feature:"service cart with paise, increment/decrement and removal",status:"functional"});
      console.log("PASS actual platform service cart "+platform+"/"+role);
+     if(!mobile||shell==="mobile"){
+      await p.getByRole("button",{name:"+ Custom Service",exact:true}).click();
+      await service.getByRole("textbox",{name:/Service \/ Job Title/}).fill("CI platform service");
+      await service.getByLabel("Customer Charge (₹) *",{exact:true}).fill("49.75");
+      await service.getByRole("button",{name:/Add to Cart/}).click();
+      await line.waitFor();
+      await p.locator("#pos-cart-section select").first().selectOption("Split Payment (Multi-Mode)");
+      for (const [name,value] of [["Cash amount","10.25"],["UPI amount","20.05"],["Card amount","9.44"],["Credit amount","10"]]) {
+       await p.getByRole("spinbutton",{name}).fill(value);
+      }
+      const checkout=p.getByRole("button",{name:/Complete Checkout & Print Bill/});
+      await checkout.click();
+      await p.getByText("Split payments must be non-negative and exactly match the bill total.",{exact:true}).waitFor();
+      assert.equal(await p.getByRole("heading",{name:"Customer Details for Invoice"}).count(),0);
+      assert.equal(splitPosts,0);
+      await p.getByRole("spinbutton",{name:"Card amount"}).fill("9.45");
+      await checkout.click();
+      await p.getByPlaceholder("Customer name",{exact:true}).fill("QA test customer");
+      await p.getByPlaceholder(/10-digit mobile/).fill("9000000000");
+      const submitInvoice=p.getByRole("button",{name:"Generate & Print Invoice"});
+      await submitInvoice.click();
+      await p.getByText(/QA server rejected this sale/).waitFor();
+      assert.equal(splitPosts,1);
+      assert.equal(await submitInvoice.count(),1,"A rejected checkout closed the editable invoice");
+      rejectSplit=false;
+      await submitInvoice.click();
+      await p.getByRole("button",{name:"Close invoice",exact:true}).waitFor();
+      assert.equal(splitPosts,2);
+      assert.equal(await p.getByText("QA-SPLIT-0001",{exact:true}).count()>0,true);
+      await p.getByRole("button",{name:"Close invoice",exact:true}).click();
+      await line.waitFor({state:"detached"});
+      results.push({platform,role,feature:"split POS with paise, server rejection and official receipt",status:"functional"});
+     }
+
 
      if(role==="staff"){
       await p.waitForFunction(()=>document.querySelector("#page")?.getAttribute("data-current-page")!=="loanTracker");
@@ -360,6 +420,29 @@ try{
        await p.getByRole("textbox",{name:"Find a tool"}).fill(key);
        await p.locator('[data-command-key="'+key+'"]').click();
        await p.locator('#page[data-current-page="'+key+'"]').waitFor();
+       if(key==="dailyreview"&&(!mobile||shell==="mobile")){
+        await p.getByText("GST workbench · Owner review",{exact:true}).click();
+        await p.getByLabel("Confirmed invoice number",{exact:true}).fill("QA-SPLIT-0001");
+        await p.getByRole("button",{name:"Find invoice",exact:true}).click();
+        const registry=p.locator("section").filter({has:p.getByRole("heading",{name:"E-invoice and e-way bill references",exact:true})});
+        await registry.getByLabel("Document type",{exact:true}).selectOption("e_way_bill");
+        await registry.getByLabel("E-way bill number",{exact:true}).fill("100000000012");
+        await registry.getByLabel("Date issued on portal",{exact:true}).fill("2026-12-09");
+        const save=registry.getByRole("button",{name:"Save reference",exact:true});
+        assert.equal(await save.isDisabled(),true);
+        await registry.getByLabel("I matched the official document to this invoice.").check();
+        await save.click();
+        await registry.getByText("100000000012",{exact:true}).waitFor();
+        assert.equal(portalReferences.length,1);
+        await registry.getByRole("button",{name:"Withdraw recorded reference",exact:true}).click();
+        await registry.getByLabel("Reason for withdrawal",{exact:true}).fill("Wrong portal document");
+        await registry.getByRole("button",{name:"Confirm withdrawal",exact:true}).click();
+        await registry.getByText(/Withdrawn from register/).waitFor();
+        assert.equal(portalReferences[0].voidReason,"Wrong portal document");
+        if(mobile)await checkMobileLayout(p,"owner-portal-reference-register");
+        await p.getByText("GST workbench · Owner review",{exact:true}).click();
+        results.push({platform,role,feature:"record and withdraw official document references",status:"functional"});
+       }
        const geom=await p.evaluate(()=>({w:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,text:document.querySelector("#page").innerText.trim().length}));
        assert(geom.text>0&&geom.scroll<=geom.w+1,"Broken platform route "+platform+"/"+key+" "+JSON.stringify(geom));
        if(mobile)await checkMobileLayout(p,"manager-"+key);

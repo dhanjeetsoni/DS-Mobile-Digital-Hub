@@ -21,6 +21,7 @@ import { createNaturalMatcher } from "./utils/naturalSearch";
 import { recentCounterProducts } from "./utils/quickCounter";
 import {favoriteRows} from "./utils/scopedFavorites";
 import {useScopedFavorites} from "./hooks/useScopedFavorites";
+import {takeRepairPart} from "./utils/repairPart";
 import {appendRepairStatus,REPAIR_STAGES,REPAIR_PAYMENT_METHODS,repairMoneyValid,repairPaymentMethodValid,repairDeliveryError,completeRepairDelivery,editRepairEstimate} from "./utils/repairProgress";
 import {applyRepaymentDraft,type RepaymentInput,type RepaymentResult} from "./utils/repaymentDraft";
 import {supplierPaymentIssue,supplierBalanceAfterPayment} from "./utils/supplierPaymentGuard";
@@ -1046,6 +1047,7 @@ export default function App() {
 
     advancePaymentMethod: "",
     selectedSparePartId: "",
+    selectedSpareImei: "",
     serviceType: "",
     otherCost: 0,
   });
@@ -2790,10 +2792,14 @@ export default function App() {
       showToast("Cart is empty!", "red");
       return;
     }
-    const needsCustomer =
-      cart.some((i) => i.requireCustomerDetails || i.isMobilePhone) ||
-      paymentMode === "Credit / Udhaar" ||
-      isFinanceMode;
+    if (isSplitPayment) {
+      const subtotal = cart.reduce((sum, item) => sum + item.price * item.qty, 0);
+      const { total } = computeSaleTotals(subtotal, cartDiscount, db.settings.gstEnabled, db.settings.gstPercent);
+      if (!paymentAllocationValid(total, [splitCash, splitUpi, splitCard, splitCredit].map(Number))) {
+        showToast("Split payments must be non-negative and exactly match the bill total.", "red");
+        return;
+      }
+    }
 
     if (isFinanceMode) {
       const subtotal = cart.reduce((a, i) => a + i.price * i.qty, 0);
@@ -2820,21 +2826,16 @@ export default function App() {
     const updated = structuredClone(dbRef.current);
     const jobNo = `${updated.settings.jobPrefix || "JOB"}-${String(updated.jobSeq || 1).padStart(4, "0")}`;
     const partsDeducted: NonNullable<RepairJob["sparePartsDeducted"]> = [];
-    let partsCost = 0;
+    let partsCost: number | undefined = 0;
     if (jobForm.selectedSparePartId) {
-      const spare = updated.products.find(p => p.id === jobForm.selectedSparePartId);
-      if (!spare || spare.reviewStatus === "pending_review" || !Number.isFinite(spare.stock) || spare.stock < 1) {
-        showToast("Selected spare is unavailable. Check stock or remove the part from the ticket.", "red");
-        return;
-      }
       try {
-        partsCost = fifoCostTotal(consumeFIFO(updated, spare.id, 1));
-      } catch {
-        showToast("Selected spare could not be deducted. Reconcile its FIFO batches or remove the part from the ticket.", "red");
+        const part = takeRepairPart(updated, jobForm.selectedSparePartId, jobForm.selectedSpareImei, ownerMode && !isStaffIdentity);
+        partsDeducted.push(part);
+        partsCost = part.costPrice;
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : "Unable to deduct the selected spare.", "red");
         return;
       }
-      spare.stock = round2(spare.stock - 1);
-      partsDeducted.push({productId: spare.id, name: spare.name, qty: 1, costPrice: partsCost, sellingRate: spare.sellingPrice});
     }
 
     const newJob: RepairJob = {
@@ -2852,12 +2853,13 @@ export default function App() {
       advance: Number(jobForm.advance) || 0,
       advancePaymentMethod: jobForm.advance>0?jobForm.advancePaymentMethod:undefined,
       sparePartsDeducted: partsDeducted,
+      stockReceiptVersion: partsDeducted.length ? 1 : undefined,
       partsCostTotal: partsCost,
       // Owner-only extra cost — e.g. FRP/unlock tool credit, an outsourced
       // flashing charge — that isn't an inventory spare part. Optional;
       // defaults to 0 same as before this field existed.
       otherCost: ownerMode ? Number(jobForm.otherCost) || 0 : 0,
-      laborProfit: round2(jobForm.estCost - partsCost - (ownerMode ? jobForm.otherCost : 0)),
+      laborProfit: partsCost === undefined ? undefined : round2(jobForm.estCost - partsCost - (ownerMode ? jobForm.otherCost : 0)),
     };
 
     updated.jobSeq = (updated.jobSeq || 1) + 1;
@@ -2876,10 +2878,11 @@ export default function App() {
 
       advancePaymentMethod: "",
       selectedSparePartId: "",
+    selectedSpareImei: "",
       serviceType: "",
       otherCost: 0,
     });
-    showToast(`Repair Ticket ${jobNo} created!`, "green");
+    showToast(partsDeducted.length && isCloudConfigured ? `Repair ${jobNo} saved on device. Check Sync for stock confirmation.` : `Repair ticket ${jobNo} created.`, "green");
   };
 
   // Owner-only: correct a job's charge/other-cost after it was created
@@ -3934,13 +3937,14 @@ export default function App() {
                             className="btn sm"
                             style={{ padding: "3px 8px", fontSize: "11px" }}
                             onClick={() => {
-                              const alloc = (Number(splitCash) || 0) + (Number(splitUpi) || 0) + (Number(splitCard) || 0) + (Number(splitCredit) || 0);
-                              const rem = Math.max(0, total - alloc);
-                              if (rem > 0) {
-                                if (!splitCash) setSplitCash(rem);
-                                else if (!splitUpi) setSplitUpi(rem);
-                                else setSplitCredit(rem);
-                              }
+                              const amounts = [splitCash, splitUpi, splitCard, splitCredit].map(Number);
+                              if (!amounts.every(validMoney)) return;
+                              const remaining = Math.round(total * 100) - amounts.reduce((sum, amount) => sum + Math.round(amount * 100), 0);
+                              if (remaining <= 0) return;
+                              if (amounts[0] === 0) setSplitCash(remaining / 100);
+                              else if (amounts[1] === 0) setSplitUpi(remaining / 100);
+                              else if (amounts[2] === 0) setSplitCard(remaining / 100);
+                              else setSplitCash((Math.round(amounts[0] * 100) + remaining) / 100);
                             }}
                           >
                             Auto-Balance
@@ -3952,6 +3956,8 @@ export default function App() {
                             <input
                               type="number"
                               min="0"
+                              step="0.01"
+                              aria-label="Cash amount"
                               value={splitCash}
                               placeholder="0"
                               onChange={(e) => setSplitCash(e.target.value === "" ? "" : Number(e.target.value))}
@@ -3963,6 +3969,8 @@ export default function App() {
                             <input
                               type="number"
                               min="0"
+                              step="0.01"
+                              aria-label="UPI amount"
                               value={splitUpi}
                               placeholder="0"
                               onChange={(e) => setSplitUpi(e.target.value === "" ? "" : Number(e.target.value))}
@@ -3974,6 +3982,8 @@ export default function App() {
                             <input
                               type="number"
                               min="0"
+                              step="0.01"
+                              aria-label="Card amount"
                               value={splitCard}
                               placeholder="0"
                               onChange={(e) => setSplitCard(e.target.value === "" ? "" : Number(e.target.value))}
@@ -3985,6 +3995,8 @@ export default function App() {
                             <input
                               type="number"
                               min="0"
+                              step="0.01"
+                              aria-label="Credit amount"
                               value={splitCredit}
                               placeholder="0"
                               onChange={(e) => setSplitCredit(e.target.value === "" ? "" : Number(e.target.value))}
@@ -3996,7 +4008,7 @@ export default function App() {
                         {(() => {
                           const allocated = (Number(splitCash) || 0) + (Number(splitUpi) || 0) + (Number(splitCard) || 0) + (Number(splitCredit) || 0);
                           const diff = total - allocated;
-                          const isBalanced = Math.abs(diff) < 0.5;
+                          const isBalanced = paymentAllocationValid(total,[splitCash,splitUpi,splitCard,splitCredit].map(Number));
                           return (
                             <div
                               style={{
@@ -6890,7 +6902,7 @@ export default function App() {
                   <label>Spare Part to Auto-Deduct (Optional)</label>
                   <select
                     value={jobForm.selectedSparePartId}
-                    onChange={(e) => setJobForm({ ...jobForm, selectedSparePartId: e.target.value })}
+                    onChange={(e) => setJobForm({ ...jobForm, selectedSparePartId: e.target.value, selectedSpareImei: "" })}
                   >
                     <option value="">-- No spare part used --</option>
                     {catalogProducts
@@ -6902,6 +6914,16 @@ export default function App() {
                       ))}
                   </select>
                 </div>
+                {(() => {
+                  const spare = catalogProducts.find(p => p.id === jobForm.selectedSparePartId);
+                  if (!spare || (!spare.isMobilePhone && !spare.units?.length)) return null;
+                  return <label className="field">Installed spare IMEI
+                    <select required value={jobForm.selectedSpareImei} onChange={e=>setJobForm({...jobForm, selectedSpareImei:e.target.value})}>
+                      <option value="">Choose a physical unit</option>
+                      {spare.units?.filter(u=>u.status === "In Stock").map(u=><option key={u.id} value={u.imei1}>{u.imei1}</option>)}
+                    </select>
+                  </label>;
+                })()}
                 <div className="field">
                   <label>Estimated Total Charge (₹)</label>
                   <input

@@ -314,6 +314,7 @@ export const ImeiAuditView: React.FC<ImeiAuditViewProps> = ({
               <option value="Sold">Sold</option>
               <option value="Returned">Returned</option>
               <option value="Under Repair">Under Repair</option>
+              <option value="Installed in repair">Installed in repair</option>
             </select>
           </div>
           <div>

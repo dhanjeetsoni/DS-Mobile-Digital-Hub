@@ -4925,12 +4925,9 @@ export default function App() {
         return (
           <StaffIncentiveTrackerView
             db={db}
-            onUpdateDb={(nextDb) => {
-              setDb(nextDb);
-              saveState(nextDb);
-            }}
-            activeRole={ownerMode ? "owner" : isStaffIdentity ? "staff" : "owner"}
-            currentStaffName={cloudProfile?.full_name || "Staff"}
+            onUpdateDb={(updater) => {if(ownerMode&&!isStaffIdentity)saveState(updater(dbRef.current));}}
+            activeRole={ownerMode&&!isStaffIdentity?"owner":"staff"}
+            currentStaffName={cloudProfile?.staff_name||cloudProfile?.full_name || "Staff"}
           />
         );
 
@@ -5488,14 +5485,14 @@ export default function App() {
 
       case "staffAttendance":
         return (
-          <StaffAttendanceView
+          <StaffAttendanceView key={workspaceScope}
             db={db}
-            onUpdateDb={(nextDb) => {
-              setDb(nextDb);
-              saveState(nextDb);
-            }}
+            storeId={cloudProfile?.store_id}
+            currentUserId={cloudProfile?.id||(ownerMode&&!isStaffIdentity?"local-owner":"")}
+            ownerTools={ownerMode&&!isStaffIdentity}
+            onUpdateDb={(updater)=>saveState(updater(dbRef.current))}
             showToast={showToast}
-            currentUser={cloudProfile?.full_name || (ownerMode ? "Store Owner" : "Staff")}
+            currentUser={cloudProfile?.staff_name||cloudProfile?.full_name || (ownerMode ? "Store Owner" : "Staff")}
           />
         );
 

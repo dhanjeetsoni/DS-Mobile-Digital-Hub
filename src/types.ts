@@ -713,6 +713,9 @@ export interface Database {
 
 export interface StaffAttendanceRecord {
   id: string;
+  staffId?: string;
+  voidedAt?: string;
+  voidReason?: string;
   staffName: string;
   date: string;
   inTime: string;

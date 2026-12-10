@@ -18,6 +18,9 @@ import {
 } from "lucide-react";
 import { Database, StaffIncentiveRecord, StaffCommissionRule } from "../types";
 import { inr } from "../utils/indianCurrency";
+import {todayStr,nowTimeStr,uid} from "../utils/fifoEngine";
+import {validMoney} from "../utils/counterValidation";
+import {staffBilledSales,settleIncentives} from "../utils/staffRecords";
 
 interface StaffIncentiveTrackerViewProps {
   db: Database;
@@ -45,7 +48,7 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
   const [statusFilter, setStatusFilter] = useState<"all" | "Pending" | "Paid Out">("all");
   const [showAddManualModal, setShowAddManualModal] = useState(false);
   const [showRulesModal, setShowRulesModal] = useState(false);
-  const [targetAmount, setTargetAmount] = useState<number>(50000); // ₹50,000 monthly sales target
+  const [targetAmount, setTargetAmount] = useState<number>(0); // explicit owner input, no fabricated target
 
   // Form for manual bonus/incentive
   const [manualStaff, setManualStaff] = useState(currentStaffName);
@@ -54,8 +57,8 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
   const [manualSource, setManualSource] = useState<StaffIncentiveRecord["sourceType"]>("POS Sale");
 
   const incentiveList: StaffIncentiveRecord[] = useMemo(() => {
-    return db.staffIncentives || [];
-  }, [db.staffIncentives]);
+    return activeRole==="owner"?db.staffIncentives||[]:(db.staffIncentives||[]).filter(i=>i.staffName===currentStaffName);
+  }, [db.staffIncentives,activeRole,currentStaffName]);
 
   // Unique staff list
   const staffNames = useMemo(() => {
@@ -66,11 +69,10 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
         if (s.staffName) set.add(s.staffName);
       });
     }
-    set.add("Rahul");
-    set.add("Amit");
-    set.add("Priya");
+    if(activeRole==="owner"&&currentStaffName.trim())set.add(currentStaffName);
+    if(activeRole!=="owner")return [currentStaffName];
     return Array.from(set).filter(Boolean);
-  }, [incentiveList, db.sales]);
+  }, [incentiveList, db.sales,activeRole,currentStaffName]);
 
   // Filtered incentives
   const filteredIncentives = useMemo(() => {
@@ -98,59 +100,31 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
       .reduce((sum, item) => sum + item.incentiveEarned, 0);
   }, [filteredIncentives]);
 
-  // Mark incentive as paid out
-  const handleMarkPaid = (id: string) => {
-    onUpdateDb((prev) => {
-      const updated = (prev.staffIncentives || []).map((inc) => {
-        if (inc.id === id) {
-          return {
-            ...inc,
-            status: "Paid Out" as const,
-            paidAt: new Date().toISOString(),
-            paidNotes: "Settled by Owner",
-          };
-        }
-        return inc;
-      });
-      return { ...prev, staffIncentives: updated };
-    });
+  const billedSales=staffBilledSales(db.sales||[],todayStr().slice(0,7),activeRole==="staff"?currentStaffName:selectedStaff==="all"?undefined:selectedStaff);
+  const progress=targetAmount>0&&validMoney(targetAmount)?Math.min(100,Math.round(billedSales/targetAmount*100)):null;
+  const recordPayout=(ids:string[])=>{
+   if(activeRole!=="owner"||!ids.length)return;
+   const notes=window.prompt("Confirm payment was actually made. Enter cash voucher / bank reference. This marks incentive status only; record the expense separately if not already recorded.");
+   if(!notes?.trim())return;
+   try{onUpdateDb(prev=>({...prev,staffIncentives:settleIncentives(prev.staffIncentives||[],ids,new Date().toISOString(),notes)}));}catch(e){alert(e instanceof Error?e.message:"Payment status failed");}
   };
-
-  // Settle all pending for selected staff
-  const handleSettleAllPending = () => {
-    if (!window.confirm(`Kya aap ${selectedStaff === "all" ? "sab staff" : selectedStaff} ka pending incentive (₹${totalPending}) settle/paid mark karna chahte hain?`)) {
-      return;
-    }
-    onUpdateDb((prev) => {
-      const updated = (prev.staffIncentives || []).map((inc) => {
-        if (inc.status === "Pending" && (selectedStaff === "all" || inc.staffName === selectedStaff)) {
-          return {
-            ...inc,
-            status: "Paid Out" as const,
-            paidAt: new Date().toISOString(),
-            paidNotes: "Bulk Settled by Owner",
-          };
-        }
-        return inc;
-      });
-      return { ...prev, staffIncentives: updated };
-    });
-  };
+  const handleMarkPaid=(id:string)=>recordPayout([id]);
+  const handleSettleAllPending=()=>recordPayout(filteredIncentives.filter(i=>i.status==="Pending").map(i=>i.id));
 
   // Add manual incentive
   const handleAddManualIncentive = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!manualAmount || Number(manualAmount) <= 0 || !manualDesc.trim()) {
+    if (activeRole!=="owner"||!staffNames.includes(manualStaff)||!validMoney(manualAmount)||manualAmount<=0||!manualDesc.trim()) {
       alert("Kripya valid incentive amount aur description enter karein.");
       return;
     }
     const newInc: StaffIncentiveRecord = {
-      id: `INC-${Date.now()}`,
+      id: uid("inc"),
       staffName: manualStaff,
-      date: new Date().toISOString().split("T")[0],
-      time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      date: todayStr(),
+      time: nowTimeStr(),
       sourceType: manualSource,
-      referenceId: `MANUAL-${Date.now().toString().slice(-4)}`,
+      referenceId: uid("manual"),
       description: manualDesc.trim(),
       saleAmount: 0,
       incentiveEarned: Number(manualAmount),
@@ -171,7 +145,7 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
     const pending = staffRecords.filter((i) => i.status === "Pending").reduce((s, i) => s + i.incentiveEarned, 0);
     const paid = staffRecords.filter((i) => i.status === "Paid Out").reduce((s, i) => s + i.incentiveEarned, 0);
 
-    const message = `*DS MOBILE HUB — STAFF INCENTIVE SLIP* 🏆%0A` +
+    const message = `*${db.settings.shopName} — STAFF INCENTIVE SLIP* 🏆%0A` +
       `👤 *Staff Name:* ${staff}%0A` +
       `📅 *Date:* ${new Date().toLocaleDateString("en-IN")}%0A` +
       `----------------------------%0A` +
@@ -181,7 +155,7 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
       `----------------------------%0A` +
       `_Aapki mehnat ke liye shukriya! Best of luck for next targets!_ 🚀`;
 
-    window.open(`https://wa.me/?text=${message}`, "_blank");
+    window.open("https://wa.me/?text="+encodeURIComponent(message.replaceAll("%0A","\n")), "_blank","noopener,noreferrer");
   };
 
   return (
@@ -329,11 +303,11 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
           <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
             <TrendingUp size={16} color="#3b82f6" />
             <span style={{ fontSize: "13px", fontWeight: 600, color: "var(--ink)" }}>
-              Monthly Sales Target & Tier Bonus
+              Monthly gross billed POS sales · planning target
             </span>
           </div>
           <span style={{ fontSize: "12px", color: "#60a5fa", fontWeight: 700 }}>
-            {Math.min(100, Math.round((totalEarned / targetAmount) * 100))}% Achieved
+            {progress===null?"No target set":progress+"% Achieved"}
           </span>
         </div>
         <div
@@ -347,7 +321,7 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
         >
           <div
             style={{
-              width: `${Math.min(100, (totalEarned / targetAmount) * 100)}%`,
+              width: `${progress??0}%`,
               height: "100%",
               background: "linear-gradient(90deg, #3b82f6, #10b981)",
               borderRadius: "4px",
@@ -364,11 +338,13 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
             marginTop: "6px",
           }}
         >
-          <span>Progress: {inr(totalEarned)}</span>
-          <span>Target: {inr(targetAmount)}</span>
+          <span>Gross billed: {inr(billedSales)}</span>
+          <span>Target: {targetAmount>0?inr(targetAmount):"Not set"}</span>
         </div>
       </div>
 
+      {activeRole==="owner"&&<label className="field">Planning target (₹, this session only)<input type="number" min="0" step=".01" value={targetAmount||""} onChange={e=>setTargetAmount(Number(e.target.value))}/></label>}
+      <p className="hint">Gross billed POS sales exclude cancelled records, but do not deduct returns or exchanges. Incentive status does not itself post an expense or prove payment.</p>
       {/* Filter Toolbar */}
       <div
         style={{

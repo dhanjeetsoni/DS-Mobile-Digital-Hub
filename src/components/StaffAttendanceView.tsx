@@ -1,4 +1,6 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
+import {listStaffAccounts,type StaffProfile} from "../services/staffAuth";
+import {optionalCash,closeAttendance,canStartShift} from "../utils/staffRecords";
 import {
   Users,
   Clock,
@@ -20,132 +22,63 @@ import { todayStr, nowTimeStr, uid } from "../utils/fifoEngine";
 
 interface StaffAttendanceViewProps {
   db: Database;
-  onUpdateDb: (db: Database) => void;
+  storeId?:string;
+  currentUser:string;
+  currentUserId:string;
+  ownerTools:boolean;
+  onUpdateDb: (updater:(db:Database)=>Database) => void;
   showToast: (msg: string, kind?: "green" | "red" | "amber") => void;
 }
 
 export const StaffAttendanceView: React.FC<StaffAttendanceViewProps> = ({
-  db,
+  db,storeId,currentUser,currentUserId,ownerTools,
   onUpdateDb,
   showToast,
 }) => {
-  const [selectedStaff, setSelectedStaff] = useState<string>("Suresh (Technician)");
+  const [selectedStaff, setSelectedStaff] = useState("");
+  const [roster,setRoster]=useState<StaffProfile[]>([]),[rosterError,setRosterError]=useState("");
+  useEffect(()=>{let active=true;setRoster([]);setSelectedStaff(currentUserId);setRosterError("");if(ownerTools&&storeId)void listStaffAccounts(storeId).then(r=>{if(active)setRoster(r);}).catch(()=>{if(active)setRosterError("Staff accounts unavailable; reconnect to load the roster.");});return()=>{active=false;};},[storeId,currentUserId,ownerTools]);
   const [counterRole, setCounterRole] = useState<
     "Main Counter / Billing" | "Repair & Service" | "Accessories Desk" | "Cyber & Xerox"
   >("Main Counter / Billing");
   const [openingGallaCash, setOpeningGallaCash] = useState<string>("");
-  const [closingGallaCash, setClosingGallaCash] = useState<string>("");
+
   const [shiftNotes, setShiftNotes] = useState<string>("");
   const [selectedMonth, setSelectedMonth] = useState<string>(todayStr().slice(0, 7)); // YYYY-MM
 
-  const knownStaffList = [
-    "Suresh (Technician)",
-    "Rahul (Sales & Billing)",
-    "Amit (Cyber & SIM Desk)",
-    "Pooja (Accessories)",
-    "Owner (Dhanjeet)",
-  ];
-
-  const today = todayStr();
-  const allRecords = db.staffAttendance || [];
-
+  const knownStaffList=[{id:currentUserId,name:currentUser},...(ownerTools?roster.filter(r=>r.id!==currentUserId).map(r=>({id:r.id,name:r.staff_name||r.staff_login_id||r.id})):[])].filter(r=>r.id&&r.name);
+  const selected=knownStaffList.find(r=>r.id===selectedStaff);
+  const today=todayStr();
+  const allRecords=db.staffAttendance||[];
+  const visibleRecords=ownerTools?allRecords:allRecords.filter(r=>r.staffId===currentUserId);
   // Filter today's records
   const todayRecords = useMemo(() => {
-    return allRecords.filter((r) => r.date === today);
-  }, [allRecords, today]);
+    return visibleRecords.filter((r) => !r.voidedAt&&(r.date === today||(!r.outTime&&r.status==="Present")));
+  }, [allRecords, today,ownerTools,currentUserId]);
 
   // Filter monthly records
   const monthRecords = useMemo(() => {
-    return allRecords.filter((r) => r.date.startsWith(selectedMonth));
-  }, [allRecords, selectedMonth]);
+    return visibleRecords.filter((r) => r.date.startsWith(selectedMonth));
+  }, [allRecords, selectedMonth,ownerTools,currentUserId]);
 
-  // Check if selected staff is currently punched in today
-  const activePunchIn = todayRecords.find((r) => r.staffName === selectedStaff && !r.outTime);
-
-  // Handle Punch-In
-  const handlePunchIn = () => {
-    if (activePunchIn) {
-      showToast(`${selectedStaff} is already punched in today!`, "amber");
-      return;
-    }
-
-    const newRecord: StaffAttendanceRecord = {
-      id: uid("att"),
-      staffName: selectedStaff,
-      date: today,
-      inTime: nowTimeStr(),
-      status: "Present",
-      counterRole,
-      gallaOpeningVerified: openingGallaCash ? Number(openingGallaCash) : undefined,
-      notes: shiftNotes || "Shift started on time",
-      verifiedByOwner: true,
-    };
-
-    const nextDb = {
-      ...db,
-      staffAttendance: [newRecord, ...allRecords],
-    };
-
-    onUpdateDb(nextDb);
-    setOpeningGallaCash("");
-    setShiftNotes("");
-    showToast(`✅ ${selectedStaff} Punched In at ${newRecord.inTime}`, "green");
+  const activePunchIn=!selected||!canStartShift(allRecords,selected.id,selected.name,today);
+  const handlePunchIn=()=>{
+   if(!selected)return;
+   try{const cash=optionalCash(openingGallaCash),record:StaffAttendanceRecord={id:uid("att"),staffId:selected.id,staffName:selected.name,date:today,inTime:nowTimeStr(),status:"Present",counterRole,gallaOpeningVerified:cash,notes:shiftNotes.trim(),verifiedByOwner:ownerTools};
+   onUpdateDb(prev=>{if(!canStartShift(prev.staffAttendance||[],selected.id,selected.name,today))throw Error("Existing shift or leave must be resolved first.");return {...prev,staffAttendance:[record,...(prev.staffAttendance||[])]};});
+   setOpeningGallaCash("");setShiftNotes("");showToast("Shift recorded locally; check sync status.","green");}catch(e){showToast(e instanceof Error?e.message:"Unable to record shift","red");}
   };
-
-  // Handle Punch-Out / Handover
-  const handlePunchOut = (recordId: string) => {
-    const updated = allRecords.map((r) => {
-      if (r.id === recordId) {
-        return {
-          ...r,
-          outTime: nowTimeStr(),
-          status: "Handover Completed" as const,
-          gallaClosingHandover: closingGallaCash ? Number(closingGallaCash) : r.gallaClosingHandover,
-          notes: shiftNotes ? `${r.notes || ""} | Out: ${shiftNotes}` : r.notes,
-        };
-      }
-      return r;
-    });
-
-    onUpdateDb({
-      ...db,
-      staffAttendance: updated,
-    });
-
-    setClosingGallaCash("");
-    setShiftNotes("");
-    showToast("Shift punch-out & handover recorded successfully!", "green");
+  const handlePunchOut=(id:string,cash:string)=>{
+   try{onUpdateDb(prev=>{const records=prev.staffAttendance||[];const r=records.find(x=>x.id===id);if(!r||(!ownerTools&&r.staffId!==currentUserId))throw Error("Not authorized");if(r.date!==today)throw Error("Prior-day open shift needs owner correction; do not invent a closing time.");return {...prev,staffAttendance:closeAttendance(records,id,cash,nowTimeStr(),shiftNotes)};});setShiftNotes("");showToast("Handover recorded locally; check sync status.","green");}catch(e){showToast(e instanceof Error?e.message:"Handover failed","red");}
   };
-
-  // Quick mark leave or half-day
-  const handleMarkStatus = (staff: string, status: "Leave" | "Half-Day") => {
-    const newRecord: StaffAttendanceRecord = {
-      id: uid("att"),
-      staffName: staff,
-      date: today,
-      inTime: "—",
-      outTime: "—",
-      status,
-      notes: status === "Leave" ? "Marked as Leave" : "Half-day shift",
-      verifiedByOwner: true,
-    };
-
-    onUpdateDb({
-      ...db,
-      staffAttendance: [newRecord, ...allRecords],
-    });
-
-    showToast(`Marked ${staff} as ${status}`, "green");
+  const handleMarkStatus=(staff:string,status:"Leave"|"Half-Day")=>{
+   if(!ownerTools||!selected||staff!==selected.id)return;
+   try{const record:StaffAttendanceRecord={id:uid("att"),staffId:selected.id,staffName:selected.name,date:today,inTime:"—",outTime:"—",status,notes:status,verifiedByOwner:true};
+   onUpdateDb(prev=>{const records=prev.staffAttendance||[];if(records.some(r=>!r.voidedAt&&(r.staffId?r.staffId===selected.id:r.staffName===selected.name)&&(r.date===today||(!r.outTime&&r.status==="Present"))))throw Error("Existing attendance must be reviewed before marking leave.");return {...prev,staffAttendance:[record,...records]};});showToast("Attendance status recorded locally.","green");}catch(e){showToast(e instanceof Error?e.message:"Status failed","red");}
   };
-
-  // Delete record
-  const handleDeleteRecord = (id: string) => {
-    if (!window.confirm("Delete this attendance log?")) return;
-    onUpdateDb({
-      ...db,
-      staffAttendance: allRecords.filter((r) => r.id !== id),
-    });
-    showToast("Attendance record deleted", "amber");
+  const handleDeleteRecord=(id:string)=>{
+   if(!ownerTools)return;const reason=window.prompt("Reason for voiding this attendance record (history is retained):");if(!reason?.trim())return;
+   onUpdateDb(prev=>({...prev,staffAttendance:(prev.staffAttendance||[]).map(r=>r.id===id&&!r.voidedAt?{...r,voidedAt:new Date().toISOString(),voidReason:reason.trim()}:r)}));showToast("Attendance void recorded; history retained.","amber");
   };
 
   return (
@@ -183,13 +116,14 @@ export const StaffAttendanceView: React.FC<StaffAttendanceViewProps> = ({
               <label>Select Staff Member</label>
               <select value={selectedStaff} onChange={(e) => setSelectedStaff(e.target.value)}>
                 {knownStaffList.map((s) => (
-                  <option key={s} value={s}>
-                    {s}
+                  <option key={s.id} value={s.id}>
+                    {s.name}
                   </option>
                 ))}
               </select>
             </div>
 
+            {rosterError&&<p role="alert" className="hint">{rosterError}</p>}
             <div className="field" style={{ marginBottom: "10px" }}>
               <label>Assigned Counter / Role</label>
               <select value={counterRole} onChange={(e) => setCounterRole(e.target.value as any)}>
@@ -231,6 +165,7 @@ export const StaffAttendanceView: React.FC<StaffAttendanceViewProps> = ({
 
               <button
                 className="btn ghost sm"
+                disabled={!ownerTools||!selected}
                 onClick={() => handleMarkStatus(selectedStaff, "Leave")}
                 title="Mark Leave"
               >
@@ -310,8 +245,7 @@ export const StaffAttendanceView: React.FC<StaffAttendanceViewProps> = ({
                             onClick={() => {
                               const cash = prompt("Enter Closing Handover Cash in Galla (₹):", "0");
                               if (cash !== null) {
-                                setClosingGallaCash(cash);
-                                handlePunchOut(rec.id);
+                                handlePunchOut(rec.id,cash);
                               }
                             }}
                           >
@@ -321,8 +255,9 @@ export const StaffAttendanceView: React.FC<StaffAttendanceViewProps> = ({
                         <button
                           className="btn ghost sm"
                           style={{ padding: "4px 8px" }}
+                          disabled={!ownerTools}
                           onClick={() => handleDeleteRecord(rec.id)}
-                          title="Delete Log"
+                          title="Void Log (retains history)"
                         >
                           <Trash2 size={13} style={{ color: "var(--red)" }} />
                         </button>
@@ -379,8 +314,8 @@ export const StaffAttendanceView: React.FC<StaffAttendanceViewProps> = ({
                     <td>{r.counterRole || "—"}</td>
                     <td><b>{r.inTime}</b></td>
                     <td>{r.outTime || <span style={{ color: "var(--green)" }}>Active</span>}</td>
-                    <td>{r.gallaOpeningVerified ? inr(r.gallaOpeningVerified) : "—"}</td>
-                    <td>{r.gallaClosingHandover ? inr(r.gallaClosingHandover) : "—"}</td>
+                    <td>{r.gallaOpeningVerified!==undefined ? inr(r.gallaOpeningVerified) : "—"}</td>
+                    <td>{r.gallaClosingHandover!==undefined ? inr(r.gallaClosingHandover) : "—"}</td>
                     <td>
                       <span
                         style={{
@@ -392,10 +327,10 @@ export const StaffAttendanceView: React.FC<StaffAttendanceViewProps> = ({
                           color: r.status === "Present" || r.status === "Handover Completed" ? "#047857" : "#b45309",
                         }}
                       >
-                        {r.status}
+                        {r.voidedAt?"Voided":r.status}
                       </span>
                     </td>
-                    <td className="hint" style={{ fontSize: "11.5px" }}>{r.notes || "—"}</td>
+                    <td className="hint" style={{ fontSize: "11.5px" }}>{r.notes || "—"}{r.voidedAt?" | Void: "+r.voidReason:""}</td>
                   </tr>
                 ))}
               </tbody>

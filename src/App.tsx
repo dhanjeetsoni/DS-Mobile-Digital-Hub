@@ -9,6 +9,7 @@ import {
   ExchangeRecord,
   Customer,
   Supplier,
+  SupplierPayment,
   RepairJob,
   SecondHandKYC,
   DailyGallaClosing,
@@ -22,6 +23,7 @@ import {favoriteRows} from "./utils/scopedFavorites";
 import {useScopedFavorites} from "./hooks/useScopedFavorites";
 import {appendRepairStatus,REPAIR_STAGES,REPAIR_PAYMENT_METHODS,repairMoneyValid,repairPaymentMethodValid,repairDeliveryError,completeRepairDelivery} from "./utils/repairProgress";
 import {applyRepaymentDraft,type RepaymentInput,type RepaymentResult} from "./utils/repaymentDraft";
+import {supplierPaymentIssue,supplierBalanceAfterPayment} from "./utils/supplierPaymentGuard";
 import {preferExactCatalogMatches} from "./utils/catalogIdentitySearch";
 import { Sidebar, PRIMARY_NAV_ITEMS, SECONDARY_NAV_ITEMS } from "./components/Sidebar";
 import { RetailCommandBar, RetailQuickRail } from "./components/RetailCommandBar";
@@ -121,7 +123,7 @@ import { syncPinFromServer, verifyPin, setMyPin, hasPinConfigured, isBiometricEn
 import { biometricCheck, authenticateBiometric, getMyStaffAccessPolicy } from "./services/phase6";
 import { MOBILE_LOCK_SERVICES } from "./utils/mobileLockServices";
 import { supabase, getCurrentProfile, isCloudConfigured } from "./services/supabaseClient";
-import { enqueueScopedCustomerPayment,wakeScopedPaymentQueue,deviceId, loadCloudState, saveCloudState, queueOfflineOperation, flushOfflineQueue, persistLocalState, startConnectivitySync, fetchLiveStock, subscribeToLiveStock, fetchLiveCatalog, subscribeToLiveCatalog, fetchFullBackup, type LiveCatalogEntry } from "./services/repository";
+import { enqueueScopedCustomerPayment,enqueueScopedSupplierPayment,wakeScopedPaymentQueue,deviceId, loadCloudState, saveCloudState, queueOfflineOperation, flushOfflineQueue, persistLocalState, startConnectivitySync, fetchLiveStock, subscribeToLiveStock, fetchLiveCatalog, subscribeToLiveCatalog, fetchFullBackup, type LiveCatalogEntry } from "./services/repository";
 import { backfillLegacyProductPhotos, deleteProductPhotoByUrl, cleanupStaleOutOfStockPhotos } from "./services/photoStorage";
 import {applyProductPhotoMigration,clearConfirmedDeletedPhotos} from "./utils/productPhotoIntegrity";
 import {readScopedSnapshot,writeScopedSnapshot} from "./services/scopedSnapshotCache";
@@ -3048,6 +3050,35 @@ export default function App() {
       showToast("Payment was not durably saved. Check storage and retry.","red");return {status:"failed"};
     }finally{if(durable)wakeScopedPaymentQueue();repaymentInFlight.current=false;setRepaymentBusy(false);}
   };
+  const recordSupplierPayment=async(supplierId:string,input:Pick<SupplierPayment,"amount"|"method"|"invoiceRef"|"notes">):Promise<"recorded"|"queued-review"|"failed">=>{
+    if(repaymentInFlight.current)return "failed";
+    if(!ownerMode||isStaffIdentity||cloudProfile?.role==="staff"){showToast("Owner access required","red");return "failed";}
+    const source=dbRef.current,previous=source.suppliers.find(s=>s.id===supplierId);
+    const issue=supplierPaymentIssue(previous,input.amount,input.method);
+    if(issue||!previous){showToast(issue||"Supplier missing","red");return "failed";}
+    const scope=cloudBaseRef.current;
+    if(!scope&&(cloudProfile?.id||localStorage.getItem("dsmdh_cloud_identity_seen"))){showToast("Verified shop session required. Reconnect before payment.","red");return "failed";}
+    const payment:SupplierPayment={...input,id:uid("spay"),supplierId,supplierName:previous.name,date:todayStr()};
+    const balance=supplierBalanceAfterPayment(previous,payment);
+    repaymentInFlight.current=true;setRepaymentBusy(true);
+    let durable=false;
+    try{
+      if(scope){
+        await enqueueScopedSupplierPayment(scope,{supplierId,supplierName:previous.name,amount:payment.amount,method:payment.method,invoiceRef:payment.invoiceRef,notes:payment.notes},crypto.randomUUID());
+        durable=true;
+        if(!scopeMatches(cloudBaseRef.current,scope)){showToast("Supplier payment queued for original account; do not enter it again.","amber");return "queued-review";}
+      }
+      const latest=dbRef.current,now=latest.suppliers.find(s=>s.id===supplierId);
+      if(!now||!sameState(now,previous)){if(durable){showToast("Supplier payment queued; balance changed. Reconcile before paying again.","amber");return "queued-review";}showToast("Supplier changed; reopen the payment form.","red");return "failed";}
+      const next={...latest,suppliers:latest.suppliers.map(s=>s.id===supplierId?{...s,totalPayable:balance}:s),supplierPayments:[...(latest.supplierPayments||[]),payment]};
+      if(!scope)persistLocalState(next);
+      saveState(next);
+      showToast("Supplier payment saved locally; verify sync.","green");return "recorded";
+    }catch(error){
+      if(durable){showToast("Supplier payment queued; review local balance before retrying.","amber");return "queued-review";}
+      showToast("Supplier payment was not durably saved. Check storage and retry.","red");return "failed";
+    }finally{if(durable)wakeScopedPaymentQueue();repaymentInFlight.current=false;setRepaymentBusy(false);}
+  };
   const handleRecordKhataPayment = async() => {
     if(!khataPaymentTarget)return;
     const result=await recordCustomerRepayment(khataPaymentTarget.id,khataPaymentForm);
@@ -4166,7 +4197,7 @@ export default function App() {
         );
 
       case "supplierKhata":
-        return <SupplierKhataView db={db} onUpdate={() => saveState({ ...db })} toast={showToast} />;
+        return <SupplierKhataView db={db} onUpdate={() => saveState({ ...db })} toast={showToast} onPayment={recordSupplierPayment} />;
 
       case "labels":
         return <BarcodeTagStudio db={catalogDb} />;

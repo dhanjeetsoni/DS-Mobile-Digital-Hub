@@ -436,6 +436,10 @@ export async function enqueueScopedCustomerPayment(scope:{profileId:string;store
  if(!scope.profileId||!scope.storeId||!operationId)throw Error("Verified account required for payment.");
  await sqliteEnqueue("customer","customer_payments",{operationId,deviceId,payload:{kind:"payment",payment},scope:{storeId:scope.storeId,profileId:scope.profileId}},operationId);
 }
+export async function enqueueScopedSupplierPayment(scope:{profileId:string;storeId:string},payment:{supplierId:string;supplierName:string;amount:number;method:string;invoiceRef?:string;notes?:string},operationId:string){
+ if(!scope.profileId||!scope.storeId||!operationId)throw Error("Verified account required for payment.");
+ await sqliteEnqueue("supplier","supplier_transactions",{operationId,deviceId,payload:{kind:"payment",payment},scope:{storeId:scope.storeId,profileId:scope.profileId}},operationId);
+}
 export function wakeScopedPaymentQueue(){emitSyncEvent(QUEUE_CHANGED);emitSyncEvent(QUEUE_WAKE);}
 export async function queueOfflineOperation(
   operation: SyncOperation | string,

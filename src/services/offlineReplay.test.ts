@@ -1,7 +1,7 @@
 import {describe,it,expect,vi,beforeEach,afterEach} from "vitest";
-const m=vi.hoisted(()=>({from:vi.fn(),rpc:vi.fn(),session:vi.fn(),profile:vi.fn(),list:vi.fn(),remove:vi.fn()}));
+const m=vi.hoisted(()=>({from:vi.fn(),rpc:vi.fn(),session:vi.fn(),profile:vi.fn(),list:vi.fn(),remove:vi.fn(),enqueue:vi.fn()}));
 vi.mock("./supabaseClient",()=>({supabase:{from:m.from,rpc:m.rpc,auth:{getSession:m.session},functions:{invoke:vi.fn()}},getCurrentProfile:m.profile}));
-vi.mock("./localSqlite",()=>({sqliteEnqueue:vi.fn(),sqliteList:m.list,sqliteRemove:m.remove,sqliteReplace:vi.fn()}));
+vi.mock("./localSqlite",()=>({sqliteEnqueue:m.enqueue,sqliteList:m.list,sqliteRemove:m.remove,sqliteReplace:vi.fn()}));
 describe("offline replay conditional ownership",()=>{
  let row:any;let loseClaim=false;let account="owner";let local:any[];let updates:any[];
  beforeEach(()=>{vi.resetModules();vi.resetAllMocks();vi.stubGlobal("localStorage",{getItem:()=> "device",setItem:()=>{}});account="owner";loseClaim=false;updates=[];local=[];row={id:"row-1",store_id:"shop",queued_by:"owner",operation_id:"op",operation_type:"sale",status:"pending",attempts:0,retry_count:0,payload:{sale:{invoiceNo:"CI-1",amountPaid:50,dueAmount:0,items:[{isService:true,name:"Test",qty:1,price:50}]}}};
@@ -21,3 +21,5 @@ describe("offline replay conditional ownership",()=>{
  });
  it("retains pending records when account changes",async()=>{account="other";const {flushOfflineQueue}=await import("./repository");await expect(flushOfflineQueue()).rejects.toThrow("SYNC_ACCOUNT_CHANGED");expect(m.rpc).not.toHaveBeenCalled();expect(updates).toHaveLength(0);});
 });
+
+describe("durable party payments",()=>{beforeEach(()=>{vi.resetModules();vi.resetAllMocks();vi.stubGlobal("localStorage",{getItem:()=>"device",setItem:()=>{}});});afterEach(()=>vi.unstubAllGlobals());it("preserves explicit original account for customer and supplier payments before remote replay",async()=>{const {enqueueScopedCustomerPayment,enqueueScopedSupplierPayment}=await import("./repository");const scope={profileId:"original",storeId:"shop"};await enqueueScopedCustomerPayment(scope,{customerId:"c",customerName:"C",customerPhone:"",amount:10,method:"Cash",note:""},"op1");await enqueueScopedSupplierPayment(scope,{supplierId:"s",supplierName:"S",amount:20,method:"UPI"},"op2");expect(m.enqueue).toHaveBeenNthCalledWith(1,"customer","customer_payments",expect.objectContaining({operationId:"op1",scope}),"op1");expect(m.enqueue).toHaveBeenNthCalledWith(2,"supplier","supplier_transactions",expect.objectContaining({operationId:"op2",scope}),"op2");expect(m.rpc).not.toHaveBeenCalled();expect(m.profile).not.toHaveBeenCalled();});it("does not acknowledge failed durable writes",async()=>{const {enqueueScopedSupplierPayment}=await import("./repository");m.enqueue.mockRejectedValueOnce(Error("disk full"));await expect(enqueueScopedSupplierPayment({profileId:"p",storeId:"s"},{supplierId:"a",supplierName:"A",amount:1,method:"Cash"},"op")).rejects.toThrow("disk full");});});

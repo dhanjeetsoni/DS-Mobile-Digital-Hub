@@ -17,6 +17,7 @@ on:
       - main
       - 'hardening/production-reliability-*'
       - 'hardening/selected-scope-*'
+      - 'hardening/jai-ambey-gst-workbench'
   workflow_dispatch:
     inputs:
       version:

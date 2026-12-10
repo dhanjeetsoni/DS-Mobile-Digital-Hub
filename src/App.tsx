@@ -125,7 +125,7 @@ import { MOBILE_LOCK_SERVICES } from "./utils/mobileLockServices";
 import { supabase, getCurrentProfile, isCloudConfigured } from "./services/supabaseClient";
 import {checkoutAcknowledgement,checkoutNeedsReplay} from "./utils/saleConfirmation";
 import {validMoney} from "./utils/counterValidation";
-import { enqueueScopedCheckout,enqueueScopedCustomerPayment,enqueueScopedSupplierPayment,wakeScopedPaymentQueue,deviceId, loadCloudState, saveCloudState, flushOfflineQueue, persistLocalState, startConnectivitySync, fetchLiveStock, subscribeToLiveStock, fetchLiveCatalog, subscribeToLiveCatalog, fetchFullBackup, type LiveCatalogEntry } from "./services/repository";
+import { submitSale,enqueueScopedCheckout,enqueueScopedCustomerPayment,enqueueScopedSupplierPayment,wakeScopedPaymentQueue,deviceId, loadCloudState, saveCloudState, flushOfflineQueue, persistLocalState, startConnectivitySync, fetchLiveStock, subscribeToLiveStock, fetchLiveCatalog, subscribeToLiveCatalog, fetchFullBackup, type LiveCatalogEntry } from "./services/repository";
 import { backfillLegacyProductPhotos, deleteProductPhotoByUrl, cleanupStaleOutOfStockPhotos } from "./services/photoStorage";
 import {applyProductPhotoMigration,clearConfirmedDeletedPhotos} from "./utils/productPhotoIntegrity";
 import {readScopedSnapshot,writeScopedSnapshot} from "./services/scopedSnapshotCache";
@@ -2485,7 +2485,7 @@ export default function App() {
           return { product_id: checkoutAcknowledgement(resolved), quantity: i.qty, unit_price: i.price, selected_imeis:i.selectedImeis??[], is_gift: i.isGift ?? false, warranty_enabled: i.warrantyEnabled, warranty_months: i.warrantyMonths, warranty_start: i.warrantyStart ?? null, warranty_end: i.warrantyEnd ?? null };
         }));
 
-        const committed = await supabase.rpc(officialWhatsApp?"atomic_complete_sale_v3":"atomic_complete_sale_v2", {
+        const committed = await submitSale({
           p_store_id: cloudProfile.store_id,
           p_invoice_no: reservedInvoiceNo,
           p_customer_name: customerData.name || null,
@@ -2495,11 +2495,9 @@ export default function App() {
           p_tax: taxAmount,
           p_idempotency_key: idempotencyKey,
           p_items: resolvedItems,
-          p_amount_paid: amountPaid,
-          p_due_amount: dueAmount,
-          p_finance_loan_amount: financeDetails?.loanAmount ?? null,
-          p_finance_net_receivable: financeDetails?.netBankReceivable ?? null,
-          ...(officialWhatsApp?{p_whatsapp_consent:true}:{}),
+        },{
+          paid:amountPaid,due:dueAmount,financeLoan:financeDetails?.loanAmount??null,
+          financeNet:financeDetails?.netBankReceivable??null,consent:officialWhatsApp,split:splitDetails
         });
         checkoutAcknowledgement(committed);
         invoiceNo = reservedInvoiceNo;
@@ -2513,7 +2511,7 @@ export default function App() {
         }
         console.warn("Cloud sale unavailable; queuing offline transaction", e);
         try {
-          await enqueueScopedCheckout({storeId:cloudProfile.store_id,profileId:cloudProfile.id},"sale", { invoiceNo, items: saleItems, total, payment: isFinanceMode ? `Finance (${financeForm.company})` : paymentMode, customer: customerData, discount: cartDiscount, taxAmount, amountPaid, dueAmount, financeLoanAmount: financeDetails?.loanAmount ?? null, financeNetReceivable: financeDetails?.netBankReceivable ?? null, whatsappConsent:officialWhatsApp }, idempotencyKey);
+          await enqueueScopedCheckout({storeId:cloudProfile.store_id,profileId:cloudProfile.id},"sale", { invoiceNo, items: saleItems, total, payment: isFinanceMode ? `Finance (${financeForm.company})` : paymentMode, customer: customerData, discount: cartDiscount, taxAmount, amountPaid, dueAmount, splitPayments:splitDetails, financeLoanAmount: financeDetails?.loanAmount ?? null, financeNetReceivable: financeDetails?.netBankReceivable ?? null, whatsappConsent:officialWhatsApp }, idempotencyKey);
           pendingCloudSale = true;
         } catch (queueError) {
           showToast("Check the cloud invoice and sync queue before rebilling. Device storage failed.", "red");

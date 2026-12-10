@@ -36,6 +36,21 @@ describe("offline replay conditional ownership",()=>{
   m.enqueue.mockRejectedValueOnce(Error("disk full"));
   await expect(enqueueScopedCheckout(scope,"sale",row.payload,"sale-2")).rejects.toThrow("disk full");
  });
+ it("sends identical split payment details on original submission and offline replay",async()=>{
+  const {submitSale,flushOfflineQueue}=await import("./repository");
+  const parts={cash:10.25,upi:20.05,card:9.70,credit:10};
+  Object.assign(row.payload.sale,{amountPaid:40,dueAmount:10,splitPayments:parts,payment:"Split Payment (Multi-Mode)"});
+  await submitSale({p_store_id:"shop",p_invoice_no:"CI-1",p_customer_name:null,p_customer_phone:null,
+   p_payment_method:"Split Payment (Multi-Mode)",p_discount:0,p_tax:0,p_idempotency_key:"op",
+   p_items:[{product_id:null,is_service:true,service_name:"Test",service_category:undefined,service_note:null,quantity:1,unit_price:50}]},
+   {paid:40,due:10,split:parts,consent:false,financeLoan:null,financeNet:null});
+  await flushOfflineQueue();
+  expect(m.rpc.mock.calls).toHaveLength(2);
+  expect(m.rpc.mock.calls[0]).toEqual(m.rpc.mock.calls[1]);
+  expect(m.rpc.mock.calls[1]).toEqual(["atomic_complete_split_sale",expect.objectContaining({
+    p_payment_method:"Split Payment",p_split_payments:parts,p_due_amount:10,p_amount_paid:40
+  })]);
+ });
  it("retains pending records when account changes",async()=>{account="other";const {flushOfflineQueue}=await import("./repository");await expect(flushOfflineQueue()).rejects.toThrow("SYNC_ACCOUNT_CHANGED");expect(m.rpc).not.toHaveBeenCalled();expect(updates).toHaveLength(0);});
 });
 

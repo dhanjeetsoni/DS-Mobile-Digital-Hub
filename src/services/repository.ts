@@ -1,6 +1,6 @@
 import {requireReceiptReference} from "../utils/saleConfirmation";
 import { supabase, getCurrentProfile } from "./supabaseClient";
-import type { Database } from "../types";
+import type { Database,Sale } from "../types";
 import {collectCatalogRows,stockMapFromRows} from "../utils/liveCatalogPagination";
 import { sqliteEnqueue, sqliteList, sqliteRemove, sqliteReplace,sqliteTransaction } from "./localSqlite";
 import {sameState} from "./syncMerge";
@@ -504,6 +504,28 @@ async function removeMatchingLocal(operationId:string,scope:QueueScope){
   try{const e=JSON.parse(String(local[3]));if(e.scope?.storeId===scope.store_id&&e.scope?.profileId===scope.id&&e.deviceId===deviceId&&e.operationId===operationId){await sqliteRemove(operationId);emitSyncEvent(QUEUE_CHANGED);}}catch(e){console.warn("Local queue cleanup deferred",e);}
 }
 
+type SaleRequest = {
+  p_store_id:string; p_invoice_no:string; p_customer_name:string|null; p_customer_phone:string|null;
+  p_payment_method:string; p_discount:number; p_tax:number; p_idempotency_key:string; p_items:unknown[];
+};
+type PaymentReceipt = {
+  paid:number; due:number; financeLoan:number|null; financeNet:number|null;
+  consent:boolean; split?:Sale["splitPayments"];
+};
+
+// The initial submission and a replay use the same payment contract.
+export function submitSale(request:SaleRequest,payment:PaymentReceipt|null){
+  if(!payment)return supabase.rpc("atomic_complete_sale",request);
+  const args={...request,p_amount_paid:payment.paid,p_due_amount:payment.due};
+  if(payment.split)return supabase.rpc("atomic_complete_split_sale",{
+    ...args,p_payment_method:"Split Payment",p_split_payments:payment.split,p_whatsapp_consent:payment.consent
+  });
+  return supabase.rpc(payment.consent?"atomic_complete_sale_v3":"atomic_complete_sale_v2",{
+    ...args,p_finance_loan_amount:payment.financeLoan,p_finance_net_receivable:payment.financeNet,
+    ...(payment.consent?{p_whatsapp_consent:true}:{})
+  });
+}
+
 async function processOperation(row: any, storeId: string) {
   const type = String(row.operation_type || row.operation || "");
   const payload: any = row.payload || {};
@@ -550,7 +572,7 @@ async function processOperation(row: any, storeId: string) {
     }));
 
     const hasPaymentDetails = typeof sale.amountPaid === "number" && Number.isFinite(sale.amountPaid) && typeof sale.dueAmount === "number" && Number.isFinite(sale.dueAmount);
-    const { data: saleId, error } = await supabase.rpc(hasPaymentDetails ? sale.whatsappConsent===true?"atomic_complete_sale_v3":"atomic_complete_sale_v2" : "atomic_complete_sale", {
+    const { data: saleId, error } = await submitSale({
       p_store_id: storeId,
       p_invoice_no: invoiceNo,
       p_customer_name: sale.customer?.name || null,
@@ -560,8 +582,10 @@ async function processOperation(row: any, storeId: string) {
       p_tax: Number(sale.taxAmount || 0),
       p_idempotency_key: row.operation_id,
       p_items: resolvedItems,
-      ...(hasPaymentDetails ? { p_amount_paid: sale.amountPaid, p_due_amount: sale.dueAmount, p_finance_loan_amount: sale.financeLoanAmount ?? null, p_finance_net_receivable: sale.financeNetReceivable ?? null, ...(sale.whatsappConsent===true?{p_whatsapp_consent:true}:{}) } : {}),
-    });
+    },hasPaymentDetails ? {
+      paid:sale.amountPaid,due:sale.dueAmount,financeLoan:sale.financeLoanAmount??null,
+      financeNet:sale.financeNetReceivable??null,consent:sale.whatsappConsent===true,split:sale.splitPayments
+    }:null);
     if (error) throw error;
     requireReceiptReference(saleId);
     if(sale.whatsappConsent===true&&hasPaymentDetails)void supabase.functions.invoke("whatsapp-invoice-worker",{body:{trigger:"offline-replay"}}).catch(()=>{});

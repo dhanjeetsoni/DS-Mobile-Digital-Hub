@@ -19,3 +19,30 @@ export function catalogProjection(shop:unknown,products:unknown,prices:boolean,s
  function photo(p:any){try{if(typeof p.id!=="string"||! /^[A-Za-z0-9_-]{1,100}$/.test(p.id)||typeof p.photo!=="string")return null;const u=new URL(p.photo),origin=new URL(api).origin,prefix="/functions/v1/r2-storage/product/"+store+"/";if(u.origin!==origin||u.protocol!=="https:"||u.username||u.password||u.search||u.hash||!u.pathname.startsWith(prefix))return null;const filename=u.pathname.slice(prefix.length);if(!filename.startsWith(p.id+"-")||!/^\d{10,16}\.jpg$/.test(filename.slice(p.id.length+1)))return null;return u.href;}catch{return null;}}
  return {shop:line(shop),items:sorted.slice(0,500).map(p=>({name:line(p.name),category:line(p.category),brand:line(p.brand),price:prices&&typeof p.sellingPrice==="number"&&Number.isFinite(p.sellingPrice)&&p.sellingPrice>=0?p.sellingPrice:null,photo:photo(p)})),limited:sorted.length>500,prices};
 }
+
+type PortalStockRow = {id: string; client_id: string | null; sku: string | null; stock_qty: number};
+
+export function catalogWithConfirmedStock(products: unknown, stock: PortalStockRow[]) {
+  if (!Array.isArray(products)) return [];
+  const byId = new Map<string, PortalStockRow>();
+  const bySku = new Map<string, PortalStockRow>();
+  const ambiguousSkus = new Set<string>();
+  for (const row of stock) {
+    byId.set(row.id, row);
+    if (row.client_id) byId.set(row.client_id, row);
+    if (row.sku) {
+      if (bySku.has(row.sku)) ambiguousSkus.add(row.sku);
+      else bySku.set(row.sku, row);
+    }
+  }
+  const emitted = new Set<string>();
+  return products.flatMap(product => {
+    if (!product || typeof product.id !== "string" || product.reviewStatus === "pending_review") return [];
+    const sku = typeof product.sku === "string" && product.sku && !ambiguousSkus.has(product.sku) ? product.sku : null;
+    const legacyRow = sku ? bySku.get(sku) : undefined;
+    const row = byId.get(product.id) ?? (legacyRow?.client_id == null ? legacyRow : undefined);
+    if (!row || emitted.has(row.id) || !Number.isFinite(row.stock_qty) || row.stock_qty <= 0) return [];
+    emitted.add(row.id);
+    return [{...product, stock: row.stock_qty}];
+  });
+}

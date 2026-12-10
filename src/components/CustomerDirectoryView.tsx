@@ -37,10 +37,10 @@ import {
 } from "../utils/customerTier";
 import { pickContactFromPhone, isContactPickerSupported } from "../utils/clipboardHelper";
 
-import type {RepaymentInput} from "../utils/repaymentDraft";
+import type {RepaymentInput,RepaymentResult} from "../utils/repaymentDraft";
 
 interface CustomerDirectoryViewProps {
-  onRepayment?:(id:string,input:RepaymentInput)=>Customer|null;
+  onRepayment?:(id:string,input:RepaymentInput)=>Promise<RepaymentResult>;
   scope?:string;
   db: Database;
   toast: (msg: string, type?: "green" | "red" | "amber") => void;

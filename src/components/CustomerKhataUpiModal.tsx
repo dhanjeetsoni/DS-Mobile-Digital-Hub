@@ -17,11 +17,11 @@ import { Database, Customer } from "../types";
 import { inr } from "../utils/indianCurrency";
 import { openWhatsApp } from "../services/whatsapp";
 import { WhatsAppPreviewBubble } from "./WhatsAppPreviewBubble";
-import type {RepaymentInput} from "../utils/repaymentDraft";
+import type {RepaymentInput,RepaymentResult} from "../utils/repaymentDraft";
 import { QuickKhataRepaymentModal } from "./QuickKhataRepaymentModal";
 
 interface CustomerKhataUpiModalProps {
-  onRepayment?:(id:string,input:RepaymentInput)=>Customer|null;
+  onRepayment?:(id:string,input:RepaymentInput)=>Promise<RepaymentResult>;
   customer: Customer;
   db: Database;
   onClose: () => void;

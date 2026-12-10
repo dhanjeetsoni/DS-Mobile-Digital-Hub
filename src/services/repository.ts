@@ -430,6 +430,13 @@ async function readOfflineQueueScope(): Promise<{ storeId: string; profileId: st
   } catch { return null; }
 }
 
+// This operation is bound to the already verified caller's account before
+// awaiting disk I/O, rather than resolving a potentially changed login later.
+export async function enqueueScopedCustomerPayment(scope:{profileId:string;storeId:string},payment:{customerId:string;customerName:string;customerPhone:string;amount:number;method:string;note:string},operationId:string){
+ if(!scope.profileId||!scope.storeId||!operationId)throw Error("Verified account required for payment.");
+ await sqliteEnqueue("customer","customer_payments",{operationId,deviceId,payload:{kind:"payment",payment},scope:{storeId:scope.storeId,profileId:scope.profileId}},operationId);
+}
+export function wakeScopedPaymentQueue(){emitSyncEvent(QUEUE_CHANGED);emitSyncEvent(QUEUE_WAKE);}
 export async function queueOfflineOperation(
   operation: SyncOperation | string,
   entity: string,

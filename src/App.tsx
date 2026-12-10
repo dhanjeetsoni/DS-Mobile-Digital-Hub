@@ -21,7 +21,7 @@ import { recentCounterProducts } from "./utils/quickCounter";
 import {favoriteRows} from "./utils/scopedFavorites";
 import {useScopedFavorites} from "./hooks/useScopedFavorites";
 import {appendRepairStatus,REPAIR_STAGES,REPAIR_PAYMENT_METHODS,repairMoneyValid,repairPaymentMethodValid,repairDeliveryError,completeRepairDelivery} from "./utils/repairProgress";
-import {applyRepaymentDraft,type RepaymentInput} from "./utils/repaymentDraft";
+import {applyRepaymentDraft,type RepaymentInput,type RepaymentResult} from "./utils/repaymentDraft";
 import {preferExactCatalogMatches} from "./utils/catalogIdentitySearch";
 import { Sidebar, PRIMARY_NAV_ITEMS, SECONDARY_NAV_ITEMS } from "./components/Sidebar";
 import { RetailCommandBar, RetailQuickRail } from "./components/RetailCommandBar";
@@ -121,7 +121,7 @@ import { syncPinFromServer, verifyPin, setMyPin, hasPinConfigured, isBiometricEn
 import { biometricCheck, authenticateBiometric, getMyStaffAccessPolicy } from "./services/phase6";
 import { MOBILE_LOCK_SERVICES } from "./utils/mobileLockServices";
 import { supabase, getCurrentProfile, isCloudConfigured } from "./services/supabaseClient";
-import { deviceId, loadCloudState, saveCloudState, queueOfflineOperation, flushOfflineQueue, persistLocalState, startConnectivitySync, fetchLiveStock, subscribeToLiveStock, fetchLiveCatalog, subscribeToLiveCatalog, fetchFullBackup, type LiveCatalogEntry } from "./services/repository";
+import { enqueueScopedCustomerPayment,wakeScopedPaymentQueue,deviceId, loadCloudState, saveCloudState, queueOfflineOperation, flushOfflineQueue, persistLocalState, startConnectivitySync, fetchLiveStock, subscribeToLiveStock, fetchLiveCatalog, subscribeToLiveCatalog, fetchFullBackup, type LiveCatalogEntry } from "./services/repository";
 import { backfillLegacyProductPhotos, deleteProductPhotoByUrl, cleanupStaleOutOfStockPhotos } from "./services/photoStorage";
 import {applyProductPhotoMigration,clearConfirmedDeletedPhotos} from "./utils/productPhotoIntegrity";
 import {readScopedSnapshot,writeScopedSnapshot} from "./services/scopedSnapshotCache";
@@ -3016,25 +3016,43 @@ export default function App() {
   const [khataPaymentTarget, setKhataPaymentTarget] = useState<Customer | null>(null);
   const [khataPaymentForm, setKhataPaymentForm] = useState({ amount: 0, method: "Cash" as "Cash" | "UPI" | "Bank Transfer", note: "" });
 
-  const recordCustomerRepayment = (customerId:string,input:RepaymentInput):Customer|null => {
-    if(!ownerMode||cloudProfile?.role==="staff"){showToast("Owner access required","red");return null;}
-    const updated:Database=structuredClone(dbRef.current);
-    const index=updated.customers.findIndex(c=>c.id===customerId);
-    if(index<0){showToast("Customer not found","red");return null;}
-    const customer=applyRepaymentDraft(updated.customers[index],input,todayStr());
-    if(!customer){showToast("Enter a positive amount within current dues (two decimal places).","red");return null;}
-    updated.customers[index]=customer;
-    saveState(updated);
-    queueOfflineOperation("customer","customer_payments",{
-      kind:"payment",payment:{customerId:customer.id,customerName:customer.name,customerPhone:customer.phone,amount:input.amount,method:input.method,note:input.note}
-    }).catch(()=>{showToast("Payment saved locally; verify cloud sync before retrying.","amber");});
-    return customer;
+  const repaymentInFlight=useRef(false);
+  const [repaymentBusy,setRepaymentBusy]=useState(false);
+  const recordCustomerRepayment = async(customerId:string,input:RepaymentInput):Promise<RepaymentResult> => {
+    if(repaymentInFlight.current)return {status:"failed"};
+    if(!ownerMode||isStaffIdentity||cloudProfile?.role==="staff"){showToast("Owner access required","red");return {status:"failed"};}
+    const source=dbRef.current,previous=source.customers.find(c=>c.id===customerId);
+    if(!previous){showToast("Customer not found","red");return {status:"failed"};}
+    const customer=applyRepaymentDraft(previous,input,todayStr());
+    if(!customer){showToast("Enter a positive amount within current dues (two decimal places).","red");return {status:"failed"};}
+    const scope=cloudBaseRef.current;
+    if(!scope&&(cloudProfile?.id||localStorage.getItem("dsmdh_cloud_identity_seen"))){showToast("Verified shop session required. Reconnect before recording payment.","red");return {status:"failed"};}
+    repaymentInFlight.current=true;setRepaymentBusy(true);
+    let durable=false;
+    try{
+      if(scope){
+        await enqueueScopedCustomerPayment(scope,{customerId:customer.id,customerName:customer.name,customerPhone:customer.phone,amount:input.amount,method:input.method,note:input.note},crypto.randomUUID());
+        durable=true;
+        if(!scopeMatches(cloudBaseRef.current,scope)){showToast("Payment queued for the original account. Review sync; do not enter it again.","amber");return {status:"queued-review"};}
+        const latest=dbRef.current,now=latest.customers.find(c=>c.id===customerId);
+        if(!now||!sameState(now,previous)){showToast("Payment queued, but balance changed during save. Reconcile before another payment.","amber");return {status:"queued-review"};}
+        saveState({...latest,customers:latest.customers.map(c=>c.id===customerId?customer:c)});
+      }else{
+        const updated={...source,customers:source.customers.map(c=>c.id===customerId?customer:c)};
+        persistLocalState(updated);
+        saveState(updated);
+      }
+      return {status:"recorded",customer};
+    }catch(error){
+      if(durable){showToast("Payment queued; local balance needs review. Do not enter again.","amber");return {status:"queued-review"};}
+      showToast("Payment was not durably saved. Check storage and retry.","red");return {status:"failed"};
+    }finally{if(durable)wakeScopedPaymentQueue();repaymentInFlight.current=false;setRepaymentBusy(false);}
   };
-  const handleRecordKhataPayment = () => {
+  const handleRecordKhataPayment = async() => {
     if(!khataPaymentTarget)return;
-    const customer=recordCustomerRepayment(khataPaymentTarget.id,khataPaymentForm);
-    if(!customer)return;
-    showToast(`${inr(khataPaymentForm.amount)} payment recorded locally`,"green");
+    const result=await recordCustomerRepayment(khataPaymentTarget.id,khataPaymentForm);
+    if(result.status==="failed")return;
+    if(result.status==="recorded")showToast(`${inr(khataPaymentForm.amount)} payment saved locally; verify sync.`,"green");
     setKhataPaymentTarget(null);
     setKhataPaymentForm({amount:0,method:"Cash",note:""});
   };
@@ -4500,7 +4518,7 @@ export default function App() {
                 <div className="modal">
                   <div className="modal-head">
                     <h3>Record Payment — {khataPaymentTarget.name}</h3>
-                    <button onClick={() => setKhataPaymentTarget(null)}>&times;</button>
+                    <button disabled={repaymentBusy} onClick={() => setKhataPaymentTarget(null)}>&times;</button>
                   </div>
                   <div className="kv" style={{ marginBottom: "14px" }}>
                     <span>Current Outstanding Due</span>
@@ -4539,8 +4557,8 @@ export default function App() {
                     </div>
                   </div>
                   <div className="modal-actions" style={{ marginTop: "16px" }}>
-                    <button className="btn" onClick={() => setKhataPaymentTarget(null)}>Cancel</button>
-                    <button className="btn success" onClick={handleRecordKhataPayment}>
+                    <button disabled={repaymentBusy} className="btn" onClick={() => setKhataPaymentTarget(null)}>Cancel</button>
+                    <button disabled={repaymentBusy} className="btn success" onClick={handleRecordKhataPayment}>
                       Confirm &amp; Save Payment
                     </button>
                   </div>

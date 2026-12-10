@@ -1,3 +1,4 @@
+import {estimateToCart} from "./utils/estimateToCart";
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import {
   Database,
@@ -4775,7 +4776,11 @@ export default function App() {
         );
 
       case "dailyreview":
-        return <DailyReviewView db={db} />;
+        return <DailyReviewView key={parkedScope} db={{...catalogDb,products:catalogDb.products.map(p=>({...p,stock:stockOf(p)}))}} scope={ownerMode&&!isStaffIdentity?parkedScope:""} onLoadEstimate={d=>{
+          if(!ownerMode||isStaffIdentity||!parkedScope||checkoutBusy){showToast("Owner access and idle counter required.","red");return;}
+          if(cart.length){showToast("Hold or finish the current cart before loading an estimate.","amber");return;}
+          try{const items=estimateToCart(d,catalogProducts,stockOf,todayStr());resetCounterDraft();setCart(items);setCheckoutCustomer({name:d.customer,phone:"",address:""});setCurrentPage("sell");showToast("Estimate loaded for review. Confirm IMEIs, customer, tax and payment before sale.","green");}catch(e){showToast(e instanceof Error?e.message:"Cannot load estimate","red");}
+        }}/>;
 
       case "monthlyreview":
         return <MonthlyReviewView db={db} />;

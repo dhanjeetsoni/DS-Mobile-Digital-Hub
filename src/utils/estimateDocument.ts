@@ -1,6 +1,6 @@
 import {validDay} from "./businessPeriod";
 import {validMoney} from "./counterValidation";
-export type EstimateLine={name:string;quantity:number;price:number;discount:number};
+export type EstimateLine={productId?:string;name:string;quantity:number;price:number;discount:number};
 export type EstimateDocument={id:string;kind:"Quotation"|"Proforma";issued:string;validUntil:string;customer:string;lines:EstimateLine[];notes:string};
 export function calculateEstimate(d:EstimateDocument){
  if(!["Quotation","Proforma"].includes(d.kind)||!d.id||!validDay(d.issued)||!validDay(d.validUntil)||d.validUntil<d.issued||!d.customer.trim()||!d.lines.length||d.lines.length>100)throw Error("Enter customer, valid dates and 1-100 lines.");

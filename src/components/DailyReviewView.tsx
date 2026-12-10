@@ -1,3 +1,4 @@
+import type {EstimateDocument} from "../utils/estimateDocument";
 import {InventoryFifoAuditPanel} from "./InventoryFifoAuditPanel";
 import {EstimateDocumentPanel} from "./EstimateDocumentPanel";
 import {GstReviewWorkbench} from "./GstReviewWorkbench";
@@ -14,7 +15,7 @@ const channels:FlowChannel[]=["cash","online","cheque","unallocated"];
 const labels={cash:"Cash",online:"UPI / bank / card",cheque:"Cheque",unallocated:"Needs verification"};
 const csvCell=(v:unknown)=>{const s=String(v??"");return '"'+(/^[=+@-]/.test(s)&&typeof v==="string"?"'"+s:s).replace(/"/g,'""')+'"';};
 const KV=({name,value}:{key?:string;name:string;value:number})=><div className="kv"><span>{name}</span><b>{inr(value)}</b></div>;
-export const DailyReviewView:React.FC<{db:Database}>=({db})=>{
+export const DailyReviewView:React.FC<{db:Database;scope?:string;onLoadEstimate?:(d:EstimateDocument)=>void}>=({db,scope,onLoadEstimate})=>{
  const [preset,setPreset]=useState<PeriodPreset>("today");
  const [dates,setDates]=useState(()=>periodFor("today",todayStr()));
  const date=dates.from, end=dates.to;
@@ -29,7 +30,7 @@ export const DailyReviewView:React.FC<{db:Database}>=({db})=>{
  {!valid?<p role="alert">Choose valid dates, with start before end and no future dates. Showing today as preview only.</p>:null}
  <GstReviewWorkbench db={db}/>
  <ProfitPlanningPanel/>
- <EstimateDocumentPanel db={db}/>
+ <EstimateDocumentPanel db={db} scope={scope} onLoadCart={onLoadEstimate}/>
  <InventoryFifoAuditPanel db={db}/>
  <div className="jam-review-metrics">{cards.map(([name,v,desc])=><div className="card" key={name}><h3>{name}</h3><div className={"big "+(v<0?"red":"blue")}>{inr(v)}</div><p className="hint">{desc}</p></div>)}</div>
  {r.issues.length>0&&<div className="jam-review-warning"><strong>Needs verification · {r.issues.length} data exceptions</strong><ul>{r.issues.map(x=><li key={x}>{x}</li>)}</ul></div>}

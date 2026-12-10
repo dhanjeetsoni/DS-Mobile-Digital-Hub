@@ -746,7 +746,9 @@ export interface RestockPurchaseOrder {
   supplierPhone?: string;
   items: RestockPurchaseOrderItem[];
   totalEstimatedCost: number;
-  status: "Draft" | "Sent via WhatsApp" | "Received & Added to Stock" | "Cancelled";
+  status: "Draft" | "Sent via WhatsApp" | "Received & Added to Stock" | "Cancelled" | "Partially received";
+  receiptRefs?: string[];
+  receiptPurchaseIds?: string[];
   notes?: string;
   createdAt: string;
 }

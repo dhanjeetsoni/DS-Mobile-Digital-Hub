@@ -5407,9 +5407,9 @@ export default function App() {
         return (
           <SmartRestockPredictorView
             db={catalogDb}
+            onOpenPurchaseReview={()=>requireOwner(()=>setIsPurchaseBillReviewOpen(true))}
             onUpdateDb={(nextDb) => {
-              setDb(nextDb);
-              saveState(nextDb);
+              saveState({...dbRef.current,purchaseOrders:nextDb.purchaseOrders,poSeq:nextDb.poSeq});
             }}
             showToast={showToast}
           />
@@ -5644,10 +5644,11 @@ export default function App() {
                 <button type="submit" aria-label={staffLoginBusy?"Checking login":"Login"} className="btn primary" style={{ width: "100%", justifyContent: "center" }} disabled={staffLoginBusy}>
                   {staffLoginBusy ? <Loader2 size={15} className="spin" /> : <LogIn size={15} />} {staffLoginBusy ? "Checking…" : "Login"}
                 </button>
+                {(APP_VARIANT==="mobile"||APP_VARIANT==="staff")&&<button type="button" className="btn" style={{width:"100%",justifyContent:"center"}} disabled={staffLoginBusy} onClick={()=>{(document.activeElement as HTMLElement|null)?.blur();setStaffLoginId("");setStaffLoginPassword("");setStaffLoginError("");}}>Clear login</button>}
               </div>
             </form>
 
-            <button
+            {(APP_VARIANT!=="mobile"&&APP_VARIANT!=="staff")&&<button
               type="button"
               disabled={staffLoginBusy}
               className="gate-back-link"
@@ -5658,8 +5659,8 @@ export default function App() {
                 setStaffLoginError("");
               }}
             >
-              {APP_VARIANT === "mobile" || APP_VARIANT === "staff" ? "Clear login" : "← Back to selection"}
-            </button>
+              ← Back to selection
+            </button>}
 
             {APP_VARIANT === "mobile" && ANDROID_SHELL_ROLE !== "staff" && (
               <div className="hint" style={{ marginTop: 14, padding: "10px 12px", borderRadius: 8, background: "rgba(29,78,216,0.08)", border: "1px solid rgba(29,78,216,0.25)" }}>

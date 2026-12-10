@@ -157,6 +157,18 @@ for(const role of ["staff","manager"]){
      results.push({platform,role,feature:"cold-launch-login",elapsedMs:Math.round(performance.now()-launchStart),launchOutput,status:"measured"});
      assert.equal(signInCount,2);
      assert.equal(await p.locator("#staff-gate-password").count(),0);
+     if(role==="staff"){
+      // This AVD has no bonded printers. Exercise the real IPC and Kotlin
+      // bridge without printing on a device or touching shop data.
+      adb("shell","pm","grant",packageName,"android.permission.BLUETOOTH_CONNECT");
+      const outcome=await p.evaluate(async()=>Promise.race([
+       window.__TAURI_INTERNALS__.invoke("print_android_receipt",{bytes:[27,64]})
+        .then(()=>"unexpected print success",error=>String(error)),
+       new Promise(resolve=>setTimeout(()=>resolve("printer IPC timed out"),5000)),
+      ]));
+      assert.match(outcome,/Turn on Bluetooth|Pair a Bluetooth receipt printer/, "Unexpected native printer response");
+      results.push({platform,role,feature:"native-printer-no-device-response",status:"functional"});
+     }
      // Operate the actual POS in each platform/role, with the network
      // isolated. Verify a paise-valued service, quantity, and removal.
      await p.getByRole("button",{name:"Open global tool search"}).click();

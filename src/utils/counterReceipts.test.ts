@@ -26,3 +26,18 @@ it("omits a stale split allocation if a corrected invoice no longer reconciles w
   expect(receiptSplitLines({...outstanding,splitPayments})).toEqual([["Cash",10.25],["UPI",20.05],["Card",9.45]]);
   expect(receiptSplitLines({...outstanding,amountPaid:49.75,dueAmount:0,splitPayments})).toEqual([]);
 });
+
+it("keeps split credit out of Galla until a recorded khata payment",async()=>{
+  const {applyRepaymentDraft}=await import("./repaymentDraft");
+  const {buildDayBusinessReview,gallaRecordedAmounts}=await import("./dayBusinessReview");
+  const date="2026-12-10";
+  const customer={id:"c",name:"QA Customer",phone:"0000000000",totalDue:10,createdAt:date};
+  const repaid=applyRepaymentDraft(customer,{method:"Cash",amount:4.50,note:"QA part repayment"},date);
+  expect(repaid?.totalDue).toBe(5.5);
+  const sale={...outstanding,date,id:"sale",payment:"Split Payment",
+    splitPayments:{cash:10.25,upi:20.05,card:9.45,credit:10},items:[]} as Sale;
+  const db={sales:[sale],customers:[repaid],settings:{openingCashDefault:100}} as unknown as import("../types").Database;
+  const review=buildDayBusinessReview(db,date);
+  expect(review).toMatchObject({credit:10,customerPaid:4.5,customerDue:5.5,expectedCash:114.75});
+  expect(gallaRecordedAmounts(review)).toMatchObject({cashSales:10.25,cashKhata:4.5,totalCashIn:14.75,expectedOnline:29.50});
+});

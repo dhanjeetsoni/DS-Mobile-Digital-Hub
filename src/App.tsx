@@ -554,6 +554,21 @@ export default function App() {
     }
   });
   const [staffLoginPassword, setStaffLoginPassword] = useState("");
+  const [loginResetVersion,setLoginResetVersion]=useState(0);
+  const clearStaffLogin=()=>{
+    (document.activeElement as HTMLElement|null)?.blur();
+    try{localStorage.removeItem(STAFF_LOGIN_ID_REMEMBER_KEY);}catch{}
+    setStaffLoginId("");setStaffLoginPassword("");setStaffLoginError("");
+    // Remount the input nodes to discard WebView IME composition/autofill state.
+    setLoginResetVersion(v=>v+1);
+  };
+  useEffect(()=>{
+    if(APP_VARIANT!=="mobile"&&APP_VARIANT!=="staff")return;
+    const viewport=window.visualViewport;
+    const resize=()=>{const h=viewport?.height||window.innerHeight;document.documentElement.style.setProperty("--jam-gate-height",Math.floor(h)+"px");};
+    resize();window.addEventListener("resize",resize);viewport?.addEventListener("resize",resize);
+    return()=>{window.removeEventListener("resize",resize);viewport?.removeEventListener("resize",resize);document.documentElement.style.removeProperty("--jam-gate-height");};
+  },[APP_VARIANT]);
   const [staffLoginBusy, setStaffLoginBusy] = useState(false);
   const staffLoginFlight=useRef(false);
   const [staffLoginError, setStaffLoginError] = useState("");
@@ -5609,7 +5624,7 @@ export default function App() {
               </div>
             </div>
 
-            <form onSubmit={handleStaffLoginSubmit}>
+            <form key={loginResetVersion} onSubmit={handleStaffLoginSubmit}>
               <div className="field">
                 <label htmlFor="staff-gate-login-id">Login ID</label>
                 <input
@@ -5644,7 +5659,7 @@ export default function App() {
                 <button type="submit" aria-label={staffLoginBusy?"Checking login":"Login"} className="btn primary" style={{ width: "100%", justifyContent: "center" }} disabled={staffLoginBusy}>
                   {staffLoginBusy ? <Loader2 size={15} className="spin" /> : <LogIn size={15} />} {staffLoginBusy ? "Checking…" : "Login"}
                 </button>
-                {(APP_VARIANT==="mobile"||APP_VARIANT==="staff")&&<button type="button" className="btn" style={{width:"100%",justifyContent:"center"}} disabled={staffLoginBusy} onClick={()=>{(document.activeElement as HTMLElement|null)?.blur();setStaffLoginId("");setStaffLoginPassword("");setStaffLoginError("");}}>Clear login</button>}
+                {(APP_VARIANT==="mobile"||APP_VARIANT==="staff")&&<button type="button" className="btn" style={{width:"100%",justifyContent:"center"}} disabled={staffLoginBusy} onClick={clearStaffLogin}>Clear login</button>}
               </div>
             </form>
 

@@ -2679,3 +2679,14 @@ html[data-sunlight="true"] select {
  }
  @media(prefers-reduced-motion:reduce){.nav-group-body-wrap,#sidebar{transition:none!important;}}
 }
+
+/* Keep login controls inside the actual visible Android WebView area, not the
+   full layout viewport obscured by the software keyboard. Safe scrolling on
+   small phones; preserve the existing desktop gate layout. */
+@media (max-width: 900px), (max-height: 500px) {
+ .gate-screen { height:var(--jam-gate-height,100dvh); bottom:auto; overflow-y:auto; overflow-x:hidden; align-items:flex-start; }
+ .gate-screen .gate-card { margin:auto; flex-shrink:0; padding-top:12px; padding-bottom:12px; min-width:0; }
+ .gate-screen .gate-auth-card { max-width:100%; min-width:0; }
+ .gate-screen .gate-auth-card .modal-actions { flex-wrap:wrap; }
+ .gate-screen .gate-auth-card .modal-actions .btn { min-height:44px; flex:1 1 120px; }
+}

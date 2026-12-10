@@ -56,6 +56,8 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npx tauri android init --config src-tauri/tauri.mobile-android.conf.json
+      - name: Configure Android keyboard resize
+        run: node scripts/ci-wire-android-window-resize.mjs
       - name: Build isolated debug APK once (never publish)
         shell: bash
         run: |

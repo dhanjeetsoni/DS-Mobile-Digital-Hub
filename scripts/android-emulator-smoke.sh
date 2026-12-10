@@ -10,6 +10,10 @@ case "$variant" in mobile) package="com.dsmobile.digitalhub";; staff|owner) pack
 collect_diagnostics() {
   adb shell screencap -p /sdcard/dsmdh-screen.png && adb pull /sdcard/dsmdh-screen.png "$out/screen.png" || true
   adb logcat -d -s AndroidRuntime chromium Tauri > "$out/runtime.txt" || true
+  adb logcat -b events -d > "$out/activity-events.txt" || true
+  adb logcat -b crash -d > "$out/crash-buffer.txt" || true
+  adb shell dumpsys input_method > "$out/final-ime.txt" || true
+  adb shell dumpsys window > "$out/final-window.txt" || true
   adb shell dumpsys activity activities > "$out/activities.txt" || true
   adb shell dumpsys webviewupdate > "$out/webview-provider.txt" || true
   adb shell dumpsys meminfo "$package" > "$out/memory-final.txt" || true
@@ -42,31 +46,54 @@ if [[ "$activity" != "$package/"* ]]; then echo "Launcher activity not resolved:
 adb shell am start -W -n "$activity" | tee "$out/launch.txt"
 grep -q 'Status: ok' "$out/launch.txt"
 wait_for_contract() {
-  local phase="$1" point
+  local phase="$1" label="${2:-$1}" point
+  echo "Checking native contract: $label ($phase)" >&2
   for attempt in $(seq 1 24); do
-    adb shell dumpsys activity activities > "$out/$phase-activity.txt" 2>&1 || true
-    adb shell dumpsys power > "$out/$phase-power.txt" 2>&1 || true
-    rm -f "$out/$phase.xml"
-    if adb shell rm -f /sdcard/dsmdh-ui.xml && adb shell uiautomator dump /sdcard/dsmdh-ui.xml >/dev/null 2>&1 && adb pull /sdcard/dsmdh-ui.xml "$out/$phase.xml" >/dev/null 2>&1; then
-      if point="$(python3 scripts/android-login-contract.py "$out/$phase.xml" "$package" "$phase" 2>"$out/$phase-check.txt")"; then
+    adb shell dumpsys activity activities > "$out/$label-activity.txt" 2>&1 || true
+    adb shell dumpsys power > "$out/$label-power.txt" 2>&1 || true
+    rm -f "$out/$label.xml"
+    if adb shell rm -f /sdcard/dsmdh-ui.xml && adb shell uiautomator dump /sdcard/dsmdh-ui.xml >/dev/null 2>&1 && adb pull /sdcard/dsmdh-ui.xml "$out/$label.xml" >/dev/null 2>&1; then
+      if point="$(python3 scripts/android-login-contract.py "$out/$label.xml" "$package" "$phase" 2>"$out/$label-check.txt")"; then
         printf '%s\n' "$point"; return 0
       fi
     fi
     sleep 3
   done
-  cat "$out/$phase-check.txt" >&2 || true
-  echo "Android unified login contract failed: $phase" >&2
+  cat "$out/$label-check.txt" >&2 || true
+  echo "Android login contract failed: $label ($phase)" >&2
   return 1
 }
-# KEYCODE_BACK closes the activity if the soft keyboard is already hidden.
-# Only dismiss a keyboard confirmed visible; record IME state for diagnostics.
+# Wait for current IME state to settle. A stale accessibility rectangle is not
+# proof that a touch target is reachable; never tap through an open keyboard.
+ime_shown() { adb shell dumpsys input_method | grep -E '^[[:space:]]*mInputShown=true([[:space:]]|$)' >/dev/null; }
 dismiss_ime() {
-  local state
-  state="$(adb shell dumpsys input_method)"
-  printf '%s\n' "$state" > "$out/ime-state.txt"
-  if printf '%s\n' "$state" | grep -Eq 'mInputShown=true|isInputViewShown=true|mIsInputViewShown=true'; then
-    adb shell input keyevent 4
-  fi
+  local label="$1"
+  adb shell dumpsys input_method > "$out/$label-ime-before.txt"
+  if ime_shown; then adb shell input keyevent KEYCODE_BACK; fi
+  for attempt in $(seq 1 12); do
+    adb shell dumpsys input_method > "$out/$label-ime-after.txt"
+    if ! grep -Eq '^[[:space:]]*mInputShown=true([[:space:]]|$)' "$out/$label-ime-after.txt"; then
+      adb shell dumpsys activity activities | grep -F "$package/.MainActivity" > /dev/null || { echo "App left foreground after keyboard dismissal" >&2; return 1; }
+      sleep 1
+      return 0
+    fi
+    sleep 1
+  done
+  echo "Keyboard still open after dismissal: $label" >&2
+  return 1
+}
+cold_launch() {
+  local label="$1"
+  adb shell am force-stop "$package"
+  for attempt in $(seq 1 15); do
+    if ! adb shell pidof "$package" >/dev/null 2>&1; then break; fi
+    sleep 1
+  done
+  if adb shell pidof "$package" >/dev/null 2>&1; then echo "Process did not stop: $label" >&2; return 1; fi
+  sleep 2
+  adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n "$activity" | tee "$out/$label.txt"
+  grep -q "Status: ok" "$out/$label.txt"
+  wait_for_contract cleared "$label" >/dev/null
 }
 point="$(wait_for_contract ready)"
 adb shell input tap $point
@@ -76,27 +103,22 @@ wait_for_contract reset >/dev/null
 point="$(wait_for_contract focus_login)"
 adb shell input tap $point
 adb shell input text CI-NATIVE-ONLY
-dismiss_ime
+sleep 1
+dismiss_ime username
 point="$(wait_for_contract focus_password)"
 adb shell input tap $point
 adb shell input text CI-NATIVE-PASSWORD
-dismiss_ime
+sleep 1
+dismiss_ime password
 point="$(wait_for_contract typed)"
 adb shell input tap $point
-wait_for_contract cleared >/dev/null
+wait_for_contract cleared after-clear >/dev/null
 adb shell input keyevent 3
 adb shell am start -W -n "$activity" | tee "$out/resume.txt"
-wait_for_contract cleared >/dev/null
-adb shell am force-stop "$package"
-sleep 2
-adb shell am start -W -n "$activity" | tee "$out/relaunch.txt"
-wait_for_contract cleared >/dev/null
+wait_for_contract cleared after-resume >/dev/null
+cold_launch relaunch
 for iteration in $(seq 1 5); do
-  adb shell am force-stop "$package"
-  sleep 2
-  adb shell am start -W -n "$activity" > "$out/cold-start-$iteration.txt"
-  grep -q "Status: ok" "$out/cold-start-$iteration.txt"
-  wait_for_contract cleared >/dev/null
+  cold_launch "cold-start-$iteration"
   adb shell dumpsys meminfo "$package" > "$out/memory-$iteration.txt"
 done
 echo '{"installed":true,"loginScreenVerified":true,"emptyCredentialRejectionVerified":true,"resetVerified":true,"typedCredentialMaskingVerified":true,"backgroundResumeVerified":true,"coldRelaunchVerified":true,"scope":"Android emulator unified mobile login; no real account or physical hardware"}' > "$out/boot-verification.json"

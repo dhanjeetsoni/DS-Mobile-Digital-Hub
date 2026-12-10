@@ -370,6 +370,8 @@ jobs:
         # source) — without this step, checkStatus() always reports
         # isAvailable: false on a real device regardless of hardware.
         run: node scripts/ci-wire-android-biometric-permission.mjs src-tauri/gen/android/app/src/main/AndroidManifest.xml
+      - name: Configure Android keyboard resize
+        run: node scripts/ci-wire-android-window-resize.mjs
 
       - name: Require Android release keystore for tagged releases
         if: startsWith(github.ref, 'refs/tags/v')

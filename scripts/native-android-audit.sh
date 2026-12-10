@@ -2,7 +2,15 @@
 set -euo pipefail
 width="${1:-390}"
 mkdir -p visual-review/platforms
-trap 'adb logcat -d -s AndroidRuntime chromium Tauri > visual-review/platforms/native-logcat.txt || true; adb exec-out screencap -p > visual-review/platforms/native-screen.png || true' EXIT
+collect_native_evidence() {
+  local out=visual-review/platforms
+  adb logcat -d -s AndroidRuntime chromium Tauri ActivityManager ActivityTaskManager > "$out/native-logcat.txt" || true
+  adb logcat -b crash -d > "$out/crash.txt" || true
+  adb logcat -b events -d > "$out/events.txt" || true
+  adb shell dumpsys activity exit-info com.dsmobile.digitalhub > "$out/exit-info.txt" || true
+  adb exec-out screencap -p > "$out/native-screen.png" || true
+}
+trap collect_native_evidence EXIT
 source scripts/android-device-ready.sh
 android_device_ready visual-review/platforms
 adb shell wm density 320

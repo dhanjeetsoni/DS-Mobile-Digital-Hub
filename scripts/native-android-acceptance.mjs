@@ -57,11 +57,23 @@ const platform="native-android",mobile=true;
 for(const role of ["staff","manager"]){
  let browser,ctx,p;
  try{
+  // Complete the previous task transition before clearing the shared package.
+  // A delayed stop must not race the next role's cold launch.
+  adb("shell","input","keyevent","KEYCODE_HOME");
+  adb("shell","am","wait-for-broadcast-idle");
   adb("shell","am","force-stop",packageName);
   assert.match(adb("shell","pm","clear",packageName),/Success/);
+  adb("shell","am","wait-for-broadcast-idle");
+  const stopped=()=>!adb("shell","pidof "+packageName+" || true");
+  for(let i=0;i<30&&!stopped();i++)await new Promise(resolve=>setTimeout(resolve,500));
+  assert(stopped(),"Previous app process still running before "+role);
   const activity=adb("shell","cmd","package","resolve-activity","--brief",packageName).split("\n").at(-1).trim();
   const launchStart=performance.now();
-  const launchOutput=adb("shell","am","start","-W","-n",activity);
+  assert(activity.startsWith(packageName+"/"),"Unexpected launcher activity");
+  const launchOutput=adb("shell","am","start","-W","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER","-f","0x10200000","-n",activity);
+  assert.match(launchOutput,/Status: ok/);
+  const launchPid=adb("shell","pidof",packageName).split(/\s+/)[0];
+  console.log("Cold start",role,launchPid,launchOutput);
   // A DevTools socket may exist while Chromium has no page target yet.
   // Wait on /json/list before attaching and refresh the forward if PID changes.
   const originPattern=/^https?:\/\/(tauri\.localhost|localhost)(:\d+)?(\/|$)/;
@@ -334,6 +346,7 @@ for(const role of ["staff","manager"]){
       await p.screenshot({path:"visual-review/platforms/"+platform+"-manager.png",animations:"disabled"});
      }
      writeFileSync("visual-review/platforms/"+role+"-memory.txt",adb("shell","dumpsys","meminfo",packageName));
+     assert.equal(adb("shell","pidof",packageName).split(/\s+/)[0],launchPid,"App process restarted during "+role);
      assert.deepEqual(errors,[],"Uncaught errors for "+platform+"/"+role);
      console.log("PASS variant "+platform+" "+role+" login and route coverage; mocked cloud only");
     }finally{

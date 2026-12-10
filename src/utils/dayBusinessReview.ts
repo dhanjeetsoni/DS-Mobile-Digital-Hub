@@ -1,5 +1,6 @@
 import type {Database,SaleItem} from "../types";
 import {activeSale,saleReceipts} from "./retailIntegrity";
+import {isCounterPaymentMethod,validMoney} from "./counterValidation";
 import {jobCharge,jobCost} from "./profitEngine";
 export type FlowChannel="cash"|"online"|"cheque"|"unallocated";
 export const paymentChannel=(method?:string):FlowChannel=>{
@@ -54,6 +55,15 @@ export function buildDayBusinessReview(db:Database,date:string,periodEnd:string=
   repairCost += paise(jobCost(j));
   flow("Repair delivery balance", paymentChannel(j.deliveryPaymentMethod), paise(charge) - paise(j.advance));
   if (j.partsCostTotal == null && j.otherCost == null) issues.add("Delivered repair cost not recorded.");
+ }
+ for (const sim of db.simActivations || []) {
+  if (!includes(sim.date) || !sim.collection) continue;
+  const {amount,method}=sim.collection;
+  if (!validMoney(amount) || amount<=0 || amount>1_000_000_000 || !isCounterPaymentMethod(method)) {
+   issues.add("SIM collection needs payment reconciliation for " + sim.actNo + ".");
+   continue;
+  }
+  flow("SIM collections",paymentChannel(method),paise(amount));
  }
  for(const c of db.customers||[])for(const p of c.payments||[])if(includes(p.date)){customerPaid+=paise(p.amount);flow("Customer khata collection",paymentChannel(p.method),paise(p.amount));}
  for(const s of (db.sales||[]).filter(activeSale)){const f=s.financeDetails;if(f?.payoutStatus==="Settled in Bank"&&includes(f.settlementDate)){if(f.utrRef?.trim())flow("Finance bank settlement","online",paise(f.netBankReceivable));else issues.add("Finance marked settled without UTR reference; excluded from cash flow.");}}

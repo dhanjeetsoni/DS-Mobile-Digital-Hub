@@ -519,6 +519,7 @@ export interface SIMActivation {
   type: "New SIM" | "MNP (Port)";
   frcPlan: string; // e.g. ₹299 / ₹239
   frcAmount: number;
+  collection?: { amount: number; method: string };
   targetCommission: number;
   distributorName: string;
   commissionStatus: "Pending from DLR" | "Received" | "Deducted / Settled";

@@ -1,3 +1,8 @@
+export const COUNTER_PAYMENT_METHODS = ["Cash", "UPI", "Card", "Bank Transfer", "Cheque"] as const;
+
+export function isCounterPaymentMethod(method: string) {
+  return COUNTER_PAYMENT_METHODS.some(value => method === value);
+}
 
 /** Preserve explicit zero for free services, reject malformed amounts and fractional paise. */
 export function validMoney(value:unknown):value is number{

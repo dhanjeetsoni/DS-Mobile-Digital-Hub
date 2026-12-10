@@ -21,6 +21,10 @@ export function buildAccountingReview(db:Database,date:string){
  for(const [kind,list] of [["Shop expense",db.expenses?.shop||[]],["Personal withdrawal",db.expenses?.personal||[]],["Other expense",db.expenses?.other||[]]] as const)for(const e of list)post(e.id,e.date,kind,e.amount,kind==="Personal withdrawal"?"Owner drawings":kind,channel(e.method));
  for(const e of db.extraIncome||[])post(e.id,e.date,"Extra income",e.amount,channel(e.method),"Other income");
  for(const x of db.xeroxEntries||[])post(x.id,x.date,"Counter service",x.totalAmount,channel(x.paymentMethod),"Counter service revenue (gross)");
+ // Activation plan value and target commission do not establish cash or revenue.
+ for(const sim of db.simActivations||[])if(sim.collection){
+  post(sim.id,sim.date,"SIM collection",sim.collection.amount,channel(sim.collection.method),"SIM collections pending settlement");
+ }
  for(const x of db.lenderTransactions||[]){const method=channel(x.method);if(x.type==="Additional Principal Taken")post(x.id,x.date,"Loan",x.amount,method,"Loan payable");else if(x.type==="Principal Repayment")post(x.id,x.date,"Loan",x.amount,"Loan payable",method);else if(x.type==="Interest Paid")post(x.id,x.date,"Loan",x.amount,"Interest expense",method);}
  for(const r of db.returns||[])if(matches(r.date))issues.push("Return "+r.returnNo+": tax and inventory reversal needs review");
  for(const x of db.exchanges||[])if(matches(x.date))issues.push("Exchange "+x.exchangeNo+": settlement and inventory reversal needs review");

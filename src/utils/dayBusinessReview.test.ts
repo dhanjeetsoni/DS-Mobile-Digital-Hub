@@ -31,3 +31,14 @@ it("excludes an unverified repair estimate from turnover, collection and daily p
  expect(delivery.jobRevenue).toBe(125);
  expect(delivery.jobProfit).toBe(85);
 });
+
+it("counts the actual SIM payment separately from plan value, commission and revenue",()=>{
+ const db=make({simActivations:[
+  {id:"s1",actNo:"SIM-1",date,frcAmount:299,targetCommission:120,collection:{amount:279.75,method:"Cash"}},
+  {id:"s2",actNo:"SIM-2",date,frcAmount:399,targetCommission:100}
+ ] as Database["simActivations"]});
+ const report=buildDayBusinessReview(db,date);
+ expect(report.inflow.cash).toBe(279.75);
+ expect(gallaRecordedAmounts(report).cashOtherIn).toBe(279.75);
+ expect(report.netProfit).toBe(0);
+});

@@ -1,3 +1,4 @@
+import {COUNTER_PAYMENT_METHODS, isCounterPaymentMethod} from "./counterValidation";
 import {validDay} from "./businessPeriod";
 import type {RepairJob} from "../types";
 export const REPAIR_STAGES:readonly RepairJob["status"][]=["Received","In Progress","Ready","Delivered","Cancelled / Returned"];
@@ -6,9 +7,9 @@ export function appendRepairStatus(job:RepairJob,next:RepairJob["status"],at:str
  return [...(job.statusHistory||[]),{from:job.status,to:next,at}];
 }
 
-export const REPAIR_PAYMENT_METHODS=["Cash","UPI","Card","Bank Transfer","Cheque"] as const;
+export const REPAIR_PAYMENT_METHODS=COUNTER_PAYMENT_METHODS;
 export function repairMoneyValid(n:number){return Number.isFinite(n)&&n>=0&&n<=1e9&&Math.abs(n*100-Math.round(n*100))<1e-5;}
-export function repairPaymentMethodValid(method:string){return REPAIR_PAYMENT_METHODS.some(m=>m===method);}
+export const repairPaymentMethodValid=isCounterPaymentMethod;
 export function repairDeliveryError(job:RepairJob,charge:number,method:string):string|null{
  if(job.status==="Delivered"||job.deliveredDate)return "Delivery already recorded. Do not collect payment twice.";
  if(job.status==="Cancelled / Returned")return "Reopen the cancelled repair before delivery.";

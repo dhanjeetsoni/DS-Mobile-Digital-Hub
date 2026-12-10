@@ -1,3 +1,4 @@
+import {latestShopClosing} from "./gallaReconciliation";
 import {validDay} from "./businessPeriod";
 import {repairMoneyValid} from "./repairProgress";
 import type {Database} from "../types";
@@ -62,7 +63,7 @@ export function buildAccountingReview(db:Database,date:string){
 export function paymentReview(db:Pick<Database,"sales"|"gallaClosings">,date:string){
  const sales=db.sales.filter(s=>s.date===date&&s.status!=="Cancelled");
  const received=sales.reduce((a,s)=>{const p=saleReceipts(s);return {cash:a.cash+p.cash,online:a.online+p.online};},{cash:0,online:0});
- const closing=(db.gallaClosings||[]).filter(x=>x.date===date).slice().sort((a,b)=>b.closedAt.localeCompare(a.closedAt))[0];
+ const closing=latestShopClosing(db.gallaClosings,date);
  const unallocated=sales.filter(s=>!s.isFinance&&Math.abs(round2(s.amountPaid)-round2(saleReceipts(s).cash+saleReceipts(s).online))>0.005).map(s=>s.invoiceNo);
  return {cash:round2(received.cash),online:round2(received.online),unallocated,closing:closing?{cashExpected:closing.expectedCash,cashCounted:closing.actualCashCounted,cashDifference:round2(closing.actualCashCounted-closing.expectedCash),onlineExpected:closing.expectedOnlinePayment,onlineCounted:closing.onlinePaymentReceived,onlineDifference:round2(closing.onlinePaymentReceived-closing.expectedOnlinePayment)}:null};
 }

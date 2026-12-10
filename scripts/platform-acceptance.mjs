@@ -273,9 +273,40 @@ try{
       await p.getByRole("button",{name:"Close invoice",exact:true}).waitFor();
       assert.equal(splitPosts,2);
       assert.equal(await p.getByText("QA-SPLIT-0001",{exact:true}).count()>0,true);
+      const invoice=p.locator("#print-area");
+      await invoice.getByText("UPI",{exact:true}).waitFor();
+      assert.match(await invoice.innerText(),/20\.05/);
+      assert.match(await invoice.innerText(),/9\.45/);
+      await p.evaluate(()=>{window.print=()=>{window.__qaPrintCount=(window.__qaPrintCount||0)+1;};});
+      const print=p.getByRole("button",{name:"Print Document",exact:true});
+      await print.click();
+      await print.click();
+      assert.equal(await p.evaluate(()=>window.__qaPrintCount),2);
+      assert.equal(splitPosts,2,"Reprinting posted a second sale");
       await p.getByRole("button",{name:"Close invoice",exact:true}).click();
       await line.waitFor({state:"detached"});
       results.push({platform,role,feature:"split POS with paise, server rejection and official receipt",status:"functional"});
+      await p.keyboard.press("F9");
+      const galla=p.locator(".modal").filter({has:p.getByRole("heading",{name:/Daily Galla Closing —/})});
+      await galla.waitFor();
+      const saveClosing=galla.getByRole("button",{name:/Lock & Save Today's Galla Closing/});
+      const counts=galla.getByRole("spinbutton",{name:"Counted cash",exact:true});
+      const online=galla.getByRole("spinbutton",{name:"Actual online receipts",exact:true});
+      await counts.fill("10.251");
+      await online.fill("29.50");
+      assert.equal(await saveClosing.isDisabled(),true);
+      await counts.fill("10.26");
+      await galla.getByText(/Counted cash differs from expected cash/).waitFor();
+      assert.equal(await saveClosing.isDisabled(),true);
+      await galla.getByRole("checkbox",{name:/Save counted amounts with these exceptions/}).check();
+      assert.equal(await saveClosing.isDisabled(),true);
+      await galla.getByRole("textbox",{name:"Closing notes",exact:true}).fill("QA one paise cash variance");
+      assert.equal(await saveClosing.isEnabled(),true);
+      await saveClosing.click();
+      await galla.getByRole("button",{name:"Done",exact:true}).waitFor();
+      await galla.getByRole("button",{name:"Done",exact:true}).click();
+      results.push({platform,role,feature:"split receipt printing, galla paise validation and variance sign-off",status:"functional"});
+
      }
 
 

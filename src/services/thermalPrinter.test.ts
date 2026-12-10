@@ -35,3 +35,17 @@ describe("printer transport acceptance with simulated devices",()=>{
   await printViaSerial(new Uint8Array([2]));expect(requestPort).toHaveBeenCalledTimes(2);expect(releaseLock).toHaveBeenCalledTimes(2);
  });
 });
+
+it("prints split tenders using paise at both widths and marks unfinished or cancelled receipts",()=>{
+ const split={...sale,total:49.75,amountPaid:39.75,dueAmount:10,splitPayments:{cash:10.25,upi:20.05,card:9.45,credit:10}};
+ for(const width of ["58mm","80mm"] as const){
+  const slip=new TextDecoder().decode(buildEscPosReceipt({}, {...split,invoiceNo:"OFF-TEST"},width));
+  expect(slip).toContain("PROVISIONAL - SYNC PENDING");
+  for (const [name,n] of [["Cash","10.25"],["UPI","20.05"],["Card","9.45"],["BALANCE DUE","10.00"]]){
+   expect(slip).toMatch(new RegExp(name+" +Rs[.]"+n.replace(".","[.]")));
+  }
+  const cancelled=new TextDecoder().decode(buildEscPosReceipt({}, {...split,status:"Cancelled"},width));
+  expect(cancelled).toContain("CANCELLED INVOICE");
+  expect(cancelled).not.toContain("BALANCE DUE");
+ }
+});

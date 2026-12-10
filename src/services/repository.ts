@@ -1,6 +1,6 @@
-import {requireReceiptReference} from "../utils/saleConfirmation";
+import {checkoutAcknowledgement,requireReceiptReference} from "../utils/saleConfirmation";
 import { supabase, getCurrentProfile } from "./supabaseClient";
-import type { Database,Sale } from "../types";
+import type { Database,Sale,SaleItem } from "../types";
 import {collectCatalogRows,stockMapFromRows} from "../utils/liveCatalogPagination";
 import { sqliteEnqueue, sqliteList, sqliteRemove, sqliteReplace,sqliteTransaction } from "./localSqlite";
 import {sameState} from "./syncMerge";
@@ -504,6 +504,37 @@ async function removeMatchingLocal(operationId:string,scope:QueueScope){
   try{const e=JSON.parse(String(local[3]));if(e.scope?.storeId===scope.store_id&&e.scope?.profileId===scope.id&&e.deviceId===deviceId&&e.operationId===operationId){await sqliteRemove(operationId);emitSyncEvent(QUEUE_CHANGED);}}catch(e){console.warn("Local queue cleanup deferred",e);}
 }
 
+type CheckoutLine = Pick<SaleItem,"productId"|"qty"|"price"|"name"|"category"|"warrantyEnabled"|"warrantyMonths"|"warrantyStart"|"warrantyEnd"|"selectedImeis"|"isGift"|"isService"|"customQuote"|"purchasePrice"> & {
+  sku?:string | null;
+  brand?:string | null;
+  minStock?:number;
+  costPrice?:number | null;
+  stockAtSale?:number;
+};
+
+// The split-sale idempotency check compares the entire line payload. Use the
+// same defaults when the counter first sends it and when the queue retries it.
+export async function resolveCheckoutLine(storeId: string, item: CheckoutLine) {
+  if (item.isService === true) return {
+    product_id:null, is_service:true, service_name:item.name, service_category:item.category,
+    service_note:item.customQuote ?? null, quantity:item.qty, unit_price:item.price,
+  };
+
+  const resolution = await supabase.rpc("resolve_product_for_sale", {
+    p_store_id:storeId, p_local_id:String(item.productId), p_sku:item.sku ?? null,
+    p_model:item.name ?? null, p_brand:item.brand ?? null, p_category:item.category ?? null,
+    p_cost_price:item.costPrice ?? item.purchasePrice ?? 0, p_selling_price:item.price,
+    p_stock_qty:item.stockAtSale ?? 0, p_min_stock:item.minStock ?? 0,
+  });
+  return {
+    product_id:checkoutAcknowledgement(resolution), quantity:item.qty, unit_price:item.price,
+    selected_imeis:Array.isArray(item.selectedImeis) ? item.selectedImeis : [],
+    is_gift:item.isGift ?? false, warranty_enabled:item.warrantyEnabled,
+    warranty_months:item.warrantyMonths, warranty_start:item.warrantyStart ?? null,
+    warranty_end:item.warrantyEnd ?? null,
+  };
+}
+
 type SaleRequest = {
   p_store_id:string; p_invoice_no:string; p_customer_name:string|null; p_customer_phone:string|null;
   p_payment_method:string; p_discount:number; p_tax:number; p_idempotency_key:string; p_items:unknown[];
@@ -549,27 +580,7 @@ async function processOperation(row: any, storeId: string) {
       invoiceNo = requireReceiptReference(reserved);
     }
 
-    // Locally-created products only ever have a client id (e.g. "p_<uuid>"),
-    // never a row in public.products — resolve (find-or-create) the real
-    // product id before replaying the sale, or it fails permanently with an
-    // invalid-uuid error (see resolve_product_for_sale()).
-    const resolvedItems = await Promise.all((sale.items || []).map(async (item: any) => {
-      if(item.isService===true)return {product_id:null,is_service:true,service_name:item.name,service_category:item.category,service_note:item.customQuote??null,quantity:item.qty,unit_price:item.price};
-      const { data: realId, error: resolveError } = await supabase.rpc("resolve_product_for_sale", {
-        p_store_id: storeId,
-        p_local_id: String(item.productId),
-        p_sku: item.sku ?? null,
-        p_model: item.name ?? null,
-        p_brand: item.brand ?? null,
-        p_category: item.category ?? null,
-        p_cost_price: item.costPrice ?? item.purchasePrice ?? 0,
-        p_selling_price: item.price,
-        p_stock_qty: item.stockAtSale ?? 0,
-        p_min_stock: item.minStock ?? 0,
-      });
-      if (resolveError) throw resolveError;
-      return { product_id: requireReceiptReference(realId), quantity: item.qty, unit_price: item.price, ...(Array.isArray(item.selectedImeis)?{selected_imeis:item.selectedImeis}:{}), is_gift: item.isGift ?? false, warranty_enabled: item.warrantyEnabled ?? false, warranty_months: item.warrantyMonths ?? null, warranty_start: item.warrantyStart ?? null, warranty_end: item.warrantyEnd ?? null };
-    }));
+    const resolvedItems = await Promise.all((sale.items || []).map((item: CheckoutLine) => resolveCheckoutLine(storeId,item)));
 
     const hasPaymentDetails = typeof sale.amountPaid === "number" && Number.isFinite(sale.amountPaid) && typeof sale.dueAmount === "number" && Number.isFinite(sale.dueAmount);
     const { data: saleId, error } = await submitSale({

@@ -25,6 +25,9 @@ const CHARS_PER_LINE: Record<PaperWidth, number> = { "58mm": 32, "80mm": 48 };
 // ---------------------------------------------------------------------------
 // ESC/POS byte building
 // ---------------------------------------------------------------------------
+import type { Sale } from "../types";
+import { receiptSplitLines } from "../utils/invoicePayment";
+
 const ESC = 0x1b;
 const GS = 0x1d;
 
@@ -138,6 +141,8 @@ export interface ReceiptSale {
   total: number;
   amountPaid: number;
   dueAmount: number;
+  splitPayments?: Sale["splitPayments"];
+  status?: Sale["status"];
   terms?: string[];
   quote?: string;
 }
@@ -158,6 +163,8 @@ export function buildEscPosReceipt(shop: ReceiptShop, sale: ReceiptSale, width: 
   r.rule();
 
   r.align("left");
+  if (sale.status === "Cancelled") r.bold(true).line("CANCELLED INVOICE").bold(false);
+  else if (sale.invoiceNo.startsWith("OFF-")) r.bold(true).line("PROVISIONAL - SYNC PENDING").bold(false);
   r.line(`Invoice: ${sale.invoiceNo}`);
   r.line(`${sale.date}  ${sale.time}`);
   r.line(`Payment: ${sale.payment}`);
@@ -177,8 +184,11 @@ export function buildEscPosReceipt(shop: ReceiptShop, sale: ReceiptSale, width: 
   if (sale.discount) r.twoCol("Discount", "-" + money(sale.discount));
   if (sale.taxAmount) r.twoCol("GST", money(sale.taxAmount));
   r.bold(true).twoCol("GRAND TOTAL", money(sale.total)).bold(false);
-  r.twoCol("Received", money(sale.amountPaid));
-  if (sale.dueAmount > 0.005) r.bold(true).twoCol("BALANCE DUE", money(sale.dueAmount)).bold(false);
+  if (sale.status !== "Cancelled") {
+    r.twoCol("Received",money(sale.amountPaid));
+    for (const [method,value] of receiptSplitLines(sale)) if (value>0) r.twoCol(method,money(value));
+    if (sale.dueAmount > 0.005) r.bold(true).twoCol("BALANCE DUE",money(sale.dueAmount)).bold(false);
+  }
   r.rule();
 
   if (sale.quote) {

@@ -28,3 +28,13 @@ it("supports fully prepaid repairs and excludes repeated ticket IDs",()=>{
  expect(buildAccountingReview(db,repair.deliveredDate).credit).toBe(20.05);
  db.jobs.push(db.jobs[0]);expect(buildAccountingReview(db,"").rows).toEqual([]);
 });
+
+it("reports the latest shop closing even if a staff counter count came later",()=>{
+ const db=empty();
+ db.gallaClosings=[
+  {date,closedAt:"17:00",expectedCash:100,actualCashCounted:99,expectedOnlinePayment:30,onlinePaymentReceived:30},
+  {date,closedAt:"18:00",scope:"shop",expectedCash:110,actualCashCounted:109.99,expectedOnlinePayment:30,onlinePaymentReceived:30},
+  {date,closedAt:"19:00",scope:"counter",expectedCash:50,actualCashCounted:50,expectedOnlinePayment:15,onlinePaymentReceived:15},
+ ] as Database["gallaClosings"];
+ expect(paymentReview(db,date).closing).toMatchObject({cashExpected:110,cashDifference:-0.01,onlineExpected:30});
+});

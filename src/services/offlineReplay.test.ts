@@ -5,7 +5,7 @@ vi.mock("./localSqlite",()=>({sqliteEnqueue:m.enqueue,sqliteList:m.list,sqliteRe
 describe("offline replay conditional ownership",()=>{
  let row:any;let loseClaim=false;let account="owner";let local:any[];let updates:any[];
  beforeEach(()=>{vi.resetModules();vi.resetAllMocks();vi.stubGlobal("localStorage",{getItem:()=> "device",setItem:()=>{}});account="owner";loseClaim=false;updates=[];local=[];row={id:"row-1",store_id:"shop",queued_by:"owner",operation_id:"op",operation_type:"sale",status:"pending",attempts:0,retry_count:0,payload:{sale:{invoiceNo:"CI-1",amountPaid:50,dueAmount:0,items:[{isService:true,name:"Test",qty:1,price:50}]}}};
- m.profile.mockResolvedValue({id:"owner",store_id:"shop",role:"owner"});m.session.mockImplementation(async()=>({data:{session:{user:{id:account}}},error:null}));m.list.mockImplementation(async()=>local);m.remove.mockResolvedValue(undefined);m.rpc.mockResolvedValue({data:"server-sale",error:null});
+ m.profile.mockResolvedValue({id:"owner",store_id:"shop",role:"owner"});m.session.mockImplementation(async()=>({data:{session:{user:{id:account}}},error:null}));m.list.mockImplementation(async()=>local);m.remove.mockResolvedValue(undefined);m.rpc.mockResolvedValue({data:"server-sale",error:null,status:200});
  m.from.mockImplementation(()=>{let patch:any=null;const filters:Record<string,unknown>={};const q:any={select:()=>q,eq:(k:string,v:unknown)=>{filters[k]=v;return q;},is:(k:string,v:unknown)=>{filters[k]=v;return q;},or:()=>q,order:()=>q,limit:()=>Promise.resolve({data:[{...row}],error:null}),update:(p:any)=>{patch=p;return q;},maybeSingle:async()=>{if(!patch)return {data:{status:row.status},error:null};updates.push({patch,filters:{...filters}});if(loseClaim&&patch.status==="syncing"){row.status="syncing";row.attempts=1;loseClaim=false;}if(Object.entries(filters).some(([k,v])=>row[k]!==v))return {data:null,error:null};Object.assign(row,patch);return {data:{id:row.id},error:null};}};return q;});
  });
  afterEach(()=>vi.unstubAllGlobals());
@@ -50,6 +50,22 @@ describe("offline replay conditional ownership",()=>{
   expect(m.rpc.mock.calls[1]).toEqual(["atomic_complete_split_sale",expect.objectContaining({
     p_payment_method:"Split Payment",p_split_payments:parts,p_due_amount:10,p_amount_paid:40
   })]);
+ });
+ it("replays a product split sale with the same line that was submitted before acknowledgement was lost",async()=>{
+  const {submitSale,resolveCheckoutLine,flushOfflineQueue}=await import("./repository");
+  const product={productId:"product-local",sku:"QA-01",brand:"QA",category:"Accessories",name:"Test charger",
+   qty:1,price:50,warrantyEnabled:false,warrantyMonths:0,purchasePrice:25,stockAtSale:1};
+  const parts={cash:10.25,upi:20.05,card:9.70,credit:10};
+  Object.assign(row.payload.sale,{amountPaid:40,dueAmount:10,splitPayments:parts,payment:"Split Payment (Multi-Mode)",items:[product]});
+  await submitSale({p_store_id:"shop",p_invoice_no:"CI-1",p_customer_name:null,p_customer_phone:null,
+   p_payment_method:"Split Payment (Multi-Mode)",p_discount:0,p_tax:0,p_idempotency_key:"op",
+   p_items:[await resolveCheckoutLine("shop",product)]},
+   {paid:40,due:10,split:parts,consent:false,financeLoan:null,financeNet:null});
+  expect(await flushOfflineQueue()).toEqual({processed:1,failed:0});
+  const calls=m.rpc.mock.calls.filter(([name])=>name==="atomic_complete_split_sale");
+  expect(calls).toHaveLength(2);
+  expect(calls[0]).toEqual(calls[1]);
+  expect(calls[1][1].p_items[0]).toMatchObject({selected_imeis:[],warranty_enabled:false,warranty_months:0});
  });
  it("retains pending records when account changes",async()=>{account="other";const {flushOfflineQueue}=await import("./repository");await expect(flushOfflineQueue()).rejects.toThrow("SYNC_ACCOUNT_CHANGED");expect(m.rpc).not.toHaveBeenCalled();expect(updates).toHaveLength(0);});
 });

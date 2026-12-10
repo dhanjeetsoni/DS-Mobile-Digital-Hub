@@ -126,7 +126,7 @@ import { MOBILE_LOCK_SERVICES } from "./utils/mobileLockServices";
 import { supabase, getCurrentProfile, isCloudConfigured } from "./services/supabaseClient";
 import {checkoutAcknowledgement,checkoutNeedsReplay} from "./utils/saleConfirmation";
 import {validMoney} from "./utils/counterValidation";
-import { submitSale,enqueueScopedCheckout,enqueueScopedCustomerPayment,enqueueScopedSupplierPayment,wakeScopedPaymentQueue,deviceId, loadCloudState, saveCloudState, flushOfflineQueue, persistLocalState, startConnectivitySync, fetchLiveStock, subscribeToLiveStock, fetchLiveCatalog, subscribeToLiveCatalog, fetchFullBackup, type LiveCatalogEntry } from "./services/repository";
+import { resolveCheckoutLine,submitSale,enqueueScopedCheckout,enqueueScopedCustomerPayment,enqueueScopedSupplierPayment,wakeScopedPaymentQueue,deviceId, loadCloudState, saveCloudState, flushOfflineQueue, persistLocalState, startConnectivitySync, fetchLiveStock, subscribeToLiveStock, fetchLiveCatalog, subscribeToLiveCatalog, fetchFullBackup, type LiveCatalogEntry } from "./services/repository";
 import { backfillLegacyProductPhotos, deleteProductPhotoByUrl, cleanupStaleOutOfStockPhotos } from "./services/photoStorage";
 import {applyProductPhotoMigration,clearConfirmedDeletedPhotos} from "./utils/productPhotoIntegrity";
 import {readScopedSnapshot,writeScopedSnapshot} from "./services/scopedSnapshotCache";
@@ -2465,27 +2465,7 @@ export default function App() {
         });
         const reservedInvoiceNo = checkoutAcknowledgement(reservation);
 
-        // Local products only ever carry a client-generated id (e.g. "p_<uuid>")
-        // — atomic_complete_sale needs a real row in public.products. Resolve
-        // (find-or-create) each item's real product id before selling, or
-        // every sale of a locally-created product fails with an invalid-uuid
-        // error and never reaches the server (see resolve_product_for_sale()).
-        const resolvedItems = await Promise.all(saleItems.map(async (i) => {
-          if(i.isService)return {product_id:null,is_service:true,service_name:i.name,service_category:i.category,service_note:i.customQuote??null,quantity:i.qty,unit_price:i.price};
-          const resolved = await supabase.rpc("resolve_product_for_sale", {
-            p_store_id: cloudProfile.store_id,
-            p_local_id: String(i.productId),
-            p_sku: i.sku,
-            p_model: i.name,
-            p_brand: i.brand,
-            p_category: i.category,
-            p_cost_price: i.costPrice,
-            p_selling_price: i.price,
-            p_stock_qty: i.stockAtSale,
-            p_min_stock: i.minStock,
-          });
-          return { product_id: checkoutAcknowledgement(resolved), quantity: i.qty, unit_price: i.price, selected_imeis:i.selectedImeis??[], is_gift: i.isGift ?? false, warranty_enabled: i.warrantyEnabled, warranty_months: i.warrantyMonths, warranty_start: i.warrantyStart ?? null, warranty_end: i.warrantyEnd ?? null };
-        }));
+        const resolvedItems = await Promise.all(saleItems.map(item => resolveCheckoutLine(cloudProfile.store_id,item)));
 
         const committed = await submitSale({
           p_store_id: cloudProfile.store_id,

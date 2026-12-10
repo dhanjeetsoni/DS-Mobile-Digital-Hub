@@ -1,6 +1,7 @@
 import type {Database,SaleItem} from "../types";
 import {activeSale,saleReceipts} from "./retailIntegrity";
 import {isCounterPaymentMethod,validMoney} from "./counterValidation";
+import {latestShopClosing} from "./gallaReconciliation";
 import {jobCharge,jobCost} from "./profitEngine";
 export type FlowChannel="cash"|"online"|"cheque"|"unallocated";
 export const paymentChannel=(method?:string):FlowChannel=>{
@@ -88,13 +89,13 @@ export function buildDayBusinessReview(db:Database,date:string,periodEnd:string=
  if(suppliers.length)actions.push("Plan supplier payments against available cash; avoid treating new credit as profit.");
  if(lowStock.length)actions.push("Review "+lowStock.length+" low-stock products before ordering; prioritize proven demand.");
  if(issues.size)actions.push("Resolve data and payment exceptions before relying on the day's profit estimate.");
- const closing=date===periodEnd?(db.gallaClosings||[]).find(g=>g.date===date&&g.scope!=="counter"):undefined;
- const prior=(db.gallaClosings||[]).filter(g=>g.date<date&&g.scope!=="counter").sort((a,b)=>b.date.localeCompare(a.date))[0];
+ const closing=date===periodEnd?latestShopClosing(db.gallaClosings,date):undefined;
+ const prior=latestShopClosing(db.gallaClosings,date,true);
  const opening=closing?.openingCash??prior?.actualCashCounted??db.settings.openingCashDefault??0;
  const rupees=(b:Record<FlowChannel,number>)=>({cash:amount(b.cash),online:amount(b.online),cheque:amount(b.cheque),unallocated:amount(b.unallocated)});
  const sum=(b:Record<FlowChannel,number>)=>Object.values(b).reduce((a,n)=>a+n,0);
  return {date,periodEnd,sales,cancelled,returns,exchanges,xerox,received,delivered,opening,closing,issues:[...issues],actions,topProducts:ranked.map(x=>({...x,revenue:amount(x.revenue),cost:amount(x.cost)})),customers,suppliers,lowStock,
- gross:amount(gross),tax:amount(tax),cost:amount(cost),returnValue:amount(returnValue),exchangeChange:amount(exchangeChange),netSales:amount(netSales),serviceRevenue:amount(serviceRevenue),serviceCost:amount(serviceCost),repairRevenue:amount(repairRevenue),repairCost:amount(repairCost),financeFee:amount(financeFee),turnover:amount(turnover),grossProfit:amount(grossProfit),netProfit:amount(netProfit),extra:amount(extra),expense:amount(expense),interest:amount(interest),credit:amount(credit),purchases:amount(purchases),purchaseCredit:amount(purchaseCredit),purchasePaid:amount(purchasePaid),supplierPaid:amount(supplierPaid),customerPaid:amount(customerPaid),drawings:amount(drawings),inflow:rupees(inflow),outflow:rupees(outflow),totalIn:amount(sum(inflow)),totalOut:amount(sum(outflow)),netFlow:amount(sum(inflow)-sum(outflow)),expectedCash:opening+amount(inflow.cash-outflow.cash),customerDue:amount(customers.reduce((a,c)=>a+paise(c.totalDue),0)),supplierDue:amount(suppliers.reduce((a,s)=>a+paise(s.totalPayable),0)),financeDue:amount((db.sales||[]).filter(s=>activeSale(s)&&s.isFinance&&s.financeDetails?.payoutStatus!=="Settled in Bank").reduce((a,s)=>a+paise(s.financeDetails?.netBankReceivable),0)),flows:rows.map(r=>({...r,inflow:rupees(r.inflow),outflow:rupees(r.outflow)}))};
+ gross:amount(gross),tax:amount(tax),cost:amount(cost),returnValue:amount(returnValue),exchangeChange:amount(exchangeChange),netSales:amount(netSales),serviceRevenue:amount(serviceRevenue),serviceCost:amount(serviceCost),repairRevenue:amount(repairRevenue),repairCost:amount(repairCost),financeFee:amount(financeFee),turnover:amount(turnover),grossProfit:amount(grossProfit),netProfit:amount(netProfit),extra:amount(extra),expense:amount(expense),interest:amount(interest),credit:amount(credit),purchases:amount(purchases),purchaseCredit:amount(purchaseCredit),purchasePaid:amount(purchasePaid),supplierPaid:amount(supplierPaid),customerPaid:amount(customerPaid),drawings:amount(drawings),inflow:rupees(inflow),outflow:rupees(outflow),totalIn:amount(sum(inflow)),totalOut:amount(sum(outflow)),netFlow:amount(sum(inflow)-sum(outflow)),expectedCash:amount(paise(opening)+inflow.cash-outflow.cash),customerDue:amount(customers.reduce((a,c)=>a+paise(c.totalDue),0)),supplierDue:amount(suppliers.reduce((a,s)=>a+paise(s.totalPayable),0)),financeDue:amount((db.sales||[]).filter(s=>activeSale(s)&&s.isFinance&&s.financeDetails?.payoutStatus!=="Settled in Bank").reduce((a,s)=>a+paise(s.financeDetails?.netBankReceivable),0)),flows:rows.map(r=>({...r,inflow:rupees(r.inflow),outflow:rupees(r.outflow)}))};
 }
 
 export function gallaRecordedAmounts(r:ReturnType<typeof buildDayBusinessReview>){

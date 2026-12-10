@@ -8,6 +8,7 @@ import { inr, numberToWordsIndian, computeDiscountPercent } from "../utils/india
 import { useAnimatedClose } from "../hooks/useAnimatedClose";
 import { resolveInvoiceRules } from "../utils/invoiceRulesEngine";
 import { buildInvoiceMessage, openWhatsApp } from "../services/whatsapp";
+import {payableInvoiceBalance,receiptSplitLines} from "../utils/invoicePayment";
 import { getUpiQrImageUrl } from "../utils/upiQr";
 import { generateReceiptImageCard, downloadReceiptImage } from "../utils/receiptImageGenerator";
 import { WhatsAppPreviewBubble } from "./WhatsAppPreviewBubble";
@@ -140,6 +141,8 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
         total: sale.total,
         amountPaid: sale.amountPaid,
         dueAmount: sale.dueAmount,
+        splitPayments: sale.splitPayments,
+        status: sale.status,
         terms: resolvedInvoiceRules?.flatTerms || [],
         quote: resolvedInvoiceRules?.feelGoodQuote,
       },
@@ -186,16 +189,15 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
     openWhatsApp(phone, msg);
   };
 
-  // Helper for UPI QR
-  const getUpiQrUrl = (amount: number, refNo: string) => {
-    return getUpiQrImageUrl({
-      upiId: db.settings.upiId,
-      payeeName: db.settings.shopName,
-      amount,
-      invoiceNo: refNo,
-      note: `Bill ${refNo}`,
-    }, 220);
-  };
+  const payableBalance = sale ? payableInvoiceBalance(sale) : null;
+  const paymentQr = sale && payableBalance !== null ? getUpiQrImageUrl({
+    upiId:db.settings.upiId,
+    payeeName:db.settings.shopName,
+    amount:payableBalance,
+    invoiceNo:sale.invoiceNo,
+    note:`Bill ${sale.invoiceNo}`,
+  },220) : "";
+  const splitLines = sale && sale.status!=="Cancelled" ? receiptSplitLines(sale) : [];
 
   // Step 8.2 — "Discount & Gift info properly formatted": a single honest
   // customer-facing "Total Savings" number, combining (a) per-item MRP vs
@@ -318,17 +320,12 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
               <div className="inv-watermark">{(db.settings.shopName || "DS").trim().slice(0, 2).toUpperCase()}</div>
               {/* Status Header Strip */}
               <div
-                className={`status-strip ${
-                  sale.dueAmount > 0.005
-                    ? sale.amountPaid > 0
-                      ? "partial"
-                      : "due"
-                    : "paid"
-                }`}
+                className={`status-strip ${sale.status==="Cancelled" ? "due" :
+                  provisional&&!official ? "partial" : sale.isFinance ? "partial" :
+                  sale.dueAmount>0.005 ? (sale.amountPaid>0 ? "partial" : "due") : "paid"}`}
               >
-                {sale.dueAmount > 0.005
-                  ? `◐ Balance Due: ${inr(sale.dueAmount)}`
-                  : "✔ Paid in Full"}
+                {sale.status==="Cancelled" ? "Cancelled invoice" : provisional&&!official ? "Provisional receipt · Awaiting sync" :
+                  sale.isFinance ? "Financed purchase" : sale.dueAmount>0.005 ? `Balance due ${inr(sale.dueAmount)}` : "Paid in full"}
               </div>
 
               <div className="ihead">
@@ -468,7 +465,10 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
                       <td colSpan={5} style={{ textAlign: "right" }}>Amount Received</td>
                       <td colSpan={2}>{inr(sale.amountPaid)}</td>
                     </tr>
-                    {sale.dueAmount > 0.005 && (
+                    {splitLines.filter(([,value])=>value>0).map(([method,value])=>(
+                      <tr key={method}><td colSpan={5} style={{textAlign:"right"}}>{method}</td><td colSpan={2}>{inr(value)}</td></tr>
+                    ))}
+                    {sale.status!=="Cancelled" && sale.dueAmount > 0.005 && (
                       <tr>
                         <td colSpan={5} style={{ textAlign: "right" }} className="due-label">
                           Outstanding Balance Due
@@ -523,20 +523,10 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
                     )}
                   </div>
 
-                  {db.settings.upiId && (
+                  {paymentQr && payableBalance !== null && (
                     <div className="qr-box">
-                      <img
-                        src={getUpiQrUrl(
-                          sale.dueAmount > 0.005 ? sale.dueAmount : sale.total,
-                          sale.invoiceNo
-                        )}
-                        alt="Scan to Pay UPI"
-                      />
-                      <div>
-                        Scan to Pay {inr(sale.dueAmount > 0.005 ? sale.dueAmount : sale.total)}
-                        <br />
-                        via Any UPI App
-                      </div>
+                      <img src={paymentQr} alt="Scan to pay balance by UPI"/>
+                      <div>Scan to pay {inr(payableBalance)}<br/>Confirm the current balance before paying.</div>
                     </div>
                   )}
 

@@ -1,6 +1,6 @@
 name: Build & Release (Step 12)
 
-# Builds the Windows installer + Staff/Owner Android APKs and attaches
+# Builds the Windows installer + one Jai Ambey Unified Android APK and attaches
 # them to a GitHub Release. This workflow only BUILDS and SIGNS — it never
 # touches the app_versions table or Supabase. Publishing to real devices
 # is always the separate, manual "upload + Make Live" step in the Owner
@@ -220,7 +220,7 @@ jobs:
     strategy:
       matrix:
         # Preserve the unified package and add distinct role-restricted shells.
-        variant: [mobile, staff, owner]
+        variant: [mobile]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -427,7 +427,7 @@ jobs:
             sleep "$delay"
           done
 
-      - name: Rename APK with variant name (Tauri gives Staff and Owner builds the identical filename otherwise)
+      - name: Rename unified APK for release
         # Both matrix jobs produce a file literally named e.g. "app-universal-release.apk"
         # under their own outputs/apk folder — fine as separate build artifacts (different
         # artifact NAME above keeps them apart), but the release job below downloads every
@@ -489,7 +489,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [mobile, staff, owner]
+        variant: [mobile]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
@@ -552,7 +552,7 @@ jobs:
           path: dist-artifacts
       - uses: actions/download-artifact@v7
         with:
-          pattern: "*-android-apk"
+          pattern: mobile-android-apk
           path: dist-artifacts
 
       - name: Create GitHub Release with all builds attached

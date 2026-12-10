@@ -1,5 +1,3 @@
--- Release candidate only: stage with the current schema, run the rollback
--- acceptance checks, generate a migration and deploy before enabling self-service.
 -- Preserve legacy and other-person records even when an older staff app sends
 -- a full stale snapshot. Staff entries are self-reported, never owner verified.
 create or replace function ds_recovery.merge_staff_attendance(
@@ -13,7 +11,12 @@ declare
 begin
  if p_staff_id is null or p_today is null or nullif(trim(p_name),'') is null then return result; end if;
  if jsonb_typeof(p_incoming) is distinct from 'array' then return result; end if;
- for candidate in select x from jsonb_array_elements(p_incoming) x loop
+ -- Clients prepend shifts. Apply closes first, including a prior open shift
+ -- closed offline before a second shift was started on that same device.
+ for candidate in
+  select x from jsonb_array_elements(p_incoming) with ordinality q(x,ord)
+  order by (nullif(x->>'outTime','') is null), ord desc
+ loop
   if jsonb_typeof(candidate)<>'object' or candidate->>'staffId' is distinct from p_staff_id::text then continue; end if;
   entry_id:=candidate->>'id';
   if entry_id is null or entry_id !~ '^att_[0-9a-fA-F-]{36}$' then continue; end if;
@@ -47,7 +50,9 @@ begin
       or prior->>'date' is distinct from entry_day::text or prior->>'inTime' is distinct from first_time or last_time is null then continue;end if;
    clean:=prior||jsonb_build_object('outTime',last_time,'status','Handover Completed','verifiedByOwner',false);
    if handover is not null then clean:=clean||jsonb_build_object('gallaClosingHandover',handover);end if;
-   if nullif(trim(candidate->>'notes'),'') is not null and candidate->>'notes' is distinct from prior->>'notes' then
+   if nullif(trim(candidate->>'staffHandoverNote'),'') is not null then
+    clean:=clean||jsonb_build_object('staffHandoverNote',left(candidate->>'staffHandoverNote',1000));
+   elsif nullif(trim(candidate->>'notes'),'') is not null and candidate->>'notes' is distinct from prior->>'notes' then
     clean:=clean||jsonb_build_object('staffHandoverNote',left(candidate->>'notes',1000));end if;
    select coalesce(jsonb_agg(case when x->>'id'=entry_id and x->>'staffId'=p_staff_id::text then clean else x end order by ord),'[]'::jsonb)
     into result from jsonb_array_elements(result) with ordinality q(x,ord);
@@ -62,6 +67,8 @@ begin
    'verifiedByOwner',false,'notes',left(coalesce(candidate->>'notes',''),1000));
   if candidate->>'counterRole' in ('Main Counter / Billing','Repair & Service','Accessories Desk','Cyber & Xerox') then
    clean:=clean||jsonb_build_object('counterRole',candidate->>'counterRole');end if;
+  if last_time is not null and nullif(trim(candidate->>'staffHandoverNote'),'') is not null then
+   clean:=clean||jsonb_build_object('staffHandoverNote',left(candidate->>'staffHandoverNote',1000));end if;
   if cash is not null then clean:=clean||jsonb_build_object('gallaOpeningVerified',cash);end if;
   if last_time is not null then clean:=clean||jsonb_build_object('outTime',last_time);end if;
   if handover is not null then clean:=clean||jsonb_build_object('gallaClosingHandover',handover);end if;
@@ -77,13 +84,15 @@ declare orig text; patched text; needle text;
 begin
  select pg_get_functiondef('public.project_staff_state(jsonb)'::regprocedure) into orig;
  needle:='  return ds_recovery.strip_private_costs(v_state);';
+ if strpos(orig,'{staffAttendance}')>0 then raise exception 'Attendance contract already changed';end if;
  if strpos(orig,needle)=0 then raise exception 'Staff projection anchor missing';end if;
- patched:=replace(orig,needle,$body$  v_state:=jsonb_set(v_state,'{staffAttendance}',coalesce((select jsonb_agg(x order by ord) from jsonb_array_elements(coalesce(v_state->'staffAttendance','[]'::jsonb)) with ordinality q(x,ord) where x->>'staffId'=auth.uid()::text),'[]'::jsonb),true);
+ patched:=replace(orig,needle,$body$  v_state:=jsonb_set(v_state,'{staffAttendance}',coalesce((select jsonb_agg(x order by ord) from jsonb_array_elements(case when jsonb_typeof(v_state->'staffAttendance')='array' then v_state->'staffAttendance' else '[]'::jsonb end) with ordinality q(x,ord) where x->>'staffId'=auth.uid()::text),'[]'::jsonb),true);
   return ds_recovery.strip_private_costs(v_state);$body$);
  execute patched;
  select pg_get_functiondef('public.save_store_state_for_user(jsonb,bigint)'::regprocedure) into orig;
  needle:='  v_state:=jsonb_set(v_state,''{staffIncentives}'',coalesce(v_current->''staffIncentives'',''[]''::jsonb),true);';
+ if strpos(orig,'{staffAttendance}')>0 then raise exception 'Attendance contract already changed';end if;
  if strpos(orig,needle)=0 then raise exception 'Staff save anchor missing';end if;
- patched:=replace(orig,needle,needle||E'\n'||$body$  v_state:=jsonb_set(v_state,'{staffAttendance}',ds_recovery.merge_staff_attendance(v_current->'staffAttendance',v_state->'staffAttendance',auth.uid(),(select coalesce(nullif(staff_name,''),nullif(full_name,'')) from public.profiles where id=auth.uid() and store_id=v_store and role='staff'),(now() at time zone 'Asia/Kolkata')::date),true);$body$);
+ patched:=replace(orig,needle,needle||E'\n'||$body$  v_state:=jsonb_set(v_state,'{staffAttendance}',ds_recovery.merge_staff_attendance(v_current->'staffAttendance',v_state->'staffAttendance',auth.uid(),(select coalesce(nullif(trim(staff_name),''),nullif(trim(full_name),''),nullif(trim(staff_login_id),''),id::text) from public.profiles where id=auth.uid() and store_id=v_store and role='staff'),(now() at time zone 'Asia/Kolkata')::date),true);$body$);
  execute patched;
 end $patch$;

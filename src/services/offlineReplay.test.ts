@@ -19,6 +19,23 @@ describe("offline replay conditional ownership",()=>{
   expect(updates.filter(x=>x.patch.status==="syncing")).toHaveLength(1);
   expect(updates.filter(x=>x.patch.status==="done"||x.patch.status==="synced"||x.patch.status==="processed")).toHaveLength(1);
  });
+ it("does not mark an offline sale processed without a server receipt",async()=>{
+  m.rpc.mockResolvedValue({data:null,error:null});
+  const {flushOfflineQueue}=await import("./repository");
+  expect(await flushOfflineQueue()).toEqual({processed:0,failed:1});
+  expect(row.status).toBe("failed");expect(m.remove).not.toHaveBeenCalled();
+ });
+ it("binds checkout and customer to the original store before waiting for network",async()=>{
+  const {enqueueScopedCheckout}=await import("./repository");
+  const scope={profileId:"staff",storeId:"shop"};
+  await enqueueScopedCheckout(scope,"sale",row.payload,"sale-1");
+  await enqueueScopedCheckout(scope,"customer",{kind:"upsert"},"customer-1");
+  expect(m.enqueue).toHaveBeenCalledWith("sale","sales",expect.objectContaining({scope,operationId:"sale-1"}),"sale-1");
+  expect(m.enqueue).toHaveBeenCalledWith("customer","customers",expect.objectContaining({scope}),"customer-1");
+  expect(m.profile).not.toHaveBeenCalled();
+  m.enqueue.mockRejectedValueOnce(Error("disk full"));
+  await expect(enqueueScopedCheckout(scope,"sale",row.payload,"sale-2")).rejects.toThrow("disk full");
+ });
  it("retains pending records when account changes",async()=>{account="other";const {flushOfflineQueue}=await import("./repository");await expect(flushOfflineQueue()).rejects.toThrow("SYNC_ACCOUNT_CHANGED");expect(m.rpc).not.toHaveBeenCalled();expect(updates).toHaveLength(0);});
 });
 

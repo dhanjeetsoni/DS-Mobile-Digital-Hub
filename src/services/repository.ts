@@ -1,3 +1,4 @@
+import {requireReceiptReference} from "../utils/saleConfirmation";
 import { supabase, getCurrentProfile } from "./supabaseClient";
 import type { Database } from "../types";
 import {collectCatalogRows,stockMapFromRows} from "../utils/liveCatalogPagination";
@@ -432,6 +433,13 @@ async function readOfflineQueueScope(): Promise<{ storeId: string; profileId: st
 
 // This operation is bound to the already verified caller's account before
 // awaiting disk I/O, rather than resolving a potentially changed login later.
+export async function enqueueScopedCheckout(scope:{profileId:string;storeId:string},operation:"sale"|"customer",payload:unknown,operationId:string){
+ const {profileId,storeId}=scope;
+ if(!profileId||!storeId||!operationId)throw Error("Verified checkout account required.");
+ await sqliteEnqueue(operation,operation==="sale"?"sales":"customers",{operationId,deviceId,payload,scope:{profileId,storeId}},operationId);
+ emitSyncEvent(QUEUE_CHANGED);
+ emitSyncEvent(QUEUE_WAKE);
+}
 export async function enqueueScopedCustomerPayment(scope:{profileId:string;storeId:string},payment:{customerId:string;customerName:string;customerPhone:string;amount:number;method:string;note:string},operationId:string){
  if(!scope.profileId||!scope.storeId||!operationId)throw Error("Verified account required for payment.");
  await sqliteEnqueue("customer","customer_payments",{operationId,deviceId,payload:{kind:"payment",payment},scope:{storeId:scope.storeId,profileId:scope.profileId}},operationId);
@@ -516,7 +524,7 @@ async function processOperation(row: any, storeId: string) {
         p_idempotency_key: row.operation_id,
       });
       if (reserveError) throw reserveError;
-      invoiceNo = String(reserved);
+      invoiceNo = requireReceiptReference(reserved);
     }
 
     // Locally-created products only ever have a client id (e.g. "p_<uuid>"),
@@ -538,7 +546,7 @@ async function processOperation(row: any, storeId: string) {
         p_min_stock: item.minStock ?? 0,
       });
       if (resolveError) throw resolveError;
-      return { product_id: realId, quantity: item.qty, unit_price: item.price, ...(Array.isArray(item.selectedImeis)?{selected_imeis:item.selectedImeis}:{}), is_gift: item.isGift ?? false, warranty_enabled: item.warrantyEnabled ?? false, warranty_months: item.warrantyMonths ?? null, warranty_start: item.warrantyStart ?? null, warranty_end: item.warrantyEnd ?? null };
+      return { product_id: requireReceiptReference(realId), quantity: item.qty, unit_price: item.price, ...(Array.isArray(item.selectedImeis)?{selected_imeis:item.selectedImeis}:{}), is_gift: item.isGift ?? false, warranty_enabled: item.warrantyEnabled ?? false, warranty_months: item.warrantyMonths ?? null, warranty_start: item.warrantyStart ?? null, warranty_end: item.warrantyEnd ?? null };
     }));
 
     const hasPaymentDetails = typeof sale.amountPaid === "number" && Number.isFinite(sale.amountPaid) && typeof sale.dueAmount === "number" && Number.isFinite(sale.dueAmount);
@@ -555,6 +563,7 @@ async function processOperation(row: any, storeId: string) {
       ...(hasPaymentDetails ? { p_amount_paid: sale.amountPaid, p_due_amount: sale.dueAmount, p_finance_loan_amount: sale.financeLoanAmount ?? null, p_finance_net_receivable: sale.financeNetReceivable ?? null, ...(sale.whatsappConsent===true?{p_whatsapp_consent:true}:{}) } : {}),
     });
     if (error) throw error;
+    requireReceiptReference(saleId);
     if(sale.whatsappConsent===true&&hasPaymentDetails)void supabase.functions.invoke("whatsapp-invoice-worker",{body:{trigger:"offline-replay"}}).catch(()=>{});
     return { serverId: saleId, invoiceNo };
   }

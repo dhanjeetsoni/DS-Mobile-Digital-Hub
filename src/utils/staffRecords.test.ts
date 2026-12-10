@@ -9,3 +9,11 @@ describe("staff record guards",()=>{
  it("uses server-attributed amounts and refuses ambiguous staff names",()=>{const a={staff_id:"a",staff_name:"A",total_sales:"100.50"},b={staff_id:"b",staff_name:"B",total_sales:20};expect(staffPerformanceGross([a,b],"A")).toBe(100.5);expect(staffPerformanceGross([a,b])).toBe(120.5);expect(staffPerformanceGross([a,{...b,staff_name:"A"}],"A")).toBeNull();expect(staffPerformanceGross([a,a])).toBeNull();});
  it("settles only exact selected pending records once",()=>{const a={id:"i",status:"Pending",incentiveEarned:20} as StaffIncentiveRecord;const b={...a,id:"b"};const next=settleIncentives([a,b],["i"],"2026-12-10T10:00:00Z","receipt 123");expect(next[0].status).toBe("Paid Out");expect(next[1].status).toBe("Pending");expect(()=>settleIncentives(next,["i"],"x","receipt")).toThrow();});
 });
+it("retains the opening note and distinguishes staff handover from owner confirmation",()=>{
+ const opening={...r,notes:"Opening counted",verifiedByOwner:true};
+ const [closed]=closeAttendance([opening],"a","","10:15","drawer checked");
+ expect(closed).toMatchObject({notes:opening.notes,staffHandoverNote:"drawer checked",verifiedByOwner:false});
+ expect(closed.gallaClosingHandover).toBeUndefined();
+ expect(()=>closeAttendance([opening],"a","0","08:59","")).toThrow();
+ expect(closeAttendance([opening],"a","0","10:15","",true)[0].verifiedByOwner).toBe(true);
+});

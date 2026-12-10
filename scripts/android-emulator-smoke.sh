@@ -15,6 +15,7 @@ collect_diagnostics() {
   adb shell dumpsys input_method > "$out/final-ime.txt" || true
   adb shell dumpsys window > "$out/final-window.txt" || true
   adb shell dumpsys activity activities > "$out/activities.txt" || true
+  adb shell dumpsys activity exit-info "$package" > "$out/exit-info.txt" || true
   adb shell dumpsys webviewupdate > "$out/webview-provider.txt" || true
   adb shell dumpsys meminfo "$package" > "$out/memory-final.txt" || true
 }

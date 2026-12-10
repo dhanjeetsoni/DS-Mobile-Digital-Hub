@@ -46,3 +46,40 @@ export async function cropProductImage(source:string,box?:PhotoBox):Promise<stri
  ctx.fillStyle="#fff";ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(image,image.naturalWidth*b.x,image.naturalHeight*b.y,sw,sh,0,0,canvas.width,canvas.height);
  for(const quality of [0.82,0.7,0.55,0.4,0.25]){const photo=canvas.toDataURL("image/jpeg",quality);if(isSafeProductPhoto(photo))return photo;}throw Error("Product crop too large.");
 }
+
+// Mirror common posting checks up front. The RPC still locks and rechecks
+// authoritative stock and duplicate supplier references before committing.
+export function purchasePreflight(p:BillReviewPayload,today:string,products:readonly {
+ id:string;name:string;brand:string;category:string;sellingPrice:number;isMobilePhone?:boolean;reviewStatus?:string
+}[],history:readonly {supplier?:string;invoiceRef?:string}[]){
+ const issues=billReviewIssues(p);
+ const normalize=(s?:string)=>(s||"").trim().toLowerCase();
+ if(p.invoiceDate>today)issues.push("Invoice date cannot be in the future.");
+ if(p.supplier.trim()&&p.invoiceRef.trim()&&history.some(x=>normalize(x.supplier)===normalize(p.supplier)&&normalize(x.invoiceRef)===normalize(p.invoiceRef)))issues.push("This supplier and invoice number already appear in purchases. Check the original entry.");
+ const ids=new Set<string>(),newModels=new Map<string,Set<string>>();
+ const byId=new Map(products.map(x=>[x.id,x]));
+ const existing=new Map<string,Set<string>>();
+ for(const x of products){
+  const key=normalize(x.name);
+  if(!existing.has(key))existing.set(key,new Set());
+  existing.get(key)!.add(normalize(x.brand));
+ }
+ p.lines.forEach((l,i)=>{
+  const label="Line "+(i+1)+": ";
+  if(!l.id?.trim()||ids.has(l.id))issues.push(label+"missing or repeated draft line ID.");
+  ids.add(l.id);
+  if(l.existingId){
+   const x=byId.get(l.existingId);
+   if(!x||x.isMobilePhone||serializedCategory(x.category)||x.reviewStatus==="pending_review")issues.push(label+"select a current non-serialized live product.");
+   else if(x.name!==l.name||x.brand!==l.brand||x.category!==l.category||x.sellingPrice!==l.sellingPrice)issues.push(label+"catalog changed. Select the stock destination again and verify.");
+   else if(!isMoney(x.sellingPrice)||x.sellingPrice<=0||x.sellingPrice<Number(l.landedCost))issues.push(label+"catalog selling price must cover landed cost.");
+  }else if(l.name.trim()){
+   const model=normalize(l.name),brand=normalize(l.brand),brands=existing.get(model);
+   if(brands&&(!brand||brands.has(brand)))issues.push(label+"matching catalog product found. Check stock destination before creating a duplicate.");
+   const group=newModels.get(model)||new Set<string>();
+   if(group.has(brand)||group.has("")||(!brand&&group.size))issues.push(label+"repeated new item. Combine quantities or clarify model and brand.");
+   group.add(brand);newModels.set(model,group);
+  }
+ });
+ return issues;
+}

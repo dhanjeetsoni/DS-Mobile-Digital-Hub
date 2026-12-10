@@ -1,4 +1,7 @@
-import React, { useState } from "react";
+import {supabase} from "../services/supabaseClient";
+import {QUEUE_CHANGED} from "../services/syncWake";
+import {confirmedOfflineInvoice} from "../utils/saleConfirmation";
+import React, { useState, useEffect } from "react";
 import { Printer, MessageCircle, RotateCcw, RefreshCw, X, ShieldCheck, Sparkles, Gift, Bluetooth, Usb, QrCode, Image as ImageIcon, Download } from "lucide-react";
 import { Database, Sale, ReturnRecord, ExchangeRecord } from "../types";
 import { inr, numberToWordsIndian, computeDiscountPercent } from "../utils/indianCurrency";
@@ -40,6 +43,7 @@ function motivationalLineFor(seed: string) {
 
 interface InvoiceViewerModalProps {
   db: Database;
+  storeId?:string;
   sale?: Sale | null;
   creditNote?: ReturnRecord | null;
   exchange?: ExchangeRecord | null;
@@ -50,7 +54,8 @@ interface InvoiceViewerModalProps {
 
 export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
   db,
-  sale,
+  sale: original,
+  storeId,
   creditNote,
   exchange,
   onClose,
@@ -82,6 +87,29 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
   const [showWhatsAppPreview, setShowWhatsAppPreview] = useState(false);
   const [isGeneratingImg, setIsGeneratingImg] = useState(false);
 
+  const [verified,setVerified]=useState<{key:string;invoice:string}|null>(null);
+  const lookupKey=JSON.stringify([storeId,original?.syncOperationId,original?.invoiceNo,original?.total]);
+  const provisional=original?.invoiceNo.startsWith("OFF-");
+  useEffect(()=>{
+    if(!storeId||!original?.syncOperationId||!provisional)return;
+    const operation=original.syncOperationId;
+    let active=true;
+    async function check(){
+      if(!navigator.onLine)return;
+      try{
+        const {data,error}=await supabase.from("sales").select("store_id,idempotency_key,invoice_no,total")
+          .eq("store_id",storeId!).eq("idempotency_key",operation).maybeSingle();
+        const invoice=error?null:confirmedOfflineInvoice(original!,storeId!,data);
+        if(active&&invoice)setVerified({key:lookupKey,invoice});
+      }catch{/* Leave the provisional receipt available offline. */}
+    }
+    void check();
+    window.addEventListener("online",check);
+    window.addEventListener(QUEUE_CHANGED,check);
+    return ()=>{active=false;window.removeEventListener("online",check);window.removeEventListener(QUEUE_CHANGED,check);};
+  },[lookupKey,original,storeId,provisional]);
+  const official=verified?.key===lookupKey?verified.invoice:null;
+  const sale=official&&original?{...original,invoiceNo:official}:original;
   if (!sale && !creditNote && !exchange) return null;
 
   const resolvedInvoiceRules = sale
@@ -226,6 +254,9 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
           <button aria-label="Close invoice" onClick={requestClose}>&times;</button>
         </div>
 
+        {provisional&&<p role="status" className="hint">{official
+          ? "Cloud invoice confirmed · original offline reference "+original?.invoiceNo
+          : "Provisional offline receipt · cloud invoice not confirmed. Check sync before rebilling."}</p>}
         {sale && (
           <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap:"wrap", marginBottom: "14px" }}>
             <span style={{ fontSize: "12.5px", color: "var(--ink-soft)" }}>Print Format:</span>
@@ -716,18 +747,18 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
             </button>
           )}
           {sale && onOpenReturn && (
-            <button className="btn danger" onClick={() => onOpenReturn(sale)}>
+            <button className="btn danger" onClick={() => onOpenReturn(original||sale)}>
               <RotateCcw size={14} /> Return
             </button>
           )}
           {sale && onOpenExchange && (
-            <button className="btn" onClick={() => onOpenExchange(sale)}>
+            <button className="btn" onClick={() => onOpenExchange(original||sale)}>
               <RefreshCw size={14} /> Exchange
             </button>
           )}
         </div>
 
-        {sale&&sale.status!=="Cancelled"&&<CustomerPrivateLink kind="receipt" resourceId={sale.invoiceNo}/>}
+        {sale&&(!provisional||official)&&sale.status!=="Cancelled"&&<CustomerPrivateLink kind="receipt" resourceId={sale.invoiceNo}/>}
         {/* WhatsApp Message Preview Bubble Section */}
         {sale && showWhatsAppPreview && (
           <div style={{ marginTop: "16px", borderTop: "1px solid var(--line)", paddingTop: "14px" }}>

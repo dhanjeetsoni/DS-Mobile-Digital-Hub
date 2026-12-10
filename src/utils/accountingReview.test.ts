@@ -7,4 +7,24 @@ it("separates owner drawings and flags unknown payment method",()=>{const db=emp
 it("flags returns, duplicates and excludes other dates",()=>{const db=empty();db.purchases=[{id:"p",date,total:100,paymentStatus:"Paid Cash"},{id:"p",date,total:100,paymentStatus:"Paid Cash"},{id:"old",date:"2026-11-25",total:100,paymentStatus:"Paid Cash"}] as Database["purchases"];db.returns=[{date,returnNo:"R1"}] as Database["returns"];const r=buildAccountingReview(db,date);expect(r.debit).toBe(100);expect(r.issues).toHaveLength(2);});
 it("does not invent cash counted",()=>{expect(paymentReview(empty(),date).closing).toBeNull();});
 it("reports recorded discrepancy and missing channel allocation",()=>{const db=empty();db.sales=[{date,invoiceNo:"S1",status:"Paid",payment:"Split Payment",amountPaid:100}] as Database["sales"];db.gallaClosings=[{date,closedAt:"18:00",expectedCash:100,actualCashCounted:90,expectedOnlinePayment:20,onlinePaymentReceived:25}] as Database["gallaClosings"];const r=paymentReview(db,date);expect(r.unallocated).toEqual(["S1"]);expect(r.closing?.cashDifference).toBe(-10);expect(r.closing?.onlineDifference).toBe(5);});
+});const repair={id:"r",jobNo:"R1",receivedDate:date,deliveredDate:"2026-11-27",status:"Delivered",advance:20.05,advancePaymentMethod:"Cash",finalCharge:80.15,deliveryPaymentMethod:"UPI"};
+it("carries a deposit across dates without counting the same money twice",()=>{
+ const db=empty();db.jobs=[repair] as Database["jobs"];
+ const first=buildAccountingReview(db,date),last=buildAccountingReview(db,repair.deliveredDate);
+ expect(first.credit).toBe(20.05);
+ expect(first.rows.some(x=>x.account.includes("revenue"))).toBe(false);
+ expect(last.credit).toBe(80.15);expect(last.difference).toBe(0);
+ expect(last.rows.find(x=>x.account==="Online payment clearing")?.debit).toBe(60.1);
+ expect(last.rows.find(x=>x.account==="Repair advances held")?.debit).toBe(20.05);
+});
+it("does not invent delivery revenue from an estimate, refund or missing channel",()=>{
+ for(const patch of [{finalCharge:undefined},{finalCharge:1},{deliveryPaymentMethod:""}]){
+  const db=empty();db.jobs=[{...repair,...patch}] as Database["jobs"];
+  const r=buildAccountingReview(db,repair.deliveredDate);expect(r.rows).toEqual([]);expect(r.issues.length).toBeGreaterThan(0);
+ }
+});
+it("supports fully prepaid repairs and excludes repeated ticket IDs",()=>{
+ const db=empty();db.jobs=[{...repair,finalCharge:20.05,deliveryPaymentMethod:undefined}] as Database["jobs"];
+ expect(buildAccountingReview(db,repair.deliveredDate).credit).toBe(20.05);
+ db.jobs.push(db.jobs[0]);expect(buildAccountingReview(db,"").rows).toEqual([]);
 });

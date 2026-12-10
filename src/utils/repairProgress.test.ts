@@ -6,3 +6,6 @@ it("records real transitions without inventing legacy history",()=>{const j={sta
 const job={id:"j",status:"Ready",advance:100,estCost:500,partsCostTotal:80,otherCost:20} as RepairJob;
 it("records actual UPI balance and final margin without modifying original ticket",()=>{const next=completeRepairDelivery(job,450,"UPI","2026-12-09","2026-12-09T12:00:00Z","paid");expect(next.finalCharge).toBe(450);expect(next.deliveryPaymentMethod).toBe("UPI");expect(next.laborProfit).toBe(350);expect(job.status).toBe("Ready");expect(repairDeliveryError(next,450,"UPI")).not.toBeNull();});
 it("requires actual mode for positive balance; fully prepaid ticket needs no invented payment",()=>{expect(repairDeliveryError(job,450,"")).not.toBeNull();expect(repairDeliveryError(job,50,"Cash")).not.toBeNull();expect(repairMoneyValid(1.001)).toBe(false);expect(completeRepairDelivery(job,100,"","2026-12-09","2026-12-09T12:00:00Z","").deliveryPaymentMethod).toBeUndefined();});
+it("rejects impossible or backdated delivery dates",()=>{
+ for(const date of ["2026-02-30","2026-12-01"])expect(()=>completeRepairDelivery({...job,receivedDate:"2026-12-08"},450,"UPI",date,"2026-12-09T12:00:00Z","")).toThrow();
+});

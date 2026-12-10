@@ -123,7 +123,8 @@ import { syncPinFromServer, verifyPin, setMyPin, hasPinConfigured, isBiometricEn
 import { biometricCheck, authenticateBiometric, getMyStaffAccessPolicy } from "./services/phase6";
 import { MOBILE_LOCK_SERVICES } from "./utils/mobileLockServices";
 import { supabase, getCurrentProfile, isCloudConfigured } from "./services/supabaseClient";
-import { enqueueScopedCustomerPayment,enqueueScopedSupplierPayment,wakeScopedPaymentQueue,deviceId, loadCloudState, saveCloudState, queueOfflineOperation, flushOfflineQueue, persistLocalState, startConnectivitySync, fetchLiveStock, subscribeToLiveStock, fetchLiveCatalog, subscribeToLiveCatalog, fetchFullBackup, type LiveCatalogEntry } from "./services/repository";
+import {requireReceiptReference} from "./utils/saleConfirmation";
+import { enqueueScopedCheckout,enqueueScopedCustomerPayment,enqueueScopedSupplierPayment,wakeScopedPaymentQueue,deviceId, loadCloudState, saveCloudState, flushOfflineQueue, persistLocalState, startConnectivitySync, fetchLiveStock, subscribeToLiveStock, fetchLiveCatalog, subscribeToLiveCatalog, fetchFullBackup, type LiveCatalogEntry } from "./services/repository";
 import { backfillLegacyProductPhotos, deleteProductPhotoByUrl, cleanupStaleOutOfStockPhotos } from "./services/photoStorage";
 import {applyProductPhotoMigration,clearConfirmedDeletedPhotos} from "./utils/productPhotoIntegrity";
 import {readScopedSnapshot,writeScopedSnapshot} from "./services/scopedSnapshotCache";
@@ -1346,10 +1347,15 @@ export default function App() {
         const rows=scopedQueueRows(await sqliteList(),scope);
         const pending=pendingSaleCaps(rows,deviceId);
         if(!current()||epoch!==stockEpoch.current)return;
-        if(!navigator.onLine){
-          const view=stockViewRef.current;
-          publishStock({...view,caps:combineStockCaps(view.caps,pending)});return;
+        // Pending reductions apply even when the network reports online but
+        // the authoritative catalog read times out or fails.
+        const view=stockViewRef.current;
+        const caps=combineStockCaps(view.caps,pending);
+        if(!sameState(caps,view.caps)){
+          const guarded={...view,caps};
+          publishStock(guarded);cacheScopedStock(guarded);
         }
+        if(!navigator.onLine)return;
         const fresh=await fetchLiveStock(scope.storeId);
         if(!current()||epoch!==stockEpoch.current)return;
         const next=reconcileStockRead(stockViewRef.current,fresh,pending,stockScope);
@@ -2453,7 +2459,7 @@ export default function App() {
           p_idempotency_key: idempotencyKey,
         });
         if (reserveError) throw reserveError;
-        invoiceNo = String(reservedInvoice);
+        invoiceNo = requireReceiptReference(reservedInvoice);
 
         // Local products only ever carry a client-generated id (e.g. "p_<uuid>")
         // — atomic_complete_sale needs a real row in public.products. Resolve
@@ -2475,7 +2481,7 @@ export default function App() {
             p_min_stock: i.minStock,
           });
           if (resolveError) throw resolveError;
-          return { product_id: realId, quantity: i.qty, unit_price: i.price, selected_imeis:i.selectedImeis??[], is_gift: i.isGift ?? false, warranty_enabled: i.warrantyEnabled, warranty_months: i.warrantyMonths, warranty_start: i.warrantyStart ?? null, warranty_end: i.warrantyEnd ?? null };
+          return { product_id: requireReceiptReference(realId), quantity: i.qty, unit_price: i.price, selected_imeis:i.selectedImeis??[], is_gift: i.isGift ?? false, warranty_enabled: i.warrantyEnabled, warranty_months: i.warrantyMonths, warranty_start: i.warrantyStart ?? null, warranty_end: i.warrantyEnd ?? null };
         }));
 
         const { data: atomicSaleId, error: atomicError } = await supabase.rpc(officialWhatsApp?"atomic_complete_sale_v3":"atomic_complete_sale_v2", {
@@ -2495,6 +2501,7 @@ export default function App() {
           ...(officialWhatsApp?{p_whatsapp_consent:true}:{}),
         });
         if (atomicError) throw atomicError;
+        requireReceiptReference(atomicSaleId);
         if (atomicSaleId) {showToast("Sale synced", "green");if(officialWhatsApp)void supabase.functions.invoke("whatsapp-invoice-worker",{body:{trigger:"checkout"}}).catch(()=>{});}
       } catch (e: any) {
         const msg = String(e?.message || e || "");
@@ -2505,7 +2512,7 @@ export default function App() {
         }
         console.warn("Cloud sale unavailable; queuing offline transaction", e);
         try {
-          await queueOfflineOperation("sale", "sales", { invoiceNo, items: saleItems, total, payment: isFinanceMode ? `Finance (${financeForm.company})` : paymentMode, customer: customerData, discount: cartDiscount, taxAmount, amountPaid, dueAmount, financeLoanAmount: financeDetails?.loanAmount ?? null, financeNetReceivable: financeDetails?.netBankReceivable ?? null, whatsappConsent:officialWhatsApp }, idempotencyKey);
+          await enqueueScopedCheckout({storeId:cloudProfile.store_id,profileId:cloudProfile.id},"sale", { invoiceNo, items: saleItems, total, payment: isFinanceMode ? `Finance (${financeForm.company})` : paymentMode, customer: customerData, discount: cartDiscount, taxAmount, amountPaid, dueAmount, financeLoanAmount: financeDetails?.loanAmount ?? null, financeNetReceivable: financeDetails?.netBankReceivable ?? null, whatsappConsent:officialWhatsApp }, idempotencyKey);
         } catch (queueError) {
           showToast("Sale could not be safely queued. Please retry.", "red");
           return;
@@ -2550,9 +2557,9 @@ export default function App() {
     // Only enqueue customer metadata after sale commit or safe offline queueing.
     if(customerId&&!db.customers.some(c=>c.id===customerId)){
       const cust=workingDb.customers.find(c=>c.id===customerId);
-      if(cust)void queueOfflineOperation("customer","customers",{kind:"upsert",customer:{id:cust.id,name:cust.name,phone:cust.phone,address:cust.address,openingDue:dueAmount}}).catch(()=>{});
+      if(cust&&cloudProfile?.store_id)void enqueueScopedCheckout({storeId:cloudProfile.store_id,profileId:cloudProfile.id},"customer",{kind:"upsert",customer:{id:cust.id,name:cust.name,phone:cust.phone,address:cust.address,openingDue:dueAmount}},crypto.randomUUID()).catch(()=>showToast("Check customer sync. Sale recorded but the customer update could not be queued.","amber"));
     }
-    if(stockScope&&stockViewRef.current.scope===stockScope){stockEpoch.current++;publishStock({...stockViewRef.current,caps:combineStockCaps(stockViewRef.current.caps,saleCaps)});}
+    if(stockScope&&stockViewRef.current.scope===stockScope){stockEpoch.current++;const guarded={...stockViewRef.current,caps:combineStockCaps(stockViewRef.current.caps,saleCaps)};publishStock(guarded);cacheScopedStock(guarded);}
     // A cloud response may arrive while checkout awaits the atomic RPC. Never
     // overwrite unrelated changes with the pre-checkout clone.
     const mergedCheckout=mergeStoreState(checkoutBase,workingDb,dbRef.current);
@@ -6277,7 +6284,7 @@ export default function App() {
         />
       )}
 
-      {isPurchaseBillReviewOpen && ownerMode && !isStaffIdentity && <PurchaseBillReviewModal key={cloudProfile?.id||"local"} connected={!!cloudProfile?.store_id&&["owner","manager"].includes(cloudProfile?.role)} storeId={cloudProfile?.store_id||""} products={db.products} onClose={()=>setIsPurchaseBillReviewOpen(false)} onPosted={async()=>{const scope=cloudBaseRef.current;if(!scope)return false;const fresh=await loadCloudState();if(!fresh?.state||fresh.storeId!==scope.storeId||!scopeMatches(cloudBaseRef.current,scope))return false;await acceptRemoteState(fresh.state,fresh.version,scope.profileId,scope.storeId);return (cloudBaseRef.current?.version||0)>=fresh.version;}}/>}
+      {isPurchaseBillReviewOpen && ownerMode && !isStaffIdentity && <PurchaseBillReviewModal key={cloudProfile?.id||"local"} connected={!!cloudProfile?.store_id&&["owner","manager"].includes(cloudProfile?.role)} storeId={cloudProfile?.store_id||""} products={db.products} purchases={db.purchases} onClose={()=>setIsPurchaseBillReviewOpen(false)} onPosted={async()=>{const scope=cloudBaseRef.current;if(!scope)return false;const fresh=await loadCloudState();if(!fresh?.state||fresh.storeId!==scope.storeId||!scopeMatches(cloudBaseRef.current,scope))return false;await acceptRemoteState(fresh.state,fresh.version,scope.profileId,scope.storeId);return (cloudBaseRef.current?.version||0)>=fresh.version;}}/>}
       <EditProductModal
         isOpen={isEditProductOpen}
         product={editingProduct}
@@ -6338,6 +6345,7 @@ export default function App() {
       {isInvoiceViewerOpen && (
         <InvoiceViewerModal
           db={db}
+          storeId={cloudProfile?.store_id}
           sale={viewingSale}
           creditNote={viewingCreditNote}
           exchange={viewingExchange}

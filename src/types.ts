@@ -724,6 +724,7 @@ export interface StaffAttendanceRecord {
   counterRole?: "Main Counter / Billing" | "Repair & Service" | "Accessories Desk" | "Cyber & Xerox";
   gallaOpeningVerified?: number;
   gallaClosingHandover?: number;
+  staffHandoverNote?: string;
   notes?: string;
   verifiedByOwner?: boolean;
 }

@@ -1,3 +1,4 @@
+import {validDay} from "./businessPeriod";
 import type {RepairJob} from "../types";
 export const REPAIR_STAGES:readonly RepairJob["status"][]=["Received","In Progress","Ready","Delivered","Cancelled / Returned"];
 export function appendRepairStatus(job:RepairJob,next:RepairJob["status"],at:string):RepairJob["statusHistory"]{
@@ -17,6 +18,6 @@ export function repairDeliveryError(job:RepairJob,charge:number,method:string):s
 }
 export function completeRepairDelivery(job:RepairJob,charge:number,method:string,date:string,at:string,notes:string):RepairJob{
  const error=repairDeliveryError(job,charge,method);if(error)throw Error(error);
- if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(Date.parse(at)))throw Error("Invalid delivery date.");
+ if(!validDay(date)||(job.receivedDate&&(!validDay(job.receivedDate)||date<job.receivedDate))||!Number.isFinite(Date.parse(at)))throw Error("Invalid delivery date.");
  return {...job,status:"Delivered",statusHistory:appendRepairStatus(job,"Delivered",at),deliveredDate:date,finalCharge:charge,deliveryPaymentMethod:Math.round((charge-job.advance)*100)>0?method:undefined,deliveryNotes:notes.trim(),laborProfit:Math.round((charge-(job.partsCostTotal||0)-(job.otherCost||0))*100)/100};
 }

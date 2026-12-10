@@ -1,11 +1,13 @@
 import type {StaffAttendanceRecord,StaffIncentiveRecord} from "../types";
 import {validMoney} from "./counterValidation";
 export const optionalCash=(raw:string):number|undefined=>{const s=raw.trim();if(!s)return undefined;if(!/^\d+(?:\.\d{1,2})?$/.test(s)||!validMoney(Number(s)))throw Error("Enter a non-negative cash amount with at most two decimals.");return Number(s);};
-export function closeAttendance(records:StaffAttendanceRecord[],id:string,cash:string,time:string,notes:string){
+export function closeAttendance(records:StaffAttendanceRecord[],id:string,cash:string,time:string,notes:string,owner=false){
  const r=records.find(x=>x.id===id);
  if(!r||r.voidedAt||r.outTime||r.status!=="Present")throw Error("This shift is not active. Refresh the register.");
+ if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)||time<r.inTime)throw Error("Check the shift closing time.");
+ if(notes.trim().length>1000)throw Error("Handover note must fit in 1000 characters.");
  const amount=optionalCash(cash);
- return records.map(x=>x.id===id?{...x,outTime:time,status:"Handover Completed" as const,gallaClosingHandover:amount,notes:notes.trim()?[x.notes,"Out: "+notes.trim()].filter(Boolean).join(" | "):x.notes}:x);
+ return records.map(x=>x.id===id?{...x,outTime:time,status:"Handover Completed" as const,gallaClosingHandover:amount,staffHandoverNote:notes.trim()||undefined,verifiedByOwner:owner}:x);
 }
 export function canStartShift(records:StaffAttendanceRecord[],staffId:string,staffName:string,today:string){
  return !records.some(x=>!x.voidedAt&&(x.staffId?x.staffId===staffId:x.staffName===staffName)&&((!x.outTime&&x.status==="Present")||(x.date===today&&["Leave","Half-Day"].includes(x.status))));

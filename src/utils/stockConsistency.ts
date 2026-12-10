@@ -56,10 +56,10 @@ export function readScopedStock(scope:string):StockView{
  try{
   const value=JSON.parse(localStorage.getItem("dsmdh-confirmed-stock-v1:"+scope)||"null");
   if(value?.scope!==scope||!value.stock||typeof value.stock!=="object"||Array.isArray(value.stock))return emptyStockView(scope);
-  return {scope,stock:Object.fromEntries(Object.entries(value.stock).filter(([,v])=>valid(v))) as QtyMap,caps:{},missing:Array.isArray(value.missing)?value.missing.filter((k:unknown)=>typeof k==="string"):[]};
+  return {scope,stock:Object.fromEntries(Object.entries(value.stock).filter(([,v])=>valid(v))) as QtyMap,caps:value.caps&&typeof value.caps==="object"&&!Array.isArray(value.caps)?Object.fromEntries(Object.entries(value.caps).filter(([,v])=>valid(v))) as QtyMap:{},missing:Array.isArray(value.missing)?value.missing.filter((k:unknown)=>typeof k==="string"):[]};
  }catch{return emptyStockView(scope);}
 }
 export function cacheScopedStock(view:StockView){
  if(!view.scope)return;
- try{localStorage.setItem("dsmdh-confirmed-stock-v1:"+view.scope,JSON.stringify({scope:view.scope,stock:view.stock,missing:view.missing}));}catch{/* durable queue and existing scoped cache remain authoritative offline */}
+ try{localStorage.setItem("dsmdh-confirmed-stock-v1:"+view.scope,JSON.stringify({scope:view.scope,stock:view.stock,caps:view.caps,missing:view.missing}));}catch{/* durable queue and existing scoped cache remain authoritative offline */}
 }

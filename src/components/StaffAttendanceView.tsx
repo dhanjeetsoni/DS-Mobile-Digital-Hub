@@ -69,7 +69,7 @@ export const StaffAttendanceView: React.FC<StaffAttendanceViewProps> = ({
    setOpeningGallaCash("");setShiftNotes("");showToast("Shift recorded locally; check sync status.","green");}catch(e){showToast(e instanceof Error?e.message:"Unable to record shift","red");}
   };
   const handlePunchOut=(id:string,cash:string)=>{
-   try{onUpdateDb(prev=>{const records=prev.staffAttendance||[];const r=records.find(x=>x.id===id);if(!r||(!ownerTools&&r.staffId!==currentUserId))throw Error("Not authorized");if(r.date!==today)throw Error("Prior-day open shift needs owner correction; do not invent a closing time.");return {...prev,staffAttendance:closeAttendance(records,id,cash,nowTimeStr(),shiftNotes)};});setShiftNotes("");showToast("Handover recorded locally; check sync status.","green");}catch(e){showToast(e instanceof Error?e.message:"Handover failed","red");}
+   try{onUpdateDb(prev=>{const records=prev.staffAttendance||[];const r=records.find(x=>x.id===id);if(!r||(!ownerTools&&r.staffId!==currentUserId))throw Error("Not authorized");if(r.date!==today)throw Error("Prior-day open shift needs owner correction; do not invent a closing time.");return {...prev,staffAttendance:closeAttendance(records,id,cash,nowTimeStr(),shiftNotes,ownerTools)};});setShiftNotes("");showToast("Handover recorded locally; check sync status.","green");}catch(e){showToast(e instanceof Error?e.message:"Handover failed","red");}
   };
   const handleMarkStatus=(staff:string,status:"Leave"|"Half-Day")=>{
    if(!ownerTools||!selected||staff!==selected.id)return;
@@ -148,7 +148,7 @@ export const StaffAttendanceView: React.FC<StaffAttendanceViewProps> = ({
               <label>Shift Notes</label>
               <input
                 placeholder="e.g. On-time, opening shop key with Suresh"
-                value={shiftNotes}
+                maxLength={1000} value={shiftNotes}
                 onChange={(e) => setShiftNotes(e.target.value)}
               />
             </div>
@@ -230,6 +230,7 @@ export const StaffAttendanceView: React.FC<StaffAttendanceViewProps> = ({
                           {rec.gallaClosingHandover !== undefined && ` • Handover Galla: ${inr(rec.gallaClosingHandover)}`}
                         </div>
 
+                        {rec.staffHandoverNote && <div className="hint">Handover · {rec.staffHandoverNote}</div>}
                         {rec.notes && (
                           <div style={{ fontSize: "11px", color: "var(--ink-soft)", marginTop: "2px", fontStyle: "italic" }}>
                             "{rec.notes}"
@@ -243,7 +244,7 @@ export const StaffAttendanceView: React.FC<StaffAttendanceViewProps> = ({
                             className="btn sm primary"
                             style={{ fontSize: "12px", padding: "4px 10px" }}
                             onClick={() => {
-                              const cash = prompt("Enter Closing Handover Cash in Galla (₹):", "0");
+                              const cash = prompt("Enter Closing Handover Cash in Galla (₹), blank if unknown:", "");
                               if (cash !== null) {
                                 handlePunchOut(rec.id,cash);
                               }
@@ -330,7 +331,7 @@ export const StaffAttendanceView: React.FC<StaffAttendanceViewProps> = ({
                         {r.voidedAt?"Voided":r.status}
                       </span>
                     </td>
-                    <td className="hint" style={{ fontSize: "11.5px" }}>{r.notes || "—"}{r.voidedAt?" | Void: "+r.voidReason:""}</td>
+                    <td className="hint" style={{ fontSize: "11.5px" }}>{r.notes || "—"}{r.staffHandoverNote && " | Handover: "+r.staffHandoverNote}{r.voidedAt?" | Void: "+r.voidReason:""}</td>
                   </tr>
                 ))}
               </tbody>

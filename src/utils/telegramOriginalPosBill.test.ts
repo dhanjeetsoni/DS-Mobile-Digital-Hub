@@ -5,5 +5,7 @@ it("prints the original four split amounts and rejects a corrupted collected tot
  const bill={schema:"pos-v1",reference:"QA",payment:"Split Payment",paid:60,due:40,total:100,
    splitPayments:{cash:10.25,upi:20.05,card:29.7,credit:40},items:[{name:"Service",quantity:1,unitPrice:100}]};
  expect(formatOriginalPosBill(bill,clean)?.lines).toEqual(expect.arrayContaining(["Cash: INR 10.25","UPI: INR 20.05","Card: INR 29.7","Credit: INR 40"]));
+ expect(formatOriginalPosBill(bill,clean)?.lines[0]).toBe("JAI AMBEY MOBILES & ELECTRONICS");
+ expect(formatOriginalPosBill(bill,clean,"QA shop")?.lines[0]).toBe("QA shop");
  expect(formatOriginalPosBill({...bill,paid:50},clean)).toBeNull();
 });

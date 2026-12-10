@@ -1,5 +1,5 @@
 import {formatOriginalPosBill} from "./pos-bill.ts";
-import {formatServiceBill,telegramFailure} from "./delivery-contract.ts";
+import {DEFAULT_RECEIPT_SHOP,formatServiceBill,telegramFailure} from "./delivery-contract.ts";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import {createClient} from "npm:@supabase/supabase-js@2";
 const cors={"Access-Control-Allow-Origin":"*","Access-Control-Allow-Headers":"authorization, x-client-info, apikey, content-type, x-cron-secret","Access-Control-Allow-Methods":"POST, OPTIONS"};
@@ -23,6 +23,7 @@ Deno.serve(async(req)=>{
  const staleAt=new Date(Date.now()-10*60_000).toISOString();let stale=admin.from("telegram_outbox").update({status:"failed",last_error:"DELIVERY_REVIEW_REQUIRED: interrupted send; confirm delivery before retry"}).eq("status","sending").or(`claimed_at.lt.${staleAt},and(claimed_at.is.null,created_at.lt.${staleAt})`);if(store)stale=stale.eq("store_id",store);if((await stale).error)throw Error("Queue recovery failed");
  let q=admin.from("telegram_outbox").select("id,chat_id,message,attempts,sale_id,invoice_id,store_id,telegram_message_id,telegram_document_id,bill_source_key,bill_payload").eq("status","pending").lte("next_attempt_at",new Date().toISOString()).order("created_at",{ascending:true}).limit(cron?30:10);if(store)q=q.eq("store_id",store);
  const {data:rows,error}=await q;if(error)throw Error("Queue query failed");let sent=0,failed=0,waiting=0;
+ const storeNames = new Map<string, string>();
  for(const row of rows||[]){const bill=!!(row.sale_id||row.bill_payload||row.bill_source_key);const attempts=Number(row.attempts||0)+1;
  const claim=await admin.from("telegram_outbox").update({status:"sending",claimed_at:new Date().toISOString(),attempts}).eq("id",row.id).eq("status","pending").eq("attempts",row.attempts).select("id").maybeSingle();if(claim.error){failed++;continue;}if(!claim.data)continue;
  const checkpoint=async(values:Record<string,unknown>)=>{const result=await admin.from("telegram_outbox").update(values).eq("id",row.id).eq("status","sending").eq("attempts",attempts).select("id").maybeSingle();if(result.error||!result.data)throw new DeliveryError("DELIVERY_REVIEW_REQUIRED: delivery claim/checkpoint lost",0,true);};
@@ -32,15 +33,22 @@ Deno.serve(async(req)=>{
  if(!ownerChat){waiting++;await checkpoint({status:"pending",claimed_at:null,last_error:"OWNER_TELEGRAM_NOT_CONNECTED",next_attempt_at:new Date(Date.now()+120000).toISOString(),attempts:row.attempts});continue;}
  if((textId||documentId)&&chat!==ownerChat)throw new DeliveryError("DELIVERY_REVIEW_REQUIRED: owner connection changed during delivery",0,true);
  chat=ownerChat;await checkpoint({chat_id:chat});
- if(row.sale_id&&row.bill_payload?.schema==="pos-v1"){const frozen=formatOriginalPosBill(row.bill_payload,clean);if(!frozen)throw new DeliveryError("DELIVERY_REVIEW_REQUIRED: invalid original POS snapshot",0,true);reference=frozen.reference;lines=frozen.lines;
+ let shopName = storeNames.get(row.store_id);
+ if (!shopName) {
+  const {data:shop,error:shopError} = await admin.from("store_state").select("name:state->settings->>shopName").eq("store_id",row.store_id).maybeSingle();
+  if (shopError) throw Error("Receipt shop lookup failed");
+  shopName = clean(shop?.name || DEFAULT_RECEIPT_SHOP).slice(0,150) || DEFAULT_RECEIPT_SHOP;
+  storeNames.set(row.store_id,shopName);
+ }
+ if(row.sale_id&&row.bill_payload?.schema==="pos-v1"){const frozen=formatOriginalPosBill(row.bill_payload,clean,shopName);if(!frozen)throw new DeliveryError("DELIVERY_REVIEW_REQUIRED: invalid original POS snapshot",0,true);reference=frozen.reference;lines=frozen.lines;
  }else if(row.sale_id){
  const {data:s,error:se}=await admin.from("sales").select("invoice_no,customer_name,customer_phone,payment_method,total,subtotal,discount,tax,amount_paid,due_amount,created_at,created_by,status,finance_loan_amount,finance_net_receivable").eq("id",row.sale_id).eq("store_id",row.store_id).maybeSingle();if(se||!s)throw new DeliveryError("DELIVERY_REVIEW_REQUIRED: sale source missing",0,true);
  const {data:items,error:ie}=await admin.from("sale_items").select("quantity,unit_price,service_name,is_gift,products(model,brand)").eq("sale_id",row.sale_id).order("id").limit(1001);if(ie||!items||!items.length||items.length>1000)throw new DeliveryError("DELIVERY_REVIEW_REQUIRED: incomplete or oversized invoice items",0,true);
  const {data:actor}=s.created_by?await admin.from("profiles").select("full_name,staff_name").eq("id",s.created_by).eq("store_id",row.store_id).maybeSingle():{data:null};reference=clean(s.invoice_no);
  const date=new Date(s.created_at).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"});
- lines=["DS MOBILE & DIGITAL HUB","Invoice: "+reference,"Date (IST): "+date,"Sold by: "+clean(actor?.staff_name||actor?.full_name||"Staff"),"Customer: "+clean(s.customer_name||"Walk-in"),"Phone: "+clean(s.customer_phone),"Payment: "+clean(s.payment_method),"Status: "+clean(s.status),"Items:",...items.map((i:any)=>clean(i.service_name||i.products?.model||i.products?.brand||"Item")+" x "+i.quantity+" @ INR "+i.unit_price+(i.is_gift?" (gift)":"")),"Subtotal: INR "+s.subtotal,"Discount: INR "+s.discount,"Tax: INR "+s.tax,"Total: INR "+s.total,"Paid: "+(s.amount_paid==null?"Not recorded":"INR "+s.amount_paid),"Due: "+(s.due_amount==null?"Not recorded":"INR "+s.due_amount)];
+ lines=[shopName,"Invoice: "+reference,"Date (IST): "+date,"Sold by: "+clean(actor?.staff_name||actor?.full_name||"Staff"),"Customer: "+clean(s.customer_name||"Walk-in"),"Phone: "+clean(s.customer_phone),"Payment: "+clean(s.payment_method),"Status: "+clean(s.status),"Items:",...items.map((i:any)=>clean(i.service_name||i.products?.model||i.products?.brand||"Item")+" x "+i.quantity+" @ INR "+i.unit_price+(i.is_gift?" (gift)":"")),"Subtotal: INR "+s.subtotal,"Discount: INR "+s.discount,"Tax: INR "+s.tax,"Total: INR "+s.total,"Paid: "+(s.amount_paid==null?"Not recorded":"INR "+s.amount_paid),"Due: "+(s.due_amount==null?"Not recorded":"INR "+s.due_amount)];
  if(s.finance_loan_amount!=null)lines.push("Finance loan: INR "+s.finance_loan_amount);
- }else{const frozen=formatServiceBill(row.bill_payload,clean);if(!frozen)throw new DeliveryError("DELIVERY_REVIEW_REQUIRED: invalid service bill data",0,true);reference=frozen.reference;lines=frozen.lines;}
+ }else{const frozen=formatServiceBill(row.bill_payload,clean,shopName);if(!frozen)throw new DeliveryError("DELIVERY_REVIEW_REQUIRED: invalid service bill data",0,true);reference=frozen.reference;lines=frozen.lines;}
  text=lines.join("\n");if(text.length>3800)text=lines.slice(0,8).join("\n")+"\nSee attached complete bill PDF.\n"+lines.slice(-5).join("\n");text=text.slice(0,4000);
  }
  if(!chat)throw new DeliveryError("No destination configured",120);

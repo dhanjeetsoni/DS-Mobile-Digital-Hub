@@ -1,4 +1,4 @@
--- Run against an isolated staging database after 20261210093000_scope_staff_attendance.sql.
+-- Run against an isolated staging database after 20261210162659_scope_staff_attendance.sql.
 -- Pure synthetic JSON only; never writes store_state.
 do $test$
 declare

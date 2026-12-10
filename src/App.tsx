@@ -21,7 +21,7 @@ import { createNaturalMatcher } from "./utils/naturalSearch";
 import { recentCounterProducts } from "./utils/quickCounter";
 import {favoriteRows} from "./utils/scopedFavorites";
 import {useScopedFavorites} from "./hooks/useScopedFavorites";
-import {appendRepairStatus,REPAIR_STAGES,REPAIR_PAYMENT_METHODS,repairMoneyValid,repairPaymentMethodValid,repairDeliveryError,completeRepairDelivery} from "./utils/repairProgress";
+import {appendRepairStatus,REPAIR_STAGES,REPAIR_PAYMENT_METHODS,repairMoneyValid,repairPaymentMethodValid,repairDeliveryError,completeRepairDelivery,editRepairEstimate} from "./utils/repairProgress";
 import {applyRepaymentDraft,type RepaymentInput,type RepaymentResult} from "./utils/repaymentDraft";
 import {supplierPaymentIssue,supplierBalanceAfterPayment} from "./utils/supplierPaymentGuard";
 import {preferExactCatalogMatches} from "./utils/catalogIdentitySearch";
@@ -2817,38 +2817,24 @@ export default function App() {
     }
 
     if(!repairMoneyValid(jobForm.estCost)||!repairMoneyValid(jobForm.advance)||!repairMoneyValid(jobForm.otherCost)|| (jobForm.advance>0&&!repairPaymentMethodValid(jobForm.advancePaymentMethod))){showToast("Enter valid amounts and actual advance payment mode.","red");return;}
-    const jobNo = `${db.settings.jobPrefix || "JOB"}-${String(db.jobSeq || 1).padStart(4, "0")}`;
-    db.jobSeq = (db.jobSeq || 1) + 1;
-
-    let partsDeducted: any[] = [];
+    const updated = structuredClone(dbRef.current);
+    const jobNo = `${updated.settings.jobPrefix || "JOB"}-${String(updated.jobSeq || 1).padStart(4, "0")}`;
+    const partsDeducted: NonNullable<RepairJob["sparePartsDeducted"]> = [];
     let partsCost = 0;
-
-    // If spare part is selected, auto-deduct from stock.
-    // BUG FIX: this used to call consumeFIFO() directly on the live `db` with no
-    // try/catch. If a batch/stock drift made FIFO throw, it threw after already
-    // decrementing some batches' remainingQty in place (db is mutated by reference),
-    // AND as an unhandled exception inside a form submit handler — silently
-    // corrupting stock batches while also failing to create the job ticket.
-    // The sale checkout path already guards this the same way; repairs did not.
     if (jobForm.selectedSparePartId) {
-      const spare = db.products.find((p) => p.id === jobForm.selectedSparePartId);
-      if (spare && spare.stock > 0) {
-        try {
-          const used=consumeFIFO(db, spare.id, 1);
-          spare.stock -= 1;
-          partsCost = fifoCostTotal(used);
-          partsDeducted.push({
-            productId: spare.id,
-            name: spare.name,
-            qty: 1,
-            costPrice: partsCost,
-            sellingRate: spare.sellingPrice,
-          });
-        } catch (error) {
-          console.error("Spare part FIFO deduction failed", error);
-          showToast("Spare part stock batches are inconsistent — job ticket created without auto-deducting the part. Please adjust stock manually.", "amber");
-        }
+      const spare = updated.products.find(p => p.id === jobForm.selectedSparePartId);
+      if (!spare || spare.reviewStatus === "pending_review" || !Number.isFinite(spare.stock) || spare.stock < 1) {
+        showToast("Selected spare is unavailable. Check stock or remove the part from the ticket.", "red");
+        return;
       }
+      try {
+        partsCost = fifoCostTotal(consumeFIFO(updated, spare.id, 1));
+      } catch {
+        showToast("Selected spare could not be deducted. Reconcile its FIFO batches or remove the part from the ticket.", "red");
+        return;
+      }
+      spare.stock = round2(spare.stock - 1);
+      partsDeducted.push({productId: spare.id, name: spare.name, qty: 1, costPrice: partsCost, sellingRate: spare.sellingPrice});
     }
 
     const newJob: RepairJob = {
@@ -2871,11 +2857,12 @@ export default function App() {
       // flashing charge — that isn't an inventory spare part. Optional;
       // defaults to 0 same as before this field existed.
       otherCost: ownerMode ? Number(jobForm.otherCost) || 0 : 0,
-      laborProfit: Math.max(0, (Number(jobForm.estCost) || 0) - partsCost - (ownerMode ? Number(jobForm.otherCost) || 0 : 0)),
+      laborProfit: round2(jobForm.estCost - partsCost - (ownerMode ? jobForm.otherCost : 0)),
     };
 
-    db.jobs.push(newJob);
-    saveState({ ...db });
+    updated.jobSeq = (updated.jobSeq || 1) + 1;
+    updated.jobs.push(newJob);
+    saveState(updated);
     setIsJobModalOpen(false);
     setJobAiDiagnosis({ loading: false, text: "", error: "" });
     setJobForm({
@@ -2905,27 +2892,28 @@ export default function App() {
   };
 
   const saveJobCostEdit = () => {
-    const j = db.jobs.find((x) => x.id === editingJobCostId);
-    if (!j) return;
-    const partsCost = j.partsCostTotal || 0;
-    j.estCost = Math.max(0, Number(jobCostDraft.estCost) || 0);
-    j.otherCost = Math.max(0, Number(jobCostDraft.otherCost) || 0);
-    j.laborProfit = Math.max(0, j.estCost - partsCost - j.otherCost);
-    j.costEditedAt = new Date().toISOString();
-    saveState({ ...db });
-    setEditingJobCostId(null);
-    showToast(`${j.jobNo} cost updated — profit ${inr(j.laborProfit)}`, "green");
+    const latest = dbRef.current;
+    const job = latest.jobs.find(x => x.id === editingJobCostId);
+    if (!ownerMode || isStaffIdentity || !job) return;
+    try {
+      const edited = editRepairEstimate(job, jobCostDraft.estCost, jobCostDraft.otherCost, new Date().toISOString());
+      saveState({...latest, jobs: latest.jobs.map(x => x.id === job.id ? edited : x)});
+      setEditingJobCostId(null);
+      showToast(`${job.jobNo} cost updated. Estimated profit ${inr(edited.laborProfit!)}`, "green");
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Unable to edit repair cost.", "red");
+    }
   };
 
   const handleUpdateJobStatus = (jobId: string, newStatus: any) => {
-    const j = db.jobs.find((x) => x.id === jobId);
+    const latest = dbRef.current;
+    const j = latest.jobs.find(x => x.id === jobId);
     if (!j) return;
     if(!REPAIR_STAGES.includes(newStatus)||j.status===newStatus)return;
     if(j.status==="Delivered"||j.deliveredDate){showToast("Delivered ticket is financially closed. Create a new ticket for further work.","amber");return;}
     if(newStatus==="Delivered"){setRepairDeliveryDraft({jobId:j.id,charge:String(j.estCost||0),method:"",notes:""});return;}
-    j.statusHistory=appendRepairStatus(j,newStatus,new Date().toISOString());
-    j.status = newStatus;
-    saveState({ ...db });
+    const updated = {...j, status: newStatus, statusHistory: appendRepairStatus(j,newStatus,new Date().toISOString())};
+    saveState({...latest, jobs: latest.jobs.map(x => x.id === jobId ? updated : x)});
     showToast(`Job ${j.jobNo} updated to ${newStatus}`, "green");
   };
 
@@ -4671,7 +4659,7 @@ export default function App() {
                     <div style={{ fontSize: "12.5px", marginTop: "4px" }}>{j.issue}</div>
                     <div className="hint" style={{ marginTop: "6px" }}>
                       Est: {inr(j.estCost)} • Advance: {inr(j.advance)} {j.advance>0?`(${j.advancePaymentMethod||"mode unverified"})`:""}
-                      {j.deliveredDate&&<div>Final: {inr(j.finalCharge??j.estCost)} • Balance: {j.deliveryPaymentMethod||"No mode recorded"}</div>}
+                      {j.deliveredDate&&<div>Final charge: {j.finalCharge==null?"Awaiting verification":inr(j.finalCharge)}{j.finalCharge!=null&&j.finalCharge>=j.advance&&<> • Balance: {inr(round2(j.finalCharge-j.advance))} {j.deliveryPaymentMethod}</>}</div>}
                     </div>
                     {ownerMode && (
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "6px" }}>
@@ -4682,6 +4670,7 @@ export default function App() {
                         <button
                           className="btn sm ghost"
                           type="button"
+                          disabled={j.status==="Delivered" || !!j.deliveredDate}
                           onClick={() => openJobCostEditor(j)}
                           title="Charge / cost edit karein"
                           style={{ display: "flex", alignItems: "center", gap: "4px" }}
@@ -6908,7 +6897,7 @@ export default function App() {
                       .filter((p) => p.isSparePart || p.category.includes("Repair"))
                       .map((sp) => (
                         <option key={sp.id} value={sp.id}>
-                          {sp.name} (Stock: {sp.stock}) - Cost: {inr(sp.purchasePrice)}
+                          {sp.name} (Stock: {sp.stock}) {ownerMode && !isStaffIdentity && sp.purchasePrice!=null ? "· Cost " + inr(sp.purchasePrice) : ""}
                         </option>
                       ))}
                   </select>
@@ -6916,7 +6905,7 @@ export default function App() {
                 <div className="field">
                   <label>Estimated Total Charge (₹)</label>
                   <input
-                    type="number"
+                    type="number" step="0.01"
                     min="0"
                     value={jobForm.estCost || ""}
                     onChange={(e) => setJobForm({ ...jobForm, estCost: Number(e.target.value) })}
@@ -6926,7 +6915,7 @@ export default function App() {
                 <div className="field">
                   <label>Advance Received (₹)</label>
                   <input
-                    type="number"
+                    type="number" step="0.01"
                     min="0"
                     value={jobForm.advance || ""}
                     onChange={(e) => setJobForm({ ...jobForm, advance: Number(e.target.value) })}
@@ -6938,7 +6927,7 @@ export default function App() {
                   <div className="field full" style={{ background: "var(--paper)", padding: "10px 12px", borderRadius: "8px" }}>
                     <label>💰 Actual Cost to Complete this Job (₹, Optional — Owner Only)</label>
                     <input
-                      type="number"
+                      type="number" step="0.01"
                       min="0"
                       value={jobForm.otherCost || ""}
                       onChange={(e) => setJobForm({ ...jobForm, otherCost: Number(e.target.value) })}
@@ -6962,7 +6951,7 @@ export default function App() {
       {editingJobCostId && ownerMode && (() => {
         const j = db.jobs.find((x) => x.id === editingJobCostId);
         if (!j) return null;
-        const previewProfit = Math.max(0, (Number(jobCostDraft.estCost) || 0) - (j.partsCostTotal || 0) - (Number(jobCostDraft.otherCost) || 0));
+        const previewProfit = round2(jobCostDraft.estCost - (j.partsCostTotal || 0) - jobCostDraft.otherCost);
         return (
           <div className="overlay show">
             <div className="modal">

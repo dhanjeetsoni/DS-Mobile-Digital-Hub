@@ -21,3 +21,10 @@ export function completeRepairDelivery(job:RepairJob,charge:number,method:string
  if(!validDay(date)||(job.receivedDate&&(!validDay(job.receivedDate)||date<job.receivedDate))||!Number.isFinite(Date.parse(at)))throw Error("Invalid delivery date.");
  return {...job,status:"Delivered",statusHistory:appendRepairStatus(job,"Delivered",at),deliveredDate:date,finalCharge:charge,deliveryPaymentMethod:Math.round((charge-job.advance)*100)>0?method:undefined,deliveryNotes:notes.trim(),laborProfit:Math.round((charge-(job.partsCostTotal||0)-(job.otherCost||0))*100)/100};
 }
+
+export function editRepairEstimate(job: RepairJob, estimate: number, otherCost: number, at: string): RepairJob {
+ if (job.status === "Delivered" || job.deliveredDate) throw Error("Delivered ticket is financially closed.");
+ if (!repairMoneyValid(estimate) || !repairMoneyValid(otherCost)) throw Error("Enter valid rupee amounts with at most two decimal places.");
+ return {...job, estCost: estimate, otherCost, costEditedAt: at,
+  laborProfit: Math.round((estimate - (job.partsCostTotal || 0) - otherCost) * 100) / 100};
+}

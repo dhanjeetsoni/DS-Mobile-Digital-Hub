@@ -1,3 +1,4 @@
+import {PartyAgeingPanel} from "./PartyAgeingPanel";
 import React, { useEffect, useMemo, useState } from "react";
 import {
   Search,
@@ -261,6 +262,7 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
 
   return (
     <div className="section">
+      <PartyAgeingPanel db={db} kind="customer"/>
       <div className="section-head">
         <div>
           <h2>👥 Customer Directory &amp; Khata Profiles</h2>

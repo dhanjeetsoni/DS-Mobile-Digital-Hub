@@ -1,3 +1,4 @@
+import {PartyAgeingPanel} from "./PartyAgeingPanel";
 import React, { useState } from "react";
 import { BookOpen, Plus, DollarSign, Search, CheckCircle2, Building, Phone, ArrowUpRight } from "lucide-react";
 import { Database, Supplier, SupplierPayment } from "../types";
@@ -116,6 +117,7 @@ export const SupplierKhataView: React.FC<SupplierKhataViewProps> = ({ db, onUpda
   return (
     <div>
       <SupplierComparisonPanel db={db}/>
+      <PartyAgeingPanel db={db} kind="supplier"/>
       <div className="grid cols-3" style={{ marginBottom: "16px" }}>
         <div className="card">
           <h3>Total Supplier Payables (Dena Baaki)</h3>

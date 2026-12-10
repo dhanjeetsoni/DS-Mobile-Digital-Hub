@@ -1,3 +1,4 @@
+import {InventoryFifoAuditPanel} from "./InventoryFifoAuditPanel";
 import {EstimateDocumentPanel} from "./EstimateDocumentPanel";
 import {GstReviewWorkbench} from "./GstReviewWorkbench";
 import {ProfitPlanningPanel} from "./ProfitPlanningPanel";
@@ -29,6 +30,7 @@ export const DailyReviewView:React.FC<{db:Database}>=({db})=>{
  <GstReviewWorkbench db={db}/>
  <ProfitPlanningPanel/>
  <EstimateDocumentPanel db={db}/>
+ <InventoryFifoAuditPanel db={db}/>
  <div className="jam-review-metrics">{cards.map(([name,v,desc])=><div className="card" key={name}><h3>{name}</h3><div className={"big "+(v<0?"red":"blue")}>{inr(v)}</div><p className="hint">{desc}</p></div>)}</div>
  {r.issues.length>0&&<div className="jam-review-warning"><strong>Needs verification · {r.issues.length} data exceptions</strong><ul>{r.issues.map(x=><li key={x}>{x}</li>)}</ul></div>}
  <div className="grid cols-2 jam-review-grid"><div className="card"><h3>Revenue &amp; profit bridge</h3><KV name="Gross POS sales" value={r.gross}/><KV name="Sales returns" value={-r.returnValue}/><KV name="Exchange adjustment" value={r.exchangeChange}/><KV name="Net POS sales" value={r.netSales}/><KV name="Cyber / Xerox revenue" value={r.serviceRevenue}/><KV name="Delivered repair revenue" value={r.repairRevenue}/><KV name="Recorded sales tax" value={-r.tax}/><KV name="Net cost of sold items" value={-r.cost}/><KV name="Cyber cost" value={-r.serviceCost}/><KV name="Repair cost" value={-r.repairCost}/><KV name="Finance dealer subvention" value={-r.financeFee}/><KV name="Gross recorded margin" value={r.grossProfit}/><KV name="Other income" value={r.extra}/><KV name="Shop + other expenses" value={-r.expense}/><KV name="Loan interest" value={-r.interest}/><KV name="Estimated net profit" value={r.netProfit}/><p className="hint">Stock purchases, loan principal and personal drawings do not reduce operating profit for the selected period.</p></div>

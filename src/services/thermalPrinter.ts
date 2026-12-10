@@ -25,6 +25,7 @@ const CHARS_PER_LINE: Record<PaperWidth, number> = { "58mm": 32, "80mm": 48 };
 // ---------------------------------------------------------------------------
 // ESC/POS byte building
 // ---------------------------------------------------------------------------
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import type { Sale } from "../types";
 import { receiptSplitLines } from "../utils/invoicePayment";
 
@@ -252,6 +253,21 @@ const KNOWN_PRINTER_SERVICES = [
 let cachedBleDevice: any = null;
 let cachedBleChar: any = null;
 let bleBusy = false;
+
+export function isAndroidCounterPrinterSupported(): boolean {
+  return typeof window !== "undefined" && typeof navigator !== "undefined" &&
+    isTauri() && /Android/i.test(navigator.userAgent);
+}
+
+export async function printViaAndroidBluetooth(bytes: Uint8Array): Promise<void> {
+  if (!isAndroidCounterPrinterSupported()) throw Error("Open the Jai Ambey Android app to use a paired printer.");
+  if (!bytes.length || bytes.length > 262_144) throw Error("Invalid receipt size.");
+  try {
+    await invoke("print_android_receipt",{bytes:Array.from(bytes)});
+  } catch (error) {
+    throw Error(typeof error==="string" ? error : error instanceof Error ? error.message : "Android could not send the receipt.");
+  }
+}
 
 export function isBluetoothPrintSupported(): boolean {
   return typeof navigator !== "undefined" && typeof (navigator as any).bluetooth?.requestDevice === "function";

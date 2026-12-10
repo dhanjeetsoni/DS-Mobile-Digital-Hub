@@ -49,3 +49,19 @@ it("prints split tenders using paise at both widths and marks unfinished or canc
   expect(cancelled).not.toContain("BALANCE DUE");
  }
 });
+
+it("sends the existing ESC/POS bytes through the packaged Android bridge without browser Bluetooth",async()=>{
+ const {isAndroidCounterPrinterSupported,printViaAndroidBluetooth}=await import("./thermalPrinter");
+ const invoke=vi.fn().mockResolvedValue(undefined);
+ vi.stubGlobal("isTauri",true);
+ vi.stubGlobal("window",{__TAURI_INTERNALS__:{invoke}});
+ vi.stubGlobal("navigator",{userAgent:"Android WebView"});
+ expect(isAndroidCounterPrinterSupported()).toBe(true);
+ await printViaAndroidBluetooth(Uint8Array.from([27,64,255]));
+ expect(invoke).toHaveBeenCalledWith("print_android_receipt",{bytes:[27,64,255]},undefined);
+ invoke.mockRejectedValueOnce("Print cancelled.");
+ await expect(printViaAndroidBluetooth(Uint8Array.from([1]))).rejects.toThrow("Print cancelled");
+ vi.stubGlobal("navigator",{userAgent:"Windows"});
+ await expect(printViaAndroidBluetooth(Uint8Array.from([1]))).rejects.toThrow("Open the Jai Ambey Android app");
+ expect(invoke).toHaveBeenCalledTimes(2);
+});

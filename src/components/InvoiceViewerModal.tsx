@@ -15,6 +15,8 @@ import { WhatsAppPreviewBubble } from "./WhatsAppPreviewBubble";
 import {CustomerPrivateLink} from "./CustomerPrivateLink";
 import {
   buildEscPosReceipt,
+  isAndroidCounterPrinterSupported,
+  printViaAndroidBluetooth,
   printViaBluetooth,
   printViaSerial,
   isBluetoothPrintSupported,
@@ -150,13 +152,16 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
     );
   };
 
+  const androidPrinter = isAndroidCounterPrinterSupported();
+  const bluetoothAvailable = androidPrinter || isBluetoothPrintSupported();
   const handleBluetoothPrint = async () => {
     const bytes = buildReceiptBytes();
     if (!bytes) return;
     setBtStatus({ loading: true, error: "", ok: "" });
     try {
-      await printViaBluetooth(bytes);
-      setBtStatus({ loading: false, error: "", ok: "Print bhej diya!" });
+      if (androidPrinter) await printViaAndroidBluetooth(bytes);
+      else await printViaBluetooth(bytes);
+      setBtStatus({ loading: false, error: "", ok: "Receipt sent to the printer." });
     } catch (e) {
       setBtStatus({ loading: false, error: e instanceof Error ? e.message : "Bluetooth print fail ho gaya.", ok: "" });
     }
@@ -271,7 +276,7 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
               <option value="a5">📄 Compact A5 Invoice</option>
               <option value="thermal">🧾 58mm / 80mm POS Thermal Slip</option>
             </select>
-            {(isBluetoothPrintSupported() || isSerialPrintSupported()) && (
+            {(bluetoothAvailable || isSerialPrintSupported()) && (
               <>
                 <span style={{ fontSize: "12.5px", color: "var(--ink-soft)" }}>Printer Width:</span>
                 <select
@@ -300,7 +305,7 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
               border: "1px solid var(--line)",
             }}
           >
-            {isBluetoothPrintSupported() && (
+            {bluetoothAvailable && (
               <button className="btn primary sm" onClick={handleBluetoothPrint} disabled={btStatus.loading}>
                 <Bluetooth size={14} /> {btStatus.loading ? "Printing..." : "🖨️ Print Receipt"}
               </button>
@@ -726,9 +731,9 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
           <button className="btn primary" onClick={handlePrint}>
             <Printer size={14} /> Print Document
           </button>
-          {sale && isBluetoothPrintSupported() && (
+          {sale && bluetoothAvailable && (
             <button className="btn" onClick={handleBluetoothPrint} disabled={btStatus.loading}>
-              <Bluetooth size={14} /> {btStatus.loading ? "Printing..." : "Bluetooth Print"}
+              <Bluetooth size={14} /> {btStatus.loading ? "Printing..." : androidPrinter ? "Paired Bluetooth Printer" : "Bluetooth Print"}
             </button>
           )}
           {sale && isSerialPrintSupported() && (

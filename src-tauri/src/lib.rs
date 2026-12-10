@@ -3,6 +3,22 @@
 // through the tauri::mobile_entry_point macro; the Windows desktop binary
 // (main.rs) calls the same run() function directly. Keeping the app setup
 // in one place means the Windows and Android builds never drift apart.
+#[cfg(target_os = "android")]
+struct CounterPrinter(tauri::plugin::PluginHandle<tauri::Wry>);
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn print_android_receipt(app: tauri::AppHandle, bytes: Vec<u8>) -> Result<(), String> {
+    use tauri::Manager;
+    if bytes.is_empty() || bytes.len() > 262_144 {
+        return Err("Invalid receipt size.".into());
+    }
+    app.state::<CounterPrinter>().0
+        .run_mobile_plugin_async::<()>("printReceipt", serde_json::json!({ "bytes": bytes }))
+        .await
+        .map_err(|error| error.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut builder = tauri::Builder::default()
@@ -38,6 +54,22 @@ pub fn run() {
     #[cfg(mobile)]
     {
         builder = builder.plugin(tauri_plugin_biometric::init());
+    }
+
+    #[cfg(target_os = "android")]
+    {
+        use tauri::Manager;
+        builder = builder
+            .plugin(
+                tauri::plugin::Builder::new("counter-printer")
+                    .setup(|app, api| {
+                        let handle = api.register_android_plugin("app.jaiambey.printer", "CounterPrinterPlugin")?;
+                        app.manage(CounterPrinter(handle));
+                        Ok(())
+                    })
+                    .build(),
+            )
+            .invoke_handler(tauri::generate_handler![print_android_receipt]);
     }
 
     builder

@@ -523,6 +523,7 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: bash scripts/android-emulator-smoke.sh emulator-apk android-runtime-review "${{ matrix.variant }}" "${{ github.ref_name == 'hardening/production-reliability-role-builds-20261209' && matrix.variant == 'mobile' && 'previous-apk' || '' }}"
       - uses: actions/upload-artifact@v6
         if: always()

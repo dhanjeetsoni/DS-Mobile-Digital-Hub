@@ -15,8 +15,9 @@ collect_diagnostics() {
   adb shell dumpsys meminfo "$package" > "$out/memory-final.txt" || true
 }
 trap collect_diagnostics EXIT
-adb wait-for-device
-adb shell input keyevent 82 || true
+source scripts/android-device-ready.sh
+android_device_ready "$out"
+
 baseline="${4:-}"
 if [ -n "$baseline" ]; then
   old="$(find "$baseline" -type f -name '*universal*.apk' | sort | head -n1)"
@@ -43,7 +44,10 @@ grep -q 'Status: ok' "$out/launch.txt"
 wait_for_contract() {
   local phase="$1" point
   for attempt in $(seq 1 24); do
-    if adb shell uiautomator dump /sdcard/dsmdh-ui.xml >/dev/null 2>&1 && adb pull /sdcard/dsmdh-ui.xml "$out/$phase.xml" >/dev/null 2>&1; then
+    adb shell dumpsys activity activities > "$out/$phase-activity.txt" 2>&1 || true
+    adb shell dumpsys power > "$out/$phase-power.txt" 2>&1 || true
+    rm -f "$out/$phase.xml"
+    if adb shell rm -f /sdcard/dsmdh-ui.xml && adb shell uiautomator dump /sdcard/dsmdh-ui.xml >/dev/null 2>&1 && adb pull /sdcard/dsmdh-ui.xml "$out/$phase.xml" >/dev/null 2>&1; then
       if point="$(python3 scripts/android-login-contract.py "$out/$phase.xml" "$package" "$phase" 2>"$out/$phase-check.txt")"; then
         printf '%s\n' "$point"; return 0
       fi
@@ -84,10 +88,12 @@ adb shell input keyevent 3
 adb shell am start -W -n "$activity" | tee "$out/resume.txt"
 wait_for_contract cleared >/dev/null
 adb shell am force-stop "$package"
+sleep 2
 adb shell am start -W -n "$activity" | tee "$out/relaunch.txt"
 wait_for_contract cleared >/dev/null
 for iteration in $(seq 1 5); do
   adb shell am force-stop "$package"
+  sleep 2
   adb shell am start -W -n "$activity" > "$out/cold-start-$iteration.txt"
   grep -q "Status: ok" "$out/cold-start-$iteration.txt"
   wait_for_contract cleared >/dev/null

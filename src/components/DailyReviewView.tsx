@@ -1,3 +1,4 @@
+import {BusinessTargetsPanel} from "./BusinessTargetsPanel";
 import type {EstimateDocument} from "../utils/estimateDocument";
 import {InventoryFifoAuditPanel} from "./InventoryFifoAuditPanel";
 import {EstimateDocumentPanel} from "./EstimateDocumentPanel";
@@ -30,6 +31,7 @@ export const DailyReviewView:React.FC<{db:Database;scope?:string;onLoadEstimate?
  {!valid?<p role="alert">Choose valid dates, with start before end and no future dates. Showing today as preview only.</p>:null}
  <GstReviewWorkbench db={db}/>
  <ProfitPlanningPanel/>
+ <BusinessTargetsPanel db={db} scope={scope}/>
  <EstimateDocumentPanel db={db} scope={scope} onLoadCart={onLoadEstimate}/>
  <InventoryFifoAuditPanel db={db}/>
  <div className="jam-review-metrics">{cards.map(([name,v,desc])=><div className="card" key={name}><h3>{name}</h3><div className={"big "+(v<0?"red":"blue")}>{inr(v)}</div><p className="hint">{desc}</p></div>)}</div>

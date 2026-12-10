@@ -4923,7 +4923,7 @@ export default function App() {
 
       case "staffIncentives":
         return (
-          <StaffIncentiveTrackerView
+          <StaffIncentiveTrackerView key={workspaceScope}
             db={db}
             onUpdateDb={(updater) => {if(ownerMode&&!isStaffIdentity)saveState(updater(dbRef.current));}}
             activeRole={ownerMode&&!isStaffIdentity?"owner":"staff"}

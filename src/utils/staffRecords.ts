@@ -1,4 +1,4 @@
-import type {StaffAttendanceRecord,StaffIncentiveRecord,Sale} from "../types";
+import type {StaffAttendanceRecord,StaffIncentiveRecord} from "../types";
 import {validMoney} from "./counterValidation";
 export const optionalCash=(raw:string):number|undefined=>{const s=raw.trim();if(!s)return undefined;if(!/^\d+(?:\.\d{1,2})?$/.test(s)||!validMoney(Number(s)))throw Error("Enter a non-negative cash amount with at most two decimals.");return Number(s);};
 export function closeAttendance(records:StaffAttendanceRecord[],id:string,cash:string,time:string,notes:string){
@@ -10,8 +10,11 @@ export function closeAttendance(records:StaffAttendanceRecord[],id:string,cash:s
 export function canStartShift(records:StaffAttendanceRecord[],staffId:string,staffName:string,today:string){
  return !records.some(x=>!x.voidedAt&&(x.staffId?x.staffId===staffId:x.staffName===staffName)&&((!x.outTime&&x.status==="Present")||(x.date===today&&["Leave","Half-Day"].includes(x.status))));
 }
-export function staffBilledSales(sales:Sale[],month:string,name?:string){
- const seen=new Set<string>();let paise=0;for(const s of sales){if(!s.id||seen.has(s.id)||s.status==="Cancelled"||!s.date?.startsWith(month+"-")||(name&&s.staffName!==name)||!validMoney(s.total))continue;seen.add(s.id);paise+=Math.round(s.total*100);}
+export function staffPerformanceGross(rows:{staff_id:string;staff_name:string;total_sales:number|string}[],name?:string):number|null{
+ const selected=name?rows.filter(r=>r.staff_name===name):rows;
+ if(name&&selected.length!==1)return null;
+ const seen=new Set<string>();let paise=0;
+ for(const r of selected){const n=typeof r.total_sales==="string"&&r.total_sales.trim()!==""?Number(r.total_sales):r.total_sales;if(!r.staff_id||seen.has(r.staff_id)||!validMoney(n))return null;seen.add(r.staff_id);paise+=Math.round(n*100);if(!Number.isSafeInteger(paise))return null;}
  return paise/100;
 }
 export function settleIncentives(records:StaffIncentiveRecord[],ids:string[],paidAt:string,notes:string){

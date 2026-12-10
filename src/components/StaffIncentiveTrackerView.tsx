@@ -1,4 +1,5 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
+import {getStaffPerformance,type StaffPerformanceRow} from "../services/repository";
 import {
   Award,
   DollarSign,
@@ -20,7 +21,7 @@ import { Database, StaffIncentiveRecord, StaffCommissionRule } from "../types";
 import { inr } from "../utils/indianCurrency";
 import {todayStr,nowTimeStr,uid} from "../utils/fifoEngine";
 import {validMoney} from "../utils/counterValidation";
-import {staffBilledSales,settleIncentives} from "../utils/staffRecords";
+import {staffPerformanceGross,settleIncentives} from "../utils/staffRecords";
 
 interface StaffIncentiveTrackerViewProps {
   db: Database;
@@ -49,6 +50,8 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
   const [showAddManualModal, setShowAddManualModal] = useState(false);
   const [showRulesModal, setShowRulesModal] = useState(false);
   const [targetAmount, setTargetAmount] = useState<number>(0); // explicit owner input, no fabricated target
+  const [performance,setPerformance]=useState<StaffPerformanceRow[]|null>(null),[performanceError,setPerformanceError]=useState(""),[refresh,setRefresh]=useState(0);
+  useEffect(()=>{let active=true;setPerformance(null);setPerformanceError("");if(activeRole==="owner"){const day=todayStr();void getStaffPerformance(day.slice(0,7)+"-01",day).then(r=>{if(active)setPerformance(r);}).catch(()=>{if(active)setPerformanceError("Cloud performance unavailable; reconnect and refresh.");});}return()=>{active=false;};},[activeRole,refresh]);
 
   // Form for manual bonus/incentive
   const [manualStaff, setManualStaff] = useState(currentStaffName);
@@ -57,22 +60,18 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
   const [manualSource, setManualSource] = useState<StaffIncentiveRecord["sourceType"]>("POS Sale");
 
   const incentiveList: StaffIncentiveRecord[] = useMemo(() => {
-    return activeRole==="owner"?db.staffIncentives||[]:(db.staffIncentives||[]).filter(i=>i.staffName===currentStaffName);
+    return activeRole==="owner"?db.staffIncentives||[]:[]; // existing server projection intentionally keeps incentive amounts owner-only
   }, [db.staffIncentives,activeRole,currentStaffName]);
 
   // Unique staff list
   const staffNames = useMemo(() => {
     const set = new Set<string>();
     incentiveList.forEach((inc) => set.add(inc.staffName));
-    if (db.sales) {
-      db.sales.forEach((s) => {
-        if (s.staffName) set.add(s.staffName);
-      });
-    }
+    if(activeRole==="owner")for(const row of performance||[])if(row.staff_name)set.add(row.staff_name);
     if(activeRole==="owner"&&currentStaffName.trim())set.add(currentStaffName);
     if(activeRole!=="owner")return [currentStaffName];
     return Array.from(set).filter(Boolean);
-  }, [incentiveList, db.sales,activeRole,currentStaffName]);
+  }, [incentiveList, performance,activeRole,currentStaffName]);
 
   // Filtered incentives
   const filteredIncentives = useMemo(() => {
@@ -100,8 +99,8 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
       .reduce((sum, item) => sum + item.incentiveEarned, 0);
   }, [filteredIncentives]);
 
-  const billedSales=staffBilledSales(db.sales||[],todayStr().slice(0,7),activeRole==="staff"?currentStaffName:selectedStaff==="all"?undefined:selectedStaff);
-  const progress=targetAmount>0&&validMoney(targetAmount)?Math.min(100,Math.round(billedSales/targetAmount*100)):null;
+  const billedSales=activeRole==="owner"&&performance?staffPerformanceGross(performance,selectedStaff==="all"?undefined:selectedStaff):null;
+  const progress=billedSales!==null&&targetAmount>0&&validMoney(targetAmount)?Math.min(100,Math.round(billedSales/targetAmount*100)):null;
   const recordPayout=(ids:string[])=>{
    if(activeRole!=="owner"||!ids.length)return;
    const notes=window.prompt("Confirm payment was actually made. Enter cash voucher / bank reference. This marks incentive status only; record the expense separately if not already recorded.");
@@ -307,7 +306,7 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
             </span>
           </div>
           <span style={{ fontSize: "12px", color: "#60a5fa", fontWeight: 700 }}>
-            {progress===null?"No target set":progress+"% Achieved"}
+            {progress===null?(billedSales===null?"Unavailable":"No target set"):progress+"% Achieved"}
           </span>
         </div>
         <div
@@ -338,13 +337,14 @@ export const StaffIncentiveTrackerView: React.FC<StaffIncentiveTrackerViewProps>
             marginTop: "6px",
           }}
         >
-          <span>Gross billed: {inr(billedSales)}</span>
+          <span>Gross billed: {billedSales===null?"Unavailable":inr(billedSales)}</span>
           <span>Target: {targetAmount>0?inr(targetAmount):"Not set"}</span>
         </div>
       </div>
 
       {activeRole==="owner"&&<label className="field">Planning target (₹, this session only)<input type="number" min="0" step=".01" value={targetAmount||""} onChange={e=>setTargetAmount(Number(e.target.value))}/></label>}
-      <p className="hint">Gross billed POS sales exclude cancelled records, but do not deduct returns or exchanges. Incentive status does not itself post an expense or prove payment.</p>
+      {activeRole==="owner"&&<button type="button" className="btn sm" onClick={()=>setRefresh(r=>r+1)}>Refresh server sales</button>}{performanceError&&<p role="alert" className="hint">{performanceError}</p>}
+      <p className="hint">Gross POS billed amounts come from the existing owner-authorized server report, excluding cancelled records but not returns or exchanges. Ambiguous or unavailable attribution is not estimated. Incentive status does not itself post an expense or prove payment. Staff incentive amounts remain owner-only.</p>
       {/* Filter Toolbar */}
       <div
         style={{

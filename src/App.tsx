@@ -4806,6 +4806,8 @@ export default function App() {
         return (
           <PurchasesView
             db={db}
+            ownerTools={ownerMode&&!isStaffIdentity}
+            onOpenBillReview={ownerMode&&!isStaffIdentity?()=>requireOwner(()=>setIsPurchaseBillReviewOpen(true)):undefined}
             catalogProducts={catalogProducts}
             storeId={cloudProfile?.store_id}
             onUpdate={() => saveState({ ...db })}

@@ -79,7 +79,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
       const resolvedSupplier = supplierName.trim() || product.supplier || "General Distributor";
       const idempotencyKey = crypto.randomUUID();
       const resolvedInvoiceRef = invoiceRef.trim() || "INWARD-"+idempotencyKey.toUpperCase();
-      if((db.purchases||[]).some(p=>p.productId===product.id&&p.supplier.trim().toLowerCase()===resolvedSupplier.trim().toLowerCase()&&p.invoiceRef.trim().toLowerCase()===resolvedInvoiceRef.toLowerCase())&&!window.confirm("This product and supplier invoice are already recorded. Continue only for a genuine additional delivery?"))return;
+      if((db.purchases||[]).some(p=>p.productId===product.id&&(p.supplier||"").trim().toLowerCase()===resolvedSupplier.trim().toLowerCase()&&(p.invoiceRef||"").trim().toLowerCase()===resolvedInvoiceRef.toLowerCase())&&!window.confirm("This product and supplier invoice are already recorded. Continue only for a genuine additional delivery?"))return;
 
       // If purchased on credit, resolve/auto-create the supplier record first —
       // its id (when it's a real, already-synced record) gets linked on the purchase.
@@ -104,7 +104,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
           invoiceRef: resolvedInvoiceRef,
           notes,
           paymentStatus,
-          items: [{ productId: product.id, qty, purchasePrice, sku:product.sku, name:product.name, brand:product.brand, category:product.category, sellingPrice:product.sellingPrice, minStock:product.minStock, stockAtPurchase:product.stock }],
+          items: [{ productId: product.id, qty, purchasePrice, sku:product.sku, name:product.name, brand:product.brand, category:product.category, sellingPrice:product.sellingPrice, minStock:product.minStock }],
         };
         try {
           // BUG FIX (2026-09-06, Phase 1): same class of bug already fixed in
@@ -276,7 +276,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
             <button className="btn sm" onClick={() => setIsPdfPreviewOpen(true)}>
               <Download size={13} /> Download Purchase List (PDF)
             </button>
-            <button className="btn primary sm" onClick={() => setIsAddModalOpen(true)}>
+            <button className="btn primary sm" onClick={() => {setPurchaseDate(todayStr());setIsAddModalOpen(true);}}>
               <Plus size={14} /> + New Stock Inward / Purchase Bill
             </button>
           </div>

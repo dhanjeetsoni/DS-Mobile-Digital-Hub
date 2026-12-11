@@ -1,3 +1,4 @@
+import {estimateToCart} from "./utils/estimateToCart";
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import {
   Database,
@@ -8,19 +9,22 @@ import {
   ExchangeRecord,
   Customer,
   Supplier,
+  SupplierPayment,
   RepairJob,
   SecondHandKYC,
   DailyGallaClosing,
   MobileFinanceDetails,
 } from "./types";
 import { inr, round2, numberToWordsIndian, computeSaleTotals, computeDiscountPercent } from "./utils/indianCurrency";
-import { uid, todayStr, nowTimeStr, genSku, backfillMissingSkus, addStockBatch, consumeFIFO, fifoCostTotal, getAvailableStock } from "./utils/fifoEngine";
+import { uid, todayStr, nowTimeStr, genSku, backfillMissingSkus, addStockBatch, consumeFIFO, consumeFifoStock, fifoCostTotal, getAvailableStock } from "./utils/fifoEngine";
 import { createNaturalMatcher } from "./utils/naturalSearch";
 import { recentCounterProducts } from "./utils/quickCounter";
 import {favoriteRows} from "./utils/scopedFavorites";
 import {useScopedFavorites} from "./hooks/useScopedFavorites";
-import {appendRepairStatus,REPAIR_STAGES} from "./utils/repairProgress";
-import {applyRepaymentDraft,type RepaymentInput} from "./utils/repaymentDraft";
+import {takeRepairPart} from "./utils/repairPart";
+import {appendRepairStatus,REPAIR_STAGES,REPAIR_PAYMENT_METHODS,repairMoneyValid,repairPaymentMethodValid,repairDeliveryError,completeRepairDelivery,editRepairEstimate} from "./utils/repairProgress";
+import {applyRepaymentDraft,type RepaymentInput,type RepaymentResult} from "./utils/repaymentDraft";
+import {supplierPaymentIssue,supplierBalanceAfterPayment} from "./utils/supplierPaymentGuard";
 import {preferExactCatalogMatches} from "./utils/catalogIdentitySearch";
 import { Sidebar, PRIMARY_NAV_ITEMS, SECONDARY_NAV_ITEMS } from "./components/Sidebar";
 import { RetailCommandBar, RetailQuickRail } from "./components/RetailCommandBar";
@@ -39,6 +43,8 @@ import {CounterExperience} from "./components/CounterExperience";
 // Keep scanner code available before the first tap; camera permission is still requested only when opened.
 import { CameraScannerModal } from "./components/CameraScannerModal";
 import { AddProductModal } from "./components/AddProductModal";
+import { PurchaseBillReviewModal } from "./components/PurchaseBillReviewModal";
+import { JAM_SHOP } from "./utils/shopBrand";
 import { QuickStockAddModal } from "./components/QuickStockAddModal";
 import { StockReviewQueueView } from "./components/StockReviewQueueView";
 import { EditProductModal } from "./components/EditProductModal";
@@ -112,12 +118,15 @@ import { FunMotionOverlay, AnimationType } from "./components/FunMotionOverlay";
 import { getParkedCarts, parkCart, ParkedCart, heldCartScope } from "./services/parkedCartsService";
 import { playScanPip, playPaymentChime, playHoldTone } from "./utils/counterAudio";
 import { PettyCashExpenseModal } from "./components/PettyCashExpenseModal";
+import { roleAllowedInAndroidShell } from "./services/androidShellRole";
 import { staffSignIn, isAccessWindowExpired, isOutsideDailyWindow, cacheStaffSession, readCachedStaffSession, clearCachedStaffSession } from "./services/staffAuth";
 import { syncPinFromServer, verifyPin, setMyPin, hasPinConfigured, isBiometricEnabled, setBiometricEnabled } from "./services/pinAuth";
 import { biometricCheck, authenticateBiometric, getMyStaffAccessPolicy } from "./services/phase6";
 import { MOBILE_LOCK_SERVICES } from "./utils/mobileLockServices";
 import { supabase, getCurrentProfile, isCloudConfigured } from "./services/supabaseClient";
-import { deviceId, loadCloudState, saveCloudState, queueOfflineOperation, flushOfflineQueue, persistLocalState, startConnectivitySync, fetchLiveStock, subscribeToLiveStock, fetchLiveCatalog, subscribeToLiveCatalog, fetchFullBackup, type LiveCatalogEntry } from "./services/repository";
+import {checkoutAcknowledgement,checkoutNeedsReplay} from "./utils/saleConfirmation";
+import {validMoney} from "./utils/counterValidation";
+import { resolveCheckoutLine,submitSale,enqueueScopedCheckout,enqueueScopedCustomerPayment,enqueueScopedSupplierPayment,wakeScopedPaymentQueue,deviceId, loadCloudState, saveCloudState, flushOfflineQueue, persistLocalState, startConnectivitySync, fetchLiveStock, subscribeToLiveStock, fetchLiveCatalog, subscribeToLiveCatalog, fetchFullBackup, type LiveCatalogEntry } from "./services/repository";
 import { backfillLegacyProductPhotos, deleteProductPhotoByUrl, cleanupStaleOutOfStockPhotos } from "./services/photoStorage";
 import {applyProductPhotoMigration,clearConfirmedDeletedPhotos} from "./utils/productPhotoIntegrity";
 import {readScopedSnapshot,writeScopedSnapshot} from "./services/scopedSnapshotCache";
@@ -183,6 +192,12 @@ import {
 
 const LS_KEY = "dsmdh_db_v2";
 
+function mobileStaffToolRoutes(configured:readonly string[]|null|undefined):string[] {
+  const routes=["sell","products","lowstock","salesToday"];
+  if(configured?.includes("staffAttendance"))routes.push("staffAttendance");
+  return routes;
+}
+
 const CATS_DEFAULT = [
   "New Mobile",
   "Second-Hand Mobile",
@@ -206,9 +221,9 @@ function defaultDB(): Database {
   const initialProducts: Product[] = [];
   return {
     settings: {
-      shopName: "DS MOBILE & DIGITAL HUB",
-      address: "",
-      phone: "",
+      shopName: JAM_SHOP.name,
+      address: JAM_SHOP.address,
+      phone: JAM_SHOP.phone,
       email: "",
       gstin: "",
       invoicePrefix: "DSM",
@@ -408,6 +423,7 @@ export default function App() {
   const [confidentialPriceProduct, setConfidentialPriceProduct] = useState<Product | null>(null);
   const [isAddGiftOpen, setIsAddGiftOpen] = useState(false);
   const [isAddProductOpen, setIsAddProductOpen] = useState(false);
+  const [isPurchaseBillReviewOpen,setIsPurchaseBillReviewOpen]=useState(false);
   const [isQuickStockAddOpen, setIsQuickStockAddOpen] = useState(false);
   const [isEditProductOpen, setIsEditProductOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
@@ -501,6 +517,7 @@ export default function App() {
   // the VITE_APP_VARIANT="staff"/"owner" code paths below are kept only for
   // anyone still running one of those old, no-longer-built APKs.)
   const APP_VARIANT = (import.meta as any).env?.VITE_APP_VARIANT || "full";
+  const ANDROID_SHELL_ROLE = (import.meta as any).env?.VITE_APP_ANDROID_ROLE;
   const [gateStage, setGateStage] = useState<"choose" | "ownerAuth" | "staffAuth" | "staffDenied" | "personalPin">(
     APP_VARIANT === "staff" || APP_VARIANT === "mobile" ? "staffAuth" : APP_VARIANT === "owner" ? "ownerAuth" : "choose"
   );
@@ -549,6 +566,21 @@ export default function App() {
     }
   });
   const [staffLoginPassword, setStaffLoginPassword] = useState("");
+  const [loginResetVersion,setLoginResetVersion]=useState(0);
+  const clearStaffLogin=()=>{
+    (document.activeElement as HTMLElement|null)?.blur();
+    try{localStorage.removeItem(STAFF_LOGIN_ID_REMEMBER_KEY);}catch{}
+    setStaffLoginId("");setStaffLoginPassword("");setStaffLoginError("");
+    // Remount the input nodes to discard WebView IME composition/autofill state.
+    setLoginResetVersion(v=>v+1);
+  };
+  useEffect(()=>{
+    if(APP_VARIANT!=="mobile"&&APP_VARIANT!=="staff")return;
+    const viewport=window.visualViewport;
+    const resize=()=>{const h=viewport?.height||window.innerHeight;document.documentElement.style.setProperty("--jam-gate-height",Math.floor(h)+"px");};
+    resize();window.addEventListener("resize",resize);viewport?.addEventListener("resize",resize);
+    return()=>{window.removeEventListener("resize",resize);viewport?.removeEventListener("resize",resize);document.documentElement.style.removeProperty("--jam-gate-height");};
+  },[APP_VARIANT]);
   const [staffLoginBusy, setStaffLoginBusy] = useState(false);
   const staffLoginFlight=useRef(false);
   const [staffLoginError, setStaffLoginError] = useState("");
@@ -629,7 +661,7 @@ export default function App() {
     setStaffLoginBusy(true);
     setStaffLoginError("");
     try {
-      const result = await staffSignIn(staffLoginId.trim(), staffLoginPassword);
+      const result = await staffSignIn(staffLoginId.trim(), staffLoginPassword, ANDROID_SHELL_ROLE);
       if (result.status === "ok") {
         try { localStorage.setItem(STAFF_LOGIN_ID_REMEMBER_KEY, staffLoginId.trim()); } catch {}
         const isFullAccess = result.profile?.role === "manager";
@@ -1018,13 +1050,17 @@ export default function App() {
     issue: "",
     estCost: 0,
     advance: 0,
+
+    advancePaymentMethod: "",
     selectedSparePartId: "",
+    selectedSpareImei: "",
     serviceType: "",
     otherCost: 0,
   });
 
   // Owner-only: correcting cost/profit on an already-created job ticket
   // (e.g. adding the FRP/unlock tool cost after the fact).
+  const [repairDeliveryDraft,setRepairDeliveryDraft]=useState<{jobId:string;charge:string;method:string;notes:string}|null>(null);
   const [editingJobCostId, setEditingJobCostId] = useState<string | null>(null);
   const [jobCostDraft, setJobCostDraft] = useState({ estCost: 0, otherCost: 0 });
 
@@ -1041,7 +1077,7 @@ export default function App() {
     // Existing durable recovery is retained. Remove sensitive in-memory
     // state and invalidate all callbacks captured by the revoked session.
     cloudBaseRef.current=null;offlineBootstrapRef.current=false;snapshotReviewRef.current=false;
-    const empty=defaultDB();dbRef.current=empty;setDb(empty);resetCounterDraft();setIsParkedCartsOpen(false);
+    const empty=defaultDB();dbRef.current=empty;setDb(empty);resetCounterDraft();setIsParkedCartsOpen(false);setIsPurchaseBillReviewOpen(false);setRepairDeliveryDraft(null);
     stockEpoch.current++;publishStock(emptyStockView());setLiveCatalogByClientId({});setLiveCatalogBySku({});
   };
   const normalizeCloudState=(state:Database):Database=>{
@@ -1103,6 +1139,7 @@ export default function App() {
             const profile=JSON.parse(localStorage.getItem(profileCacheKey(sessionUser.id))||"null");
             const cached=profile?.store_id?await readScopedSnapshot(sessionUser.id,profile.store_id):null;
             if(!profile||profile.id!==sessionUser.id||!cached?.base||!cached?.local||cached.storeId!==profile.store_id)throw new Error("Reconnect to verify account and load its offline data");
+            if(!roleAllowedInAndroidShell(ANDROID_SHELL_ROLE,profile.role))throw new Error("Account role does not match this Android app");
             if(profile.role!=="owner"&&(!profile.access_enabled||isAccessWindowExpired(profile)))throw new Error("Account disabled or expired");
             if(profile.role==="staff"){
               const policy=readCachedStaffSession();
@@ -1134,6 +1171,10 @@ export default function App() {
           }
         }
         const profile = await getCurrentProfile();
+        if(profile&&!roleAllowedInAndroidShell(ANDROID_SHELL_ROLE,profile.role)){
+          clearCachedStaffSession();await supabase.auth.signOut({scope:"local"}).catch(()=>{});
+          setCloudUser(null);setCloudProfile(null);setOwnerMode(false);setGateUnlocked(false);setGateStage("staffAuth");setStaffLoginError("Account role does not match this Android app.");setCloudStatus("offline");setCloudReady(true);return;
+        }
         setCloudProfile(profile);
         if(data.user&&!profile)throw new Error("Signed-in account profile unavailable");
         if(profile&&profile.role!=="owner"){
@@ -1315,10 +1356,15 @@ export default function App() {
         const rows=scopedQueueRows(await sqliteList(),scope);
         const pending=pendingSaleCaps(rows,deviceId);
         if(!current()||epoch!==stockEpoch.current)return;
-        if(!navigator.onLine){
-          const view=stockViewRef.current;
-          publishStock({...view,caps:combineStockCaps(view.caps,pending)});return;
+        // Pending reductions apply even when the network reports online but
+        // the authoritative catalog read times out or fails.
+        const view=stockViewRef.current;
+        const caps=combineStockCaps(view.caps,pending);
+        if(!sameState(caps,view.caps)){
+          const guarded={...view,caps};
+          publishStock(guarded);cacheScopedStock(guarded);
         }
+        if(!navigator.onLine)return;
         const fresh=await fetchLiveStock(scope.storeId);
         if(!current()||epoch!==stockEpoch.current)return;
         const next=reconcileStockRead(stockViewRef.current,fresh,pending,stockScope);
@@ -1544,6 +1590,7 @@ export default function App() {
         const profile=await getCurrentProfile();
         if(cancelled)return;
         if(!profile||profile.id!==cloudProfile.id)return;
+        if(!roleAllowedInAndroidShell(ANDROID_SHELL_ROLE,profile.role)){void forceStaffLogout("disabled");return;}
         if(!guardError&&allowed===true){const {data:registered,error:registerError}=await supabase.rpc("register_staff_session",{p_installation_id:deviceId});if(cancelled)return;if(!registerError&&registered!==true){void forceStaffLogout("disabled");return;}}
         if(!profile.access_enabled){void forceStaffLogout("disabled");return;}
         if(isAccessWindowExpired(profile)){void forceStaffLogout("expired");return;}
@@ -1618,7 +1665,7 @@ export default function App() {
             showToast("Owner ne aapko is device se turant logout kar diya.", "amber");
             return;
           }
-          if (!row.access_enabled || isAccessWindowExpired(row)) {
+          if (!roleAllowedInAndroidShell(ANDROID_SHELL_ROLE,row.role) || !row.access_enabled || isAccessWindowExpired(row)) {
             discardCloudView();clearCachedStaffSession();
             supabase.auth.signOut().catch(() => {});
             setCloudUser(null);
@@ -1659,7 +1706,7 @@ export default function App() {
     const isOwnerOnlyPage = SECONDARY_NAV_ITEMS.some((item) => item.key === currentPage && item.ownerOnly);
     if(cloudProfile?.role==="staff"){
       const configured=readCachedStaffSession()?.allowedSections;
-      const allowed=APP_VARIANT==="mobile"?["sell","products","lowstock","salesToday"]:(Array.isArray(configured)&&configured.length?configured:["sell","photoFinder"]);
+      const allowed=APP_VARIANT==="mobile"?mobileStaffToolRoutes(configured):(Array.isArray(configured)&&configured.length?configured:["sell","photoFinder"]);
       if(isOwnerOnlyPage||!allowed.includes(currentPage)){const fallback=allowed.find(key=>!SECONDARY_NAV_ITEMS.some(item=>item.key===key&&item.ownerOnly))||"sell";if(currentPage!==fallback)setCurrentPage(fallback);}
       return;
     }
@@ -2179,7 +2226,7 @@ export default function App() {
     if (cart.length === 0 || checkoutInFlight.current) return;
     checkoutInFlight.current=true;setCheckoutBusy(true);
     try {
-    if(!cartIdentifiersValid(cart)||cart.some(i=>!Number.isFinite(i.price)||i.price<0||!Number.isSafeInteger(i.qty)||i.qty<=0)){showToast("Invalid quantity, price or duplicate device identifier.","red");return;}
+    if(!cartIdentifiersValid(cart)||cart.some(i=>!validMoney(i.price)||!Number.isSafeInteger(i.qty)||i.qty<=0)){showToast("Invalid quantity, price or duplicate device identifier.","red");return;}
     const subtotal = cart.reduce((a, i) => a + i.price * i.qty, 0);
     if(!Number.isFinite(subtotal)||!Number.isFinite(cartDiscount)||cartDiscount<0||cartDiscount>subtotal){showToast("Invalid bill amount or discount.","red");return;}
     const { taxAmount, total } = computeSaleTotals(subtotal, cartDiscount, db.settings.gstEnabled, db.settings.gstPercent);
@@ -2189,7 +2236,9 @@ export default function App() {
     const idempotencyKey = crypto.randomUUID();
     // Online: the server reserves the authoritative invoice number atomically.
     // Offline: use a temporary number; sync replaces it with the server number.
-    let invoiceNo = `OFF-${new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14)}-${idempotencyKey.slice(0, 8).toUpperCase()}`;
+    const provisionalInvoiceNo = `OFF-${new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14)}-${idempotencyKey.slice(0, 8).toUpperCase()}`;
+    let invoiceNo = provisionalInvoiceNo;
+    let pendingCloudSale = false;
     workingDb.invoiceSeq = (workingDb.invoiceSeq || 1) + 1;
 
     let customerId: string | null = null;
@@ -2209,7 +2258,7 @@ export default function App() {
         card: cd,
         credit: cr,
       };
-      amountPaid = c + u + cd;
+      amountPaid = round2(c + u + cd);
       dueAmount = cr;
     } else if (paymentMode === "Credit / Udhaar") {
       dueAmount = total;
@@ -2220,7 +2269,7 @@ export default function App() {
     }
 
     if(dueAmount>0&&!customerData.phone.trim()){showToast("Customer phone is required for credit sales.","red");return;}
-    if(isFinanceMode&&(!Number.isFinite(amountPaid)||amountPaid<0||amountPaid>total||!Number.isFinite(financeForm.dbdAmount)||financeForm.dbdAmount<0||financeForm.dbdAmount>total-amountPaid||!Number.isFinite(financeForm.processingFee)||financeForm.processingFee<0||!financeForm.loanAccountNo.trim())){showToast("Invalid finance down payment.","red");return;}
+    if(isFinanceMode&&(!validMoney(amountPaid)||amountPaid>total||!validMoney(financeForm.dbdAmount)||financeForm.dbdAmount>total-amountPaid||!validMoney(financeForm.processingFee)||!financeForm.loanAccountNo.trim())){showToast("Invalid finance down payment.","red");return;}
     if (customerData.phone) {
       let cust = workingDb.customers.find((c) => c.phone === customerData.phone);
       if (!cust) {
@@ -2317,14 +2366,19 @@ export default function App() {
     try {
       saleItems = cart.map((item) => {
       const prod = workingDb.products.find((p) => p.id === item.productId);
-      let consumed: any[] = [];
+      const quantitiesOnly = !!prod && cloudProfile?.role === "staff";
+      let consumed: ReturnType<typeof consumeFIFO> = [];
       let costTotal = (item.purchasePrice || 0) * item.qty;
       let avgCost = item.purchasePrice || 0;
 
       if (prod) {
-        consumed = consumeFIFO(workingDb, prod.id, item.qty);
-        costTotal = fifoCostTotal(consumed);
-        avgCost = item.qty > 0 ? round2(costTotal / item.qty) : 0;
+        if (quantitiesOnly) {
+          consumeFifoStock(workingDb, prod.id, item.qty);
+        } else {
+          consumed = consumeFIFO(workingDb, prod.id, item.qty);
+          costTotal = fifoCostTotal(consumed);
+          avgCost = round2(costTotal / item.qty);
+        }
         prod.stock -= item.qty;
 
         // Mark assigned IMEIs as sold
@@ -2362,9 +2416,7 @@ export default function App() {
         category: item.category,
         qty: item.qty,
         price: item.price,
-        purchasePrice: avgCost,
-        cost: costTotal,
-        batchConsumption: consumed,
+        ...(!quantitiesOnly ? { purchasePrice: avgCost, cost: costTotal, batchConsumption: consumed } : {}),
         warrantyEnabled: item.warrantyEnabled,
         warrantyMonths: item.warrantyMonths,
         warrantyStart,
@@ -2384,7 +2436,7 @@ export default function App() {
         sku: prod?.sku ?? null,
         brand: prod?.brand ?? null,
         minStock: prod?.minStock ?? 0,
-        costPrice: prod?.purchasePrice ?? avgCost,
+        costPrice: quantitiesOnly ? undefined : prod?.purchasePrice ?? avgCost,
         stockAtSale: prod ? prod.stock + item.qty : item.qty,
         stockAfterSale:prod?saleCaps[prod.id]:undefined,
       };
@@ -2415,40 +2467,18 @@ export default function App() {
     // The existing local state remains the UI cache and offline fallback.
     if (cloudProfile?.store_id && cloudUser) {
       try {
-        const { data: reservedInvoice, error: reserveError } = await supabase.rpc("reserve_invoice_number", {
+        const reservation = await supabase.rpc("reserve_invoice_number", {
           p_store_id: cloudProfile.store_id,
           p_prefix: workingDb.settings.invoicePrefix || "DSM",
           p_idempotency_key: idempotencyKey,
         });
-        if (reserveError) throw reserveError;
-        invoiceNo = String(reservedInvoice);
+        const reservedInvoiceNo = checkoutAcknowledgement(reservation);
 
-        // Local products only ever carry a client-generated id (e.g. "p_<uuid>")
-        // — atomic_complete_sale needs a real row in public.products. Resolve
-        // (find-or-create) each item's real product id before selling, or
-        // every sale of a locally-created product fails with an invalid-uuid
-        // error and never reaches the server (see resolve_product_for_sale()).
-        const resolvedItems = await Promise.all(saleItems.map(async (i) => {
-          if(i.isService)return {product_id:null,is_service:true,service_name:i.name,service_category:i.category,service_note:i.customQuote??null,quantity:i.qty,unit_price:i.price};
-          const { data: realId, error: resolveError } = await supabase.rpc("resolve_product_for_sale", {
-            p_store_id: cloudProfile.store_id,
-            p_local_id: String(i.productId),
-            p_sku: i.sku,
-            p_model: i.name,
-            p_brand: i.brand,
-            p_category: i.category,
-            p_cost_price: i.costPrice,
-            p_selling_price: i.price,
-            p_stock_qty: i.stockAtSale,
-            p_min_stock: i.minStock,
-          });
-          if (resolveError) throw resolveError;
-          return { product_id: realId, quantity: i.qty, unit_price: i.price, selected_imeis:i.selectedImeis??[], is_gift: i.isGift ?? false, warranty_enabled: i.warrantyEnabled, warranty_months: i.warrantyMonths, warranty_start: i.warrantyStart ?? null, warranty_end: i.warrantyEnd ?? null };
-        }));
+        const resolvedItems = await Promise.all(saleItems.map(item => resolveCheckoutLine(cloudProfile.store_id,item)));
 
-        const { data: atomicSaleId, error: atomicError } = await supabase.rpc(officialWhatsApp?"atomic_complete_sale_v3":"atomic_complete_sale_v2", {
+        const committed = await submitSale({
           p_store_id: cloudProfile.store_id,
-          p_invoice_no: invoiceNo,
+          p_invoice_no: reservedInvoiceNo,
           p_customer_name: customerData.name || null,
           p_customer_phone: customerData.phone || null,
           p_payment_method: isFinanceMode ? `Finance (${financeForm.company})` : paymentMode,
@@ -2456,31 +2486,46 @@ export default function App() {
           p_tax: taxAmount,
           p_idempotency_key: idempotencyKey,
           p_items: resolvedItems,
-          p_amount_paid: amountPaid,
-          p_due_amount: dueAmount,
-          p_finance_loan_amount: financeDetails?.loanAmount ?? null,
-          p_finance_net_receivable: financeDetails?.netBankReceivable ?? null,
-          ...(officialWhatsApp?{p_whatsapp_consent:true}:{}),
+        },{
+          paid:amountPaid,due:dueAmount,financeLoan:financeDetails?.loanAmount??null,
+          financeNet:financeDetails?.netBankReceivable??null,consent:officialWhatsApp,split:splitDetails
         });
-        if (atomicError) throw atomicError;
-        if (atomicSaleId) {showToast("Sale synced", "green");if(officialWhatsApp)void supabase.functions.invoke("whatsapp-invoice-worker",{body:{trigger:"checkout"}}).catch(()=>{});}
+        checkoutAcknowledgement(committed);
+        invoiceNo = reservedInvoiceNo;
+        showToast("Sale synced", "green");
+        if(officialWhatsApp)void supabase.functions.invoke("whatsapp-invoice-worker",{body:{trigger:"checkout"}}).catch(()=>{});
       } catch (e: any) {
         const msg = String(e?.message || e || "");
-        const businessFailure = /insufficient|inventory mismatch|selling price|not authorized|invoice number already exists|invalid quantity|invalid payment amount|hardening_nonnegative_stock|IMEI reservation/i.test(msg);
-        if (businessFailure) {
+        if (!checkoutNeedsReplay(e)) {
           showToast(msg || "Sale rejected by server.", "red");
           return;
         }
         console.warn("Cloud sale unavailable; queuing offline transaction", e);
         try {
-          await queueOfflineOperation("sale", "sales", { invoiceNo, items: saleItems, total, payment: isFinanceMode ? `Finance (${financeForm.company})` : paymentMode, customer: customerData, discount: cartDiscount, taxAmount, amountPaid, dueAmount, financeLoanAmount: financeDetails?.loanAmount ?? null, financeNetReceivable: financeDetails?.netBankReceivable ?? null, whatsappConsent:officialWhatsApp }, idempotencyKey);
+          await enqueueScopedCheckout({storeId:cloudProfile.store_id,profileId:cloudProfile.id},"sale", { invoiceNo, items: saleItems, total, payment: isFinanceMode ? `Finance (${financeForm.company})` : paymentMode, customer: customerData, discount: cartDiscount, taxAmount, amountPaid, dueAmount, splitPayments:splitDetails, financeLoanAmount: financeDetails?.loanAmount ?? null, financeNetReceivable: financeDetails?.netBankReceivable ?? null, whatsappConsent:officialWhatsApp }, idempotencyKey);
+          pendingCloudSale = true;
         } catch (queueError) {
-          showToast("Sale could not be safely queued. Please retry.", "red");
+          showToast("Check the cloud invoice and sync queue before rebilling. Device storage failed.", "red");
           return;
         }
       }
     }
 
+    if (invoiceNo !== provisionalInvoiceNo) {
+      for (const item of saleItems) {
+        const product = workingDb.products.find(p => p.id === item.productId);
+        for (const unit of product?.units || []) {
+          if (unit.soldInvoiceNo === provisionalInvoiceNo) unit.soldInvoiceNo = invoiceNo;
+        }
+      }
+      for (const unit of workingDb.imeiRegistry || []) {
+        if (unit.soldInvoiceNo === provisionalInvoiceNo) unit.soldInvoiceNo = invoiceNo;
+      }
+      const customer = workingDb.customers.find(c => c.id === customerId);
+      for (const entry of customer?.loyaltyHistory || []) {
+        if (entry.invoiceNo === provisionalInvoiceNo) entry.invoiceNo = invoiceNo;
+      }
+    }
     const saleRecord: Sale = {
       id: uid("s"),
       syncOperationId: idempotencyKey,
@@ -2518,9 +2563,9 @@ export default function App() {
     // Only enqueue customer metadata after sale commit or safe offline queueing.
     if(customerId&&!db.customers.some(c=>c.id===customerId)){
       const cust=workingDb.customers.find(c=>c.id===customerId);
-      if(cust)void queueOfflineOperation("customer","customers",{kind:"upsert",customer:{id:cust.id,name:cust.name,phone:cust.phone,address:cust.address,openingDue:dueAmount}}).catch(()=>{});
+      if(cust&&cloudProfile?.store_id)void enqueueScopedCheckout({storeId:cloudProfile.store_id,profileId:cloudProfile.id},"customer",{kind:"upsert",customer:{id:cust.id,name:cust.name,phone:cust.phone,address:cust.address,openingDue:dueAmount}},crypto.randomUUID()).catch(()=>showToast("Check customer sync. Sale recorded but the customer update could not be queued.","amber"));
     }
-    if(stockScope&&stockViewRef.current.scope===stockScope){stockEpoch.current++;publishStock({...stockViewRef.current,caps:combineStockCaps(stockViewRef.current.caps,saleCaps)});}
+    if(stockScope&&stockViewRef.current.scope===stockScope){stockEpoch.current++;const guarded={...stockViewRef.current,caps:combineStockCaps(stockViewRef.current.caps,saleCaps)};publishStock(guarded);cacheScopedStock(guarded);}
     // A cloud response may arrive while checkout awaits the atomic RPC. Never
     // overwrite unrelated changes with the pre-checkout clone.
     const mergedCheckout=mergeStoreState(checkoutBase,workingDb,dbRef.current);
@@ -2541,12 +2586,12 @@ export default function App() {
     setFunAnimation({
       type: "saleSuccess",
       title: `🎉 ₹${total.toLocaleString("en-IN")} Sale Recorded!`,
-      subtitle: `Invoice #${invoiceNo} ready & cash galla updated`,
+      subtitle: pendingCloudSale ? "Saved on this device. Cloud invoice pending." : `Invoice #${invoiceNo} ready & cash galla updated`,
     });
     celebrate();
 
     // Instant WhatsApp Bot Delivery
-    if (autoSendWhatsApp && customerData.phone) {
+    if (autoSendWhatsApp && customerData.phone && !pendingCloudSale) {
       sendInvoiceWhatsApp({
         customerPhone: customerData.phone,
         customerName: customerData.name || "Valued Customer",
@@ -2566,7 +2611,7 @@ export default function App() {
         .catch((e) => console.error("WhatsApp delivery error:", e));
     }
 
-    showToast(`Invoice ${invoiceNo} generated!`, "green");
+    showToast(pendingCloudSale ? "Sale saved for sync. Keep the provisional receipt until confirmed." : `Invoice ${invoiceNo} generated!`, pendingCloudSale ? "amber" : "green");
     setViewingSale(saleRecord);
     setIsCustomerModalOpen(false);
     setIsInvoiceViewerOpen(true);
@@ -2736,10 +2781,14 @@ export default function App() {
       showToast("Cart is empty!", "red");
       return;
     }
-    const needsCustomer =
-      cart.some((i) => i.requireCustomerDetails || i.isMobilePhone) ||
-      paymentMode === "Credit / Udhaar" ||
-      isFinanceMode;
+    if (isSplitPayment) {
+      const subtotal = cart.reduce((sum, item) => sum + item.price * item.qty, 0);
+      const { total } = computeSaleTotals(subtotal, cartDiscount, db.settings.gstEnabled, db.settings.gstPercent);
+      if (!paymentAllocationValid(total, [splitCash, splitUpi, splitCard, splitCredit].map(Number))) {
+        showToast("Split payments must be non-negative and exactly match the bill total.", "red");
+        return;
+      }
+    }
 
     if (isFinanceMode) {
       const subtotal = cart.reduce((a, i) => a + i.price * i.qty, 0);
@@ -2762,37 +2811,19 @@ export default function App() {
       return;
     }
 
-    const jobNo = `${db.settings.jobPrefix || "JOB"}-${String(db.jobSeq || 1).padStart(4, "0")}`;
-    db.jobSeq = (db.jobSeq || 1) + 1;
-
-    let partsDeducted: any[] = [];
-    let partsCost = 0;
-
-    // If spare part is selected, auto-deduct from stock.
-    // BUG FIX: this used to call consumeFIFO() directly on the live `db` with no
-    // try/catch. If a batch/stock drift made FIFO throw, it threw after already
-    // decrementing some batches' remainingQty in place (db is mutated by reference),
-    // AND as an unhandled exception inside a form submit handler — silently
-    // corrupting stock batches while also failing to create the job ticket.
-    // The sale checkout path already guards this the same way; repairs did not.
+    if(!repairMoneyValid(jobForm.estCost)||!repairMoneyValid(jobForm.advance)||!repairMoneyValid(jobForm.otherCost)|| (jobForm.advance>0&&!repairPaymentMethodValid(jobForm.advancePaymentMethod))){showToast("Enter valid amounts and actual advance payment mode.","red");return;}
+    const updated = structuredClone(dbRef.current);
+    const jobNo = `${updated.settings.jobPrefix || "JOB"}-${String(updated.jobSeq || 1).padStart(4, "0")}`;
+    const partsDeducted: NonNullable<RepairJob["sparePartsDeducted"]> = [];
+    let partsCost: number | undefined = 0;
     if (jobForm.selectedSparePartId) {
-      const spare = db.products.find((p) => p.id === jobForm.selectedSparePartId);
-      if (spare && spare.stock > 0) {
-        try {
-          const used=consumeFIFO(db, spare.id, 1);
-          spare.stock -= 1;
-          partsCost = fifoCostTotal(used);
-          partsDeducted.push({
-            productId: spare.id,
-            name: spare.name,
-            qty: 1,
-            costPrice: partsCost,
-            sellingRate: spare.sellingPrice,
-          });
-        } catch (error) {
-          console.error("Spare part FIFO deduction failed", error);
-          showToast("Spare part stock batches are inconsistent — job ticket created without auto-deducting the part. Please adjust stock manually.", "amber");
-        }
+      try {
+        const part = takeRepairPart(updated, jobForm.selectedSparePartId, jobForm.selectedSpareImei, ownerMode && !isStaffIdentity);
+        partsDeducted.push(part);
+        partsCost = part.costPrice;
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : "Unable to deduct the selected spare.", "red");
+        return;
       }
     }
 
@@ -2809,17 +2840,20 @@ export default function App() {
       status: "Received",
       estCost: Number(jobForm.estCost) || 0,
       advance: Number(jobForm.advance) || 0,
+      advancePaymentMethod: jobForm.advance>0?jobForm.advancePaymentMethod:undefined,
       sparePartsDeducted: partsDeducted,
+      stockReceiptVersion: partsDeducted.length ? 1 : undefined,
       partsCostTotal: partsCost,
       // Owner-only extra cost — e.g. FRP/unlock tool credit, an outsourced
       // flashing charge — that isn't an inventory spare part. Optional;
       // defaults to 0 same as before this field existed.
       otherCost: ownerMode ? Number(jobForm.otherCost) || 0 : 0,
-      laborProfit: Math.max(0, (Number(jobForm.estCost) || 0) - partsCost - (ownerMode ? Number(jobForm.otherCost) || 0 : 0)),
+      laborProfit: partsCost === undefined ? undefined : round2(jobForm.estCost - partsCost - (ownerMode ? jobForm.otherCost : 0)),
     };
 
-    db.jobs.push(newJob);
-    saveState({ ...db });
+    updated.jobSeq = (updated.jobSeq || 1) + 1;
+    updated.jobs.push(newJob);
+    saveState(updated);
     setIsJobModalOpen(false);
     setJobAiDiagnosis({ loading: false, text: "", error: "" });
     setJobForm({
@@ -2830,11 +2864,14 @@ export default function App() {
       issue: "",
       estCost: 0,
       advance: 0,
+
+      advancePaymentMethod: "",
       selectedSparePartId: "",
+    selectedSpareImei: "",
       serviceType: "",
       otherCost: 0,
     });
-    showToast(`Repair Ticket ${jobNo} created!`, "green");
+    showToast(partsDeducted.length && isCloudConfigured ? `Repair ${jobNo} saved on device. Check Sync for stock confirmation.` : `Repair ticket ${jobNo} created.`, "green");
   };
 
   // Owner-only: correct a job's charge/other-cost after it was created
@@ -2847,30 +2884,35 @@ export default function App() {
   };
 
   const saveJobCostEdit = () => {
-    const j = db.jobs.find((x) => x.id === editingJobCostId);
-    if (!j) return;
-    const partsCost = j.partsCostTotal || 0;
-    j.estCost = Math.max(0, Number(jobCostDraft.estCost) || 0);
-    j.otherCost = Math.max(0, Number(jobCostDraft.otherCost) || 0);
-    j.laborProfit = Math.max(0, j.estCost - partsCost - j.otherCost);
-    j.costEditedAt = new Date().toISOString();
-    saveState({ ...db });
-    setEditingJobCostId(null);
-    showToast(`${j.jobNo} cost updated — profit ${inr(j.laborProfit)}`, "green");
+    const latest = dbRef.current;
+    const job = latest.jobs.find(x => x.id === editingJobCostId);
+    if (!ownerMode || isStaffIdentity || !job) return;
+    try {
+      const edited = editRepairEstimate(job, jobCostDraft.estCost, jobCostDraft.otherCost, new Date().toISOString());
+      saveState({...latest, jobs: latest.jobs.map(x => x.id === job.id ? edited : x)});
+      setEditingJobCostId(null);
+      showToast(`${job.jobNo} cost updated. Estimated profit ${inr(edited.laborProfit!)}`, "green");
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Unable to edit repair cost.", "red");
+    }
   };
 
   const handleUpdateJobStatus = (jobId: string, newStatus: any) => {
-    const j = db.jobs.find((x) => x.id === jobId);
+    const latest = dbRef.current;
+    const j = latest.jobs.find(x => x.id === jobId);
     if (!j) return;
     if(!REPAIR_STAGES.includes(newStatus)||j.status===newStatus)return;
-    j.statusHistory=appendRepairStatus(j,newStatus,new Date().toISOString());
-    j.status = newStatus;
-    if (newStatus === "Delivered") {
-      j.deliveredDate = todayStr();
-      j.deliveryPaymentMethod = "Cash";
-    }
-    saveState({ ...db });
+    if(j.status==="Delivered"||j.deliveredDate){showToast("Delivered ticket is financially closed. Create a new ticket for further work.","amber");return;}
+    if(newStatus==="Delivered"){setRepairDeliveryDraft({jobId:j.id,charge:String(j.estCost||0),method:"",notes:""});return;}
+    const updated = {...j, status: newStatus, statusHistory: appendRepairStatus(j,newStatus,new Date().toISOString())};
+    saveState({...latest, jobs: latest.jobs.map(x => x.id === jobId ? updated : x)});
     showToast(`Job ${j.jobNo} updated to ${newStatus}`, "green");
+  };
+
+  const confirmRepairDelivery=()=>{
+    if(!repairDeliveryDraft)return;const latest=dbRef.current;const j=latest.jobs.find(x=>x.id===repairDeliveryDraft.jobId);if(!j){setRepairDeliveryDraft(null);return;}
+    if(!repairDeliveryDraft.charge.trim()){showToast("Enter final charge.","red");return;}
+    try{const next=completeRepairDelivery(j,Number(repairDeliveryDraft.charge),repairDeliveryDraft.method,todayStr(),new Date().toISOString(),repairDeliveryDraft.notes);saveState({...latest,jobs:latest.jobs.map(x=>x.id===j.id?next:x)});setRepairDeliveryDraft(null);showToast(`${j.jobNo} delivered; payment recorded.`,"green");}catch(e){showToast(e instanceof Error?e.message:"Delivery failed","red");}
   };
 
   // Part 2: hide galla/sales history recorded before the staff member's
@@ -2978,25 +3020,72 @@ export default function App() {
   const [khataPaymentTarget, setKhataPaymentTarget] = useState<Customer | null>(null);
   const [khataPaymentForm, setKhataPaymentForm] = useState({ amount: 0, method: "Cash" as "Cash" | "UPI" | "Bank Transfer", note: "" });
 
-  const recordCustomerRepayment = (customerId:string,input:RepaymentInput):Customer|null => {
-    if(!ownerMode||cloudProfile?.role==="staff"){showToast("Owner access required","red");return null;}
-    const updated:Database=structuredClone(dbRef.current);
-    const index=updated.customers.findIndex(c=>c.id===customerId);
-    if(index<0){showToast("Customer not found","red");return null;}
-    const customer=applyRepaymentDraft(updated.customers[index],input,todayStr());
-    if(!customer){showToast("Enter a positive amount within current dues (two decimal places).","red");return null;}
-    updated.customers[index]=customer;
-    saveState(updated);
-    queueOfflineOperation("customer","customer_payments",{
-      kind:"payment",payment:{customerId:customer.id,customerName:customer.name,customerPhone:customer.phone,amount:input.amount,method:input.method,note:input.note}
-    }).catch(()=>{showToast("Payment saved locally; verify cloud sync before retrying.","amber");});
-    return customer;
+  const repaymentInFlight=useRef(false);
+  const [repaymentBusy,setRepaymentBusy]=useState(false);
+  const recordCustomerRepayment = async(customerId:string,input:RepaymentInput):Promise<RepaymentResult> => {
+    if(repaymentInFlight.current)return {status:"failed"};
+    if(!ownerMode||isStaffIdentity||cloudProfile?.role==="staff"){showToast("Owner access required","red");return {status:"failed"};}
+    const source=dbRef.current,previous=source.customers.find(c=>c.id===customerId);
+    if(!previous){showToast("Customer not found","red");return {status:"failed"};}
+    const customer=applyRepaymentDraft(previous,input,todayStr());
+    if(!customer){showToast("Enter a positive amount within current dues (two decimal places).","red");return {status:"failed"};}
+    const scope=cloudBaseRef.current;
+    if(!scope&&(cloudProfile?.id||localStorage.getItem("dsmdh_cloud_identity_seen"))){showToast("Verified shop session required. Reconnect before recording payment.","red");return {status:"failed"};}
+    repaymentInFlight.current=true;setRepaymentBusy(true);
+    let durable=false;
+    try{
+      if(scope){
+        await enqueueScopedCustomerPayment(scope,{customerId:customer.id,customerName:customer.name,customerPhone:customer.phone,amount:input.amount,method:input.method,note:input.note},crypto.randomUUID());
+        durable=true;
+        if(!scopeMatches(cloudBaseRef.current,scope)){showToast("Payment queued for the original account. Review sync; do not enter it again.","amber");return {status:"queued-review"};}
+        const latest=dbRef.current,now=latest.customers.find(c=>c.id===customerId);
+        if(!now||!sameState(now,previous)){showToast("Payment queued, but balance changed during save. Reconcile before another payment.","amber");return {status:"queued-review"};}
+        saveState({...latest,customers:latest.customers.map(c=>c.id===customerId?customer:c)});
+      }else{
+        const updated={...source,customers:source.customers.map(c=>c.id===customerId?customer:c)};
+        persistLocalState(updated);
+        saveState(updated);
+      }
+      return {status:"recorded",customer};
+    }catch(error){
+      if(durable){showToast("Payment queued; local balance needs review. Do not enter again.","amber");return {status:"queued-review"};}
+      showToast("Payment was not durably saved. Check storage and retry.","red");return {status:"failed"};
+    }finally{if(durable)wakeScopedPaymentQueue();repaymentInFlight.current=false;setRepaymentBusy(false);}
   };
-  const handleRecordKhataPayment = () => {
+  const recordSupplierPayment=async(supplierId:string,input:Pick<SupplierPayment,"amount"|"method"|"invoiceRef"|"notes">):Promise<"recorded"|"queued-review"|"failed">=>{
+    if(repaymentInFlight.current)return "failed";
+    if(!ownerMode||isStaffIdentity||cloudProfile?.role==="staff"){showToast("Owner access required","red");return "failed";}
+    const source=dbRef.current,previous=source.suppliers.find(s=>s.id===supplierId);
+    const issue=supplierPaymentIssue(previous,input.amount,input.method);
+    if(issue||!previous){showToast(issue||"Supplier missing","red");return "failed";}
+    const scope=cloudBaseRef.current;
+    if(!scope&&(cloudProfile?.id||localStorage.getItem("dsmdh_cloud_identity_seen"))){showToast("Verified shop session required. Reconnect before payment.","red");return "failed";}
+    const payment:SupplierPayment={...input,id:uid("spay"),supplierId,supplierName:previous.name,date:todayStr()};
+    const balance=supplierBalanceAfterPayment(previous,payment);
+    repaymentInFlight.current=true;setRepaymentBusy(true);
+    let durable=false;
+    try{
+      if(scope){
+        await enqueueScopedSupplierPayment(scope,{supplierId,supplierName:previous.name,amount:payment.amount,method:payment.method,invoiceRef:payment.invoiceRef,notes:payment.notes},crypto.randomUUID());
+        durable=true;
+        if(!scopeMatches(cloudBaseRef.current,scope)){showToast("Supplier payment queued for original account; do not enter it again.","amber");return "queued-review";}
+      }
+      const latest=dbRef.current,now=latest.suppliers.find(s=>s.id===supplierId);
+      if(!now||!sameState(now,previous)){if(durable){showToast("Supplier payment queued; balance changed. Reconcile before paying again.","amber");return "queued-review";}showToast("Supplier changed; reopen the payment form.","red");return "failed";}
+      const next={...latest,suppliers:latest.suppliers.map(s=>s.id===supplierId?{...s,totalPayable:balance}:s),supplierPayments:[...(latest.supplierPayments||[]),payment]};
+      if(!scope)persistLocalState(next);
+      saveState(next);
+      showToast("Supplier payment saved locally; verify sync.","green");return "recorded";
+    }catch(error){
+      if(durable){showToast("Supplier payment queued; review local balance before retrying.","amber");return "queued-review";}
+      showToast("Supplier payment was not durably saved. Check storage and retry.","red");return "failed";
+    }finally{if(durable)wakeScopedPaymentQueue();repaymentInFlight.current=false;setRepaymentBusy(false);}
+  };
+  const handleRecordKhataPayment = async() => {
     if(!khataPaymentTarget)return;
-    const customer=recordCustomerRepayment(khataPaymentTarget.id,khataPaymentForm);
-    if(!customer)return;
-    showToast(`${inr(khataPaymentForm.amount)} payment recorded locally`,"green");
+    const result=await recordCustomerRepayment(khataPaymentTarget.id,khataPaymentForm);
+    if(result.status==="failed")return;
+    if(result.status==="recorded")showToast(`${inr(khataPaymentForm.amount)} payment saved locally; verify sync.`,"green");
     setKhataPaymentTarget(null);
     setKhataPaymentForm({amount:0,method:"Cash",note:""});
   };
@@ -3112,6 +3201,7 @@ export default function App() {
 
         return (
           <div>
+            <div className="jam-shop-banner"><img src="./jai-ambey-portrait.webp" alt="Mata Rani" width="96" height="80"/><div><span>॥ जय माता दी ॥</span><strong>{db.settings.shopName}</strong><small>जय अम्बे मोबाइल्स एवं इलेक्ट्रॉनिक्स</small></div></div>
             <RetailHero kind="dashboard" title="Your shop, at a glance" subtitle="Billing, inventory and everyday counter operations in one workspace." detail={`${todaySales.length} bills today · ${lowStock.length} low-stock items`} onPrimary={()=>setCurrentPage("sell")} primaryLabel="Start a bill" onSecondary={()=>setCurrentPage("products")} secondaryLabel="Browse stock"/>
             <PersonalizedMetrics key={(cloudProfile?.id||"local")+":"+String(ownerMode)} scope={(cloudProfile?.id||"local")+":"+String(ownerMode)} metrics={[
               {id:"sales",label:"Today's Total Sales",value:inr(todayNetSales),caption:todaySales.length+" bills today",className:"blue"},
@@ -3483,7 +3573,7 @@ export default function App() {
 
         const bundleSuggestions=cartHasPhone?suggestCompatibleAccessories(catalogProducts,cart,stockOf):[];
         const CATEGORY_TABS = [
-          { id: "ALL", label: "All Items ()" },
+          { id: "ALL", label: "All Items" },
           { id: "Smartphones", label: "📱 Mobiles" },
           { id: "Tempered Glass", label: "🛡️ Glass" },
           { id: "Curved Glass", label: "🛡️✨ Curved Glass" },
@@ -3527,7 +3617,7 @@ export default function App() {
               // name. This was the single most-used search box in the
               // whole app (Sell/POS), so this was the highest-value place
               // to fix it — ModelSearchView already did this correctly.
-              p.sku.toLowerCase().includes(q) ||
+              (p.sku || "").toLowerCase().includes(q) ||
               (p.barcode || "").toLowerCase().includes(q) ||
               (p.units || []).some((u) => (u.imei1||"").includes(q)||(u.imei2||"").includes(q)) ||
               aiIds.has(p.id)
@@ -3549,7 +3639,7 @@ export default function App() {
         const favorites=!sellSearchQuery&&sellCategoryFilter==="ALL"?favoriteRows<Product>(posFavorites.ids,candidateProds,8):[];
         return (
           <>
-          <RetailHero kind="sell" title="Sell" subtitle="Search, add, bill." detail={`${filteredProds.length} available items · ${cart.reduce((n,i)=>n+i.qty,0)} in cart`} onPrimary={()=>setIsCameraScannerOpen(true)} primaryLabel="Scan item"/>
+          <div className="jam-pos-bar"><div><strong>Quick Billing</strong><span>{filteredProds.length} available · {cart.reduce((n,i)=>n+i.qty,0)} in cart</span></div><div className="jam-pos-actions"><button className="btn sm" onClick={()=>setIsCameraScannerOpen(true)}><Camera size={15}/> Scan</button><button className="btn sm" onClick={()=>setIsQuickServiceOpen(true)}>+ Service</button><button className="btn primary sm" onClick={()=>document.getElementById("pos-cart-section")?.scrollIntoView({block:"start",behavior:"smooth"})}>View bill</button></div></div>
           <div className="grid cols-2 seller-marketplace" style={{ alignItems: "flex-start", gap: "16px" }}>
             {/* Catalog Selection */}
             <div className="section seller-catalog">
@@ -3620,7 +3710,7 @@ export default function App() {
                       aiIds.has(p.id) &&
                       !(
                         matchesProduct(p) ||
-                        p.sku.toLowerCase().includes(sellSearchQuery.toLowerCase()) ||
+                        (p.sku || "").toLowerCase().includes(sellSearchQuery.toLowerCase()) ||
                         (p.barcode || "").toLowerCase().includes(sellSearchQuery.toLowerCase())
                       );
                     return (
@@ -3836,13 +3926,14 @@ export default function App() {
                             className="btn sm"
                             style={{ padding: "3px 8px", fontSize: "11px" }}
                             onClick={() => {
-                              const alloc = (Number(splitCash) || 0) + (Number(splitUpi) || 0) + (Number(splitCard) || 0) + (Number(splitCredit) || 0);
-                              const rem = Math.max(0, total - alloc);
-                              if (rem > 0) {
-                                if (!splitCash) setSplitCash(rem);
-                                else if (!splitUpi) setSplitUpi(rem);
-                                else setSplitCredit(rem);
-                              }
+                              const amounts = [splitCash, splitUpi, splitCard, splitCredit].map(Number);
+                              if (!amounts.every(validMoney)) return;
+                              const remaining = Math.round(total * 100) - amounts.reduce((sum, amount) => sum + Math.round(amount * 100), 0);
+                              if (remaining <= 0) return;
+                              if (amounts[0] === 0) setSplitCash(remaining / 100);
+                              else if (amounts[1] === 0) setSplitUpi(remaining / 100);
+                              else if (amounts[2] === 0) setSplitCard(remaining / 100);
+                              else setSplitCash((Math.round(amounts[0] * 100) + remaining) / 100);
                             }}
                           >
                             Auto-Balance
@@ -3854,6 +3945,8 @@ export default function App() {
                             <input
                               type="number"
                               min="0"
+                              step="0.01"
+                              aria-label="Cash amount"
                               value={splitCash}
                               placeholder="0"
                               onChange={(e) => setSplitCash(e.target.value === "" ? "" : Number(e.target.value))}
@@ -3865,6 +3958,8 @@ export default function App() {
                             <input
                               type="number"
                               min="0"
+                              step="0.01"
+                              aria-label="UPI amount"
                               value={splitUpi}
                               placeholder="0"
                               onChange={(e) => setSplitUpi(e.target.value === "" ? "" : Number(e.target.value))}
@@ -3876,6 +3971,8 @@ export default function App() {
                             <input
                               type="number"
                               min="0"
+                              step="0.01"
+                              aria-label="Card amount"
                               value={splitCard}
                               placeholder="0"
                               onChange={(e) => setSplitCard(e.target.value === "" ? "" : Number(e.target.value))}
@@ -3887,6 +3984,8 @@ export default function App() {
                             <input
                               type="number"
                               min="0"
+                              step="0.01"
+                              aria-label="Credit amount"
                               value={splitCredit}
                               placeholder="0"
                               onChange={(e) => setSplitCredit(e.target.value === "" ? "" : Number(e.target.value))}
@@ -3898,7 +3997,7 @@ export default function App() {
                         {(() => {
                           const allocated = (Number(splitCash) || 0) + (Number(splitUpi) || 0) + (Number(splitCard) || 0) + (Number(splitCredit) || 0);
                           const diff = total - allocated;
-                          const isBalanced = Math.abs(diff) < 0.5;
+                          const isBalanced = paymentAllocationValid(total,[splitCash,splitUpi,splitCard,splitCredit].map(Number));
                           return (
                             <div
                               style={{
@@ -4109,7 +4208,7 @@ export default function App() {
         );
 
       case "supplierKhata":
-        return <SupplierKhataView db={db} onUpdate={() => saveState({ ...db })} toast={showToast} />;
+        return <SupplierKhataView db={db} onUpdate={() => saveState({ ...db })} toast={showToast} onPayment={recordSupplierPayment} />;
 
       case "labels":
         return <BarcodeTagStudio db={catalogDb} />;
@@ -4150,6 +4249,7 @@ export default function App() {
                       <button className="btn primary sm" onClick={() => setIsAddProductOpen(true)}>
                         <Sparkles size={14} /> + Add New Item (AI Photo Scan)
                       </button>
+                      <button type="button" className="btn sm jam-import-action" onClick={()=>requireOwner(()=>setIsPurchaseBillReviewOpen(true))}><FileText size={14}/> Import purchase bill</button>
                       <button className="btn sm" onClick={() => setCurrentPage("photoFinder")}>
                         <Camera size={14} /> Photo Stock Finder — Snap &amp; Sell
                       </button>
@@ -4460,7 +4560,7 @@ export default function App() {
                 <div className="modal">
                   <div className="modal-head">
                     <h3>Record Payment — {khataPaymentTarget.name}</h3>
-                    <button onClick={() => setKhataPaymentTarget(null)}>&times;</button>
+                    <button disabled={repaymentBusy} onClick={() => setKhataPaymentTarget(null)}>&times;</button>
                   </div>
                   <div className="kv" style={{ marginBottom: "14px" }}>
                     <span>Current Outstanding Due</span>
@@ -4499,8 +4599,8 @@ export default function App() {
                     </div>
                   </div>
                   <div className="modal-actions" style={{ marginTop: "16px" }}>
-                    <button className="btn" onClick={() => setKhataPaymentTarget(null)}>Cancel</button>
-                    <button className="btn success" onClick={handleRecordKhataPayment}>
+                    <button disabled={repaymentBusy} className="btn" onClick={() => setKhataPaymentTarget(null)}>Cancel</button>
+                    <button disabled={repaymentBusy} className="btn success" onClick={handleRecordKhataPayment}>
                       Confirm &amp; Save Payment
                     </button>
                   </div>
@@ -4559,17 +4659,19 @@ export default function App() {
                     <div className="hint">{j.device}</div>
                     <div style={{ fontSize: "12.5px", marginTop: "4px" }}>{j.issue}</div>
                     <div className="hint" style={{ marginTop: "6px" }}>
-                      Est: {inr(j.estCost)} • Advance: {inr(j.advance)}
+                      Est: {inr(j.estCost)} • Advance: {inr(j.advance)} {j.advance>0?`(${j.advancePaymentMethod||"mode unverified"})`:""}
+                      {j.deliveredDate&&<div>Final charge: {j.finalCharge==null?"Awaiting verification":inr(j.finalCharge)}{j.finalCharge!=null&&j.finalCharge>=j.advance&&<> • Balance: {inr(round2(j.finalCharge-j.advance))} {j.deliveryPaymentMethod}</>}</div>}
                     </div>
                     {ownerMode && (
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "6px" }}>
                         <span style={{ fontSize: "12px", fontWeight: 800, color: (j.laborProfit || 0) >= 0 ? "var(--green)" : "var(--red)" }}>
-                          Profit: {inr(j.laborProfit || 0)}
+                          {j.status==="Delivered"?"Recorded":"Estimated"} profit: {inr(j.laborProfit || 0)}
                           {(j.otherCost || 0) > 0 && <span className="hint" style={{ fontWeight: 500 }}> (other cost {inr(j.otherCost)})</span>}
                         </span>
                         <button
                           className="btn sm ghost"
                           type="button"
+                          disabled={j.status==="Delivered" || !!j.deliveredDate}
                           onClick={() => openJobCostEditor(j)}
                           title="Charge / cost edit karein"
                           style={{ display: "flex", alignItems: "center", gap: "4px" }}
@@ -4582,6 +4684,7 @@ export default function App() {
                     <div style={{ display: "flex", gap: "6px", marginTop: "10px" }}>
                       <select
                         className="job-status-select"
+                        disabled={!!j.deliveredDate||j.status==="Delivered"}
                         value={j.status}
                         onChange={(e) => handleUpdateJobStatus(j.id, e.target.value)}
                       >
@@ -4715,6 +4818,8 @@ export default function App() {
         return (
           <PurchasesView
             db={db}
+            ownerTools={ownerMode&&!isStaffIdentity}
+            onOpenBillReview={ownerMode&&!isStaffIdentity?()=>requireOwner(()=>setIsPurchaseBillReviewOpen(true)):undefined}
             catalogProducts={catalogProducts}
             storeId={cloudProfile?.store_id}
             onUpdate={() => saveState({ ...db })}
@@ -4734,7 +4839,11 @@ export default function App() {
         );
 
       case "dailyreview":
-        return <DailyReviewView db={db} />;
+        return <DailyReviewView key={parkedScope} db={{...catalogDb,products:catalogDb.products.map(p=>({...p,stock:stockOf(p)}))}} scope={ownerMode&&!isStaffIdentity?parkedScope:""} onLoadEstimate={d=>{
+          if(!ownerMode||isStaffIdentity||!parkedScope||checkoutBusy){showToast("Owner access and idle counter required.","red");return;}
+          if(cart.length){showToast("Hold or finish the current cart before loading an estimate.","amber");return;}
+          try{const items=estimateToCart(d,catalogProducts,stockOf,todayStr());resetCounterDraft();setCart(items);setCheckoutCustomer({name:d.customer,phone:"",address:""});setCurrentPage("sell");showToast("Estimate loaded for review. Confirm IMEIs, customer, tax and payment before sale.","green");}catch(e){showToast(e instanceof Error?e.message:"Cannot load estimate","red");}
+        }}/>;
 
       case "monthlyreview":
         return <MonthlyReviewView db={db} />;
@@ -4809,6 +4918,7 @@ export default function App() {
             db={db}
             storeId={cloudProfile?.store_id}
             ownerMode={ownerMode}
+            onOpenBillReview={()=>requireOwner(()=>setIsPurchaseBillReviewOpen(true))}
             onUpdate={() => saveState({ ...db })}
             toast={showToast}
           />
@@ -4825,14 +4935,11 @@ export default function App() {
 
       case "staffIncentives":
         return (
-          <StaffIncentiveTrackerView
+          <StaffIncentiveTrackerView key={workspaceScope}
             db={db}
-            onUpdateDb={(nextDb) => {
-              setDb(nextDb);
-              saveState(nextDb);
-            }}
-            activeRole={ownerMode ? "owner" : isStaffIdentity ? "staff" : "owner"}
-            currentStaffName={cloudProfile?.full_name || "Staff"}
+            onUpdateDb={(updater) => {if(ownerMode&&!isStaffIdentity)saveState(updater(dbRef.current));}}
+            activeRole={ownerMode&&!isStaffIdentity?"owner":"staff"}
+            currentStaffName={cloudProfile?.staff_name||cloudProfile?.full_name || "Staff"}
           />
         );
 
@@ -4906,7 +5013,7 @@ export default function App() {
                   try {
                     const payload =
                       isCloudConfigured && cloudProfile?.store_id
-                        ? await fetchFullBackup(cloudProfile.store_id, db)
+                        ? await fetchFullBackup(cloudProfile.store_id)
                         : {format:"dsmdh-local-v1",exportedAt:new Date().toISOString(),blobState:db};
                     if(!window.confirm("This file contains private business information. Save it securely. Continue?"))return;
                     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
@@ -5380,9 +5487,9 @@ export default function App() {
         return (
           <SmartRestockPredictorView
             db={catalogDb}
+            onOpenPurchaseReview={()=>requireOwner(()=>setIsPurchaseBillReviewOpen(true))}
             onUpdateDb={(nextDb) => {
-              setDb(nextDb);
-              saveState(nextDb);
+              saveState({...dbRef.current,purchaseOrders:nextDb.purchaseOrders,poSeq:nextDb.poSeq});
             }}
             showToast={showToast}
           />
@@ -5390,14 +5497,14 @@ export default function App() {
 
       case "staffAttendance":
         return (
-          <StaffAttendanceView
+          <StaffAttendanceView key={workspaceScope}
             db={db}
-            onUpdateDb={(nextDb) => {
-              setDb(nextDb);
-              saveState(nextDb);
-            }}
+            storeId={cloudProfile?.store_id}
+            currentUserId={cloudProfile?.id||(ownerMode&&!isStaffIdentity?"local-owner":"")}
+            ownerTools={ownerMode&&!isStaffIdentity}
+            onUpdateDb={(updater)=>saveState(updater(dbRef.current))}
             showToast={showToast}
-            currentUser={cloudProfile?.full_name || (ownerMode ? "Store Owner" : "Staff")}
+            currentUser={cloudProfile?.staff_name||cloudProfile?.full_name || (ownerMode ? "Store Owner" : "Staff")}
           />
         );
 
@@ -5459,7 +5566,8 @@ export default function App() {
           <div className="gate-card">
             <div className="gate-brand">
               <div className="badge">{shopInitials}</div>
-              <h1>{db.settings.shopName || "DS MOBILE & DIGITAL HUB"}</h1>
+              <h1>{db.settings.shopName || JAM_SHOP.name}</h1>
+              <p className="jam-devotion">॥ जय माता दी ॥</p>
               <p>Select how you're signing in</p>
             </div>
             <div className="gate-options">
@@ -5577,11 +5685,11 @@ export default function App() {
               <div className="warn-badge" style={{ background: "#1d4ed8" }}><Users size={22} /></div>
               <div>
                 <h3>Login</h3>
-                <p>Android Access Area se mila Login ID &amp; Password daalo (Staff ya Owner-level)</p>
+                <p>Android Access Area se mila Login ID &amp; Password daalo {ANDROID_SHELL_ROLE==="staff"?"(Staff only)":ANDROID_SHELL_ROLE==="owner"?"(Full Access only)":"(Staff ya Owner-level)"}</p>
               </div>
             </div>
 
-            <form onSubmit={handleStaffLoginSubmit}>
+            <form key={loginResetVersion} onSubmit={handleStaffLoginSubmit}>
               <div className="field">
                 <label htmlFor="staff-gate-login-id">Login ID</label>
                 <input
@@ -5590,7 +5698,7 @@ export default function App() {
                   spellCheck={false}
                   autoComplete="username"
                   autoCapitalize="none"
-                  autoFocus={!staffLoginId}
+                  autoFocus={APP_VARIANT==='full'&&!staffLoginId}
                   value={staffLoginId}
                   onChange={(e) => setStaffLoginId(e.target.value)}
                   placeholder="e.g. rahul01"
@@ -5603,7 +5711,7 @@ export default function App() {
                   disabled={staffLoginBusy}
                   autoComplete="current-password"
                   type="password"
-                  autoFocus={!!staffLoginId}
+                  autoFocus={APP_VARIANT==='full'&&!!staffLoginId}
                   value={staffLoginPassword}
                   onChange={(e) => setStaffLoginPassword(e.target.value)}
                   placeholder="Password"
@@ -5613,13 +5721,14 @@ export default function App() {
                 <div role="alert" className="notice" style={{ marginTop: 10, color: "var(--red)" }}>{staffLoginError}</div>
               )}
               <div className="modal-actions" style={{ marginTop: 18 }}>
-                <button type="submit" className="btn primary" style={{ width: "100%", justifyContent: "center" }} disabled={staffLoginBusy}>
+                <button type="submit" aria-label={staffLoginBusy?"Checking login":"Login"} className="btn primary" style={{ width: "100%", justifyContent: "center" }} disabled={staffLoginBusy}>
                   {staffLoginBusy ? <Loader2 size={15} className="spin" /> : <LogIn size={15} />} {staffLoginBusy ? "Checking…" : "Login"}
                 </button>
+                {(APP_VARIANT==="mobile"||APP_VARIANT==="staff")&&<button type="button" className="btn" style={{width:"100%",justifyContent:"center"}} disabled={staffLoginBusy} onClick={clearStaffLogin}>Clear login</button>}
               </div>
             </form>
 
-            <button
+            {(APP_VARIANT!=="mobile"&&APP_VARIANT!=="staff")&&<button
               type="button"
               disabled={staffLoginBusy}
               className="gate-back-link"
@@ -5630,12 +5739,12 @@ export default function App() {
                 setStaffLoginError("");
               }}
             >
-              {APP_VARIANT === "mobile" || APP_VARIANT === "staff" ? "Clear login" : "← Back to selection"}
-            </button>
+              ← Back to selection
+            </button>}
 
-            {APP_VARIANT === "mobile" && (
+            {APP_VARIANT === "mobile" && ANDROID_SHELL_ROLE !== "staff" && (
               <div className="hint" style={{ marginTop: 14, padding: "10px 12px", borderRadius: 8, background: "rgba(29,78,216,0.08)", border: "1px solid rgba(29,78,216,0.25)" }}>
-                <strong>Owner — pehli baar DS Mobile use kar rahe ho?</strong>
+                <strong>Owner — pehli baar Jai Ambey app use kar rahe ho?</strong>
                 <br />
                 Yeh Login ID yahan tumhare paas nahi aayega tab tak jab tak tum
                 khud isse banao nahi. Apne Windows app ko update karke kholo →
@@ -5768,7 +5877,7 @@ export default function App() {
   const stockReviewPendingCount = db.products.filter((p) => p.reviewStatus === "pending_review").length;
 
   const allowedRetailTools=[...PRIMARY_NAV_ITEMS,...SECONDARY_NAV_ITEMS].filter(item=>{
-    if(isMobileStaffFixedNavActive)return ["sell","products","lowstock","salesToday"].includes(item.key);
+    if(isMobileStaffFixedNavActive)return mobileStaffToolRoutes(staffAllowedSections).includes(item.key);
     if(isMobileOwnerLiteProActive&&ownerMobileMode==="lite")return item.key==="sell";
     if(isStaffIdentity){const keys=staffAllowedSections?.length?staffAllowedSections:["sell","photoFinder"];return keys.includes(item.key)&&!("ownerOnly" in item&&item.ownerOnly);}
     if(!ownerMode)return ["sell","photoFinder"].includes(item.key);
@@ -5906,6 +6015,7 @@ export default function App() {
 
           <button type="button" className="btn sm ds-mobile-tools-toggle" aria-expanded={mobileToolsOpen} aria-controls="ds-mobile-tools ds-mobile-quick-rail" onClick={()=>setMobileToolsOpen(v=>!v)}>{mobileToolsOpen?"Close tools":"Tools"}</button>
           <div className="top-actions" id="ds-mobile-tools">
+            {isMobileStaffFixedNavActive&&staffAllowedSections?.includes("staffAttendance")&&<button type="button" className="btn sm" onClick={()=>navigateRetail("staffAttendance")}>Attendance</button>}
             {appUpdateInfo && (
               <div className="ds-always-top"><UpdateAvailablePill
                 info={appUpdateInfo}
@@ -6164,6 +6274,7 @@ export default function App() {
           onCreated={() => saveState({ ...db })}
           toast={showToast}
           hideCostFields={isStaffIdentity}
+          onOpenBillReview={ownerMode&&!isStaffIdentity?()=>requireOwner(()=>setIsPurchaseBillReviewOpen(true)):undefined}
         />
       )}
 
@@ -6171,6 +6282,7 @@ export default function App() {
         <QuickStockAddModal
           isOpen={isQuickStockAddOpen}
           onClose={() => setIsQuickStockAddOpen(false)}
+          onOpenBillReview={()=>requireOwner(()=>setIsPurchaseBillReviewOpen(true))}
           db={db}
           storeId={cloudProfile?.store_id}
           onCreated={() => saveState({ ...db })}
@@ -6178,6 +6290,7 @@ export default function App() {
         />
       )}
 
+      {isPurchaseBillReviewOpen && ownerMode && !isStaffIdentity && <PurchaseBillReviewModal key={cloudProfile?.id||"local"} connected={!!cloudProfile?.store_id&&["owner","manager"].includes(cloudProfile?.role)} storeId={cloudProfile?.store_id||""} products={db.products} purchases={db.purchases} onClose={()=>setIsPurchaseBillReviewOpen(false)} onPosted={async()=>{const scope=cloudBaseRef.current;if(!scope)return false;const fresh=await loadCloudState();if(!fresh?.state||fresh.storeId!==scope.storeId||!scopeMatches(cloudBaseRef.current,scope))return false;await acceptRemoteState(fresh.state,fresh.version,scope.profileId,scope.storeId);return (cloudBaseRef.current?.version||0)>=fresh.version;}}/>}
       <EditProductModal
         isOpen={isEditProductOpen}
         product={editingProduct}
@@ -6209,14 +6322,16 @@ export default function App() {
         />
       )}
 
+      {repairDeliveryDraft&&(()=>{const j=db.jobs.find(x=>x.id===repairDeliveryDraft.jobId);if(!j)return null;const charge=Number(repairDeliveryDraft.charge);const balance=Math.max(0,charge-j.advance);return <div className="overlay show"><div className="modal"><div className="modal-head"><h3>Deliver {j.jobNo}</h3><button onClick={()=>setRepairDeliveryDraft(null)} aria-label="Close delivery">&times;</button></div><div className="field"><label>Final charge (₹)</label><input aria-label="Final repair charge" type="number" min={j.advance} step="0.01" value={repairDeliveryDraft.charge} onChange={e=>setRepairDeliveryDraft({...repairDeliveryDraft,charge:e.target.value})}/></div><p>Advance received: {inr(j.advance)} · Balance to collect: {inr(balance)}</p>{balance>0&&<div className="field"><label>Actual balance payment mode</label><select aria-label="Repair balance payment mode" value={repairDeliveryDraft.method} onChange={e=>setRepairDeliveryDraft({...repairDeliveryDraft,method:e.target.value})}><option value="">Select mode</option>{REPAIR_PAYMENT_METHODS.map(m=><option key={m}>{m}</option>)}</select></div>}<div className="field"><label>Delivery notes</label><input value={repairDeliveryDraft.notes} onChange={e=>setRepairDeliveryDraft({...repairDeliveryDraft,notes:e.target.value})}/></div><p className="hint">Confirm only after actual collection. This locks the delivered ticket against repeated payment.</p><div className="modal-actions"><button className="btn" onClick={()=>setRepairDeliveryDraft(null)}>Cancel</button><button className="btn primary" disabled={!repairDeliveryDraft.charge.trim()||!!repairDeliveryError(j,charge,repairDeliveryDraft.method)} onClick={confirmRepairDelivery}>Confirm delivery & payment</button></div></div></div>})()}
       {isGallaModalOpen && (
         <DailyGallaModal
           db={db}
+          completeLedger={ownerMode&&!isStaffIdentity}
           onClose={() => setIsGallaModalOpen(false)}
           onOpenPettyCash={() => setIsPettyCashModalOpen(true)}
           onSaveGalla={(g) => {
             saveState({ ...db });
-            showToast("Daily Galla verified and closed!", "green");
+            showToast(g.status==="Closed & Verified"?"Daily Galla verified and closed!":"Galla saved with reconciliation exceptions.",g.status==="Closed & Verified"?"green":"amber");
           }}
         />
       )}
@@ -6236,6 +6351,7 @@ export default function App() {
       {isInvoiceViewerOpen && (
         <InvoiceViewerModal
           db={db}
+          storeId={cloudProfile?.store_id}
           sale={viewingSale}
           creditNote={viewingCreditNote}
           exchange={viewingExchange}
@@ -6776,22 +6892,32 @@ export default function App() {
                   <label>Spare Part to Auto-Deduct (Optional)</label>
                   <select
                     value={jobForm.selectedSparePartId}
-                    onChange={(e) => setJobForm({ ...jobForm, selectedSparePartId: e.target.value })}
+                    onChange={(e) => setJobForm({ ...jobForm, selectedSparePartId: e.target.value, selectedSpareImei: "" })}
                   >
                     <option value="">-- No spare part used --</option>
                     {catalogProducts
                       .filter((p) => p.isSparePart || p.category.includes("Repair"))
                       .map((sp) => (
                         <option key={sp.id} value={sp.id}>
-                          {sp.name} (Stock: {sp.stock}) - Cost: {inr(sp.purchasePrice)}
+                          {sp.name} (Stock: {sp.stock}) {ownerMode && !isStaffIdentity && sp.purchasePrice!=null ? "· Cost " + inr(sp.purchasePrice) : ""}
                         </option>
                       ))}
                   </select>
                 </div>
+                {(() => {
+                  const spare = catalogProducts.find(p => p.id === jobForm.selectedSparePartId);
+                  if (!spare || (!spare.isMobilePhone && !spare.units?.length)) return null;
+                  return <label className="field">Installed spare IMEI
+                    <select required value={jobForm.selectedSpareImei} onChange={e=>setJobForm({...jobForm, selectedSpareImei:e.target.value})}>
+                      <option value="">Choose a physical unit</option>
+                      {spare.units?.filter(u=>u.status === "In Stock").map(u=><option key={u.id} value={u.imei1}>{u.imei1}</option>)}
+                    </select>
+                  </label>;
+                })()}
                 <div className="field">
                   <label>Estimated Total Charge (₹)</label>
                   <input
-                    type="number"
+                    type="number" step="0.01"
                     min="0"
                     value={jobForm.estCost || ""}
                     onChange={(e) => setJobForm({ ...jobForm, estCost: Number(e.target.value) })}
@@ -6801,18 +6927,19 @@ export default function App() {
                 <div className="field">
                   <label>Advance Received (₹)</label>
                   <input
-                    type="number"
+                    type="number" step="0.01"
                     min="0"
                     value={jobForm.advance || ""}
                     onChange={(e) => setJobForm({ ...jobForm, advance: Number(e.target.value) })}
                     placeholder="0"
                   />
                 </div>
+                {jobForm.advance>0&&<div className="field"><label>Advance Payment Mode</label><select aria-label="Advance payment mode" value={jobForm.advancePaymentMethod} onChange={e=>setJobForm({...jobForm,advancePaymentMethod:e.target.value})} required><option value="">Select actual mode</option>{REPAIR_PAYMENT_METHODS.map(m=><option key={m}>{m}</option>)}</select></div>}
                 {ownerMode && (
                   <div className="field full" style={{ background: "var(--paper)", padding: "10px 12px", borderRadius: "8px" }}>
                     <label>💰 Actual Cost to Complete this Job (₹, Optional — Owner Only)</label>
                     <input
-                      type="number"
+                      type="number" step="0.01"
                       min="0"
                       value={jobForm.otherCost || ""}
                       onChange={(e) => setJobForm({ ...jobForm, otherCost: Number(e.target.value) })}
@@ -6836,7 +6963,7 @@ export default function App() {
       {editingJobCostId && ownerMode && (() => {
         const j = db.jobs.find((x) => x.id === editingJobCostId);
         if (!j) return null;
-        const previewProfit = Math.max(0, (Number(jobCostDraft.estCost) || 0) - (j.partsCostTotal || 0) - (Number(jobCostDraft.otherCost) || 0));
+        const previewProfit = round2(jobCostDraft.estCost - (j.partsCostTotal || 0) - jobCostDraft.otherCost);
         return (
           <div className="overlay show">
             <div className="modal">

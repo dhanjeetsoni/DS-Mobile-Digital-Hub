@@ -2,7 +2,9 @@ import React, { useState } from "react";
 import { DollarSign, Printer, CheckCircle2, ChevronDown, ChevronUp, Smartphone, MessageCircle, Send, Check, Coffee } from "lucide-react";
 import { Database, DailyGallaClosing } from "../types";
 import { inr, round2 } from "../utils/indianCurrency";
-import {activeSale,saleReceipts} from "../utils/retailIntegrity";
+import {closingVariances,latestShopClosing,parseCountedMoney} from "../utils/gallaReconciliation";
+import {validMoney} from "../utils/counterValidation";
+import {buildDayBusinessReview,gallaRecordedAmounts} from "../utils/dayBusinessReview";
 import { uid, todayStr, nowTimeStr } from "../utils/fifoEngine";
 import { useAnimatedClose } from "../hooks/useAnimatedClose";
 import { buildDailyGallaEodMessage, openWhatsApp } from "../services/whatsapp";
@@ -10,6 +12,7 @@ import { sendTelegramReport } from "../services/telegram";
 
 interface DailyGallaModalProps {
   db: Database;
+  completeLedger?: boolean;
   onClose: () => void;
   onSaveGalla: (closing: DailyGallaClosing) => void;
   selectedDate?: string;
@@ -17,10 +20,10 @@ interface DailyGallaModalProps {
 }
 
 const DENOMS = [500, 200, 100, 50, 20, 10, 5, 2, 1];
-const ONLINE_METHODS = ["UPI", "Card", "Bank Transfer"];
 
 export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
   db,
+  completeLedger=false,
   onClose,
   onSaveGalla,
   selectedDate = todayStr(),
@@ -29,18 +32,16 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
   // Auto-carry-forward: yesterday's cash left in the drawer is today's
   // opening balance automatically — owner/staff no longer has to
   // remember or re-type it every day.
-  const priorClosings = (db.gallaClosings || [])
-    .filter((g) => g.date < selectedDate)
-    .sort((a, b) => (a.date < b.date ? 1 : -1));
-  const previousClosing = priorClosings[0];
-  const autoOpeningCash = previousClosing
-    ? previousClosing.actualCashCounted
-    : db.settings.openingCashDefault || 0;
+  const previousClosing = latestShopClosing(db.gallaClosings,selectedDate,true);
+  const autoOpeningCash = latestShopClosing(db.gallaClosings,selectedDate)?.openingCash ??
+    previousClosing?.actualCashCounted ?? db.settings.openingCashDefault ?? 0;
 
-  const [openingCash, setOpeningCash] = useState<number>(autoOpeningCash);
+  const [openingInput, setOpeningInput] = useState(String(autoOpeningCash));
+  const openingCash = parseCountedMoney(openingInput);
   const [cashInGalla, setCashInGalla] = useState<string>("");
   const [onlinePayment, setOnlinePayment] = useState<string>("");
   const [notes, setNotes] = useState("");
+  const [acknowledged,setAcknowledged]=useState(false);
   const [showNoteCount, setShowNoteCount] = useState(false);
   const [denomsCount, setDenomsCount] = useState<{ [key: number]: number }>({
     500: 0, 200: 0, 100: 0, 50: 0, 20: 0, 10: 0, 5: 0, 2: 0, 1: 0,
@@ -82,66 +83,32 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
   // khata collections, xerox, repairs & expenses. Owner/staff never has
   // to type any of it in — matches "jitna selling ho automatically add ho jaye". ----
 
-  const salesToday = db.sales.filter(s=>s.date===selectedDate&&activeSale(s));
-  const isOnlineMethod = (m?: string) => !!m && ONLINE_METHODS.includes(m);
-  const cashSales=round2(salesToday.reduce((a,s)=>a+saleReceipts(s).cash,0));
-  const onlineSales=round2(salesToday.reduce((a,s)=>a+saleReceipts(s).online,0));
+  const review=buildDayBusinessReview(db,selectedDate);
+  const {cashSales,cashKhata,cashXerox,cashRepairs,cashExpenses,cashSupplierPaid,cashRefunds,cashExtraIncome,cashOtherIn,cashOtherOut,totalCashIn,totalCashOut,expectedOnline,unallocatedIn,unallocatedOut,chequeIn,chequeOut}=gallaRecordedAmounts(review);
+  const expectedCashInGalla=round2((openingCash ?? 0)+totalCashIn-totalCashOut);
+  const exceptions=[...review.issues];
+  if(!completeLedger)exceptions.unshift("Staff view may omit owner-only transactions; owner must reconcile this counter count.");
+  if(chequeIn||chequeOut)exceptions.push("Cheque movements are separate from cash and online receipts.");
+  if(unallocatedIn||unallocatedOut)exceptions.push("Unallocated receipts "+inr(unallocatedIn)+" / payments "+inr(unallocatedOut)+". Verify payment modes.");
 
-  let cashKhata = 0;
-  let onlineKhata = 0;
-  db.customers.forEach((c) => {
-    (c.payments || []).forEach((p) => {
-      if (p.date !== selectedDate) return;
-      if (isOnlineMethod(p.method)) onlineKhata += p.amount;
-      else if (!p.method || p.method === "Cash") cashKhata += p.amount;
-    });
-  });
-
-  const xeroxToday = (db.xeroxEntries || []).filter((x) => x.date === selectedDate);
-  const cashXerox = xeroxToday.filter((x) => x.paymentMethod === "Cash").reduce((a, x) => a + x.totalAmount, 0);
-  const onlineXerox = xeroxToday.filter((x) => isOnlineMethod(x.paymentMethod)).reduce((a, x) => a + x.totalAmount, 0);
-
-  const cashRepairs = db.jobs.filter((j) => j.receivedDate === selectedDate || j.deliveredDate === selectedDate).reduce((a, j) => {
-    let amt = 0;
-    if (j.receivedDate === selectedDate) amt += j.advance || 0;
-    if (j.deliveredDate === selectedDate && (!j.deliveryPaymentMethod || j.deliveryPaymentMethod === "Cash")) {
-      amt += Math.max(0, (j.finalCharge ?? j.estCost ?? 0) - (j.advance || 0));
-    }
-    return a + amt;
-  }, 0);
-  const onlineRepairs = db.jobs.filter((j) => j.deliveredDate === selectedDate && isOnlineMethod(j.deliveryPaymentMethod)).reduce((a, j) => {
-    return a + Math.max(0, (j.finalCharge ?? j.estCost ?? 0) - (j.advance || 0));
-  }, 0);
-
-  const cashExpenses = (db.expenses.shop || []).concat(db.expenses.personal || [], db.expenses.other || [])
-    .filter((e) => e.date === selectedDate && (!e.method || e.method === "Cash")).reduce((a, e) => a + e.amount, 0);
-  const cashSupplierPaid = round2((db.supplierPayments || []).filter((p) => p.date === selectedDate && p.method === "Cash").reduce((a, p) => a + p.amount, 0)+(db.purchases||[]).filter(p=>p.date===selectedDate&&p.paymentStatus==="Paid Cash").reduce((a,p)=>a+p.total,0));
-  const cashRefunds = db.returns.filter((r) => r.date === selectedDate && r.refundMethod === "Cash").reduce((a, r) => a + (r.settlementAmount || 0), 0);
-  const cashExtraIncome = (db.extraIncome || []).filter((e) => e.date === selectedDate && (!e.method || e.method === "Cash")).reduce((a, e) => a + e.amount, 0);
-
-  const totalCashIn = cashSales + cashKhata + cashXerox + cashRepairs + cashExtraIncome;
-  const totalCashOut = cashExpenses + cashSupplierPaid + cashRefunds;
-  const expectedCashInGalla = round2(openingCash + totalCashIn - totalCashOut);
-  const expectedOnline = round2(onlineSales + onlineKhata + onlineXerox + onlineRepairs);
-
-  const actualCashCounted = showNoteCount
-    ? DENOMS.reduce((a, d) => a + d * (denomsCount[d] || 0), 0)
-    : Number(cashInGalla) || 0;
-  const onlineReceived = Number(onlinePayment) || 0;
-
-  const cashDiff = round2(actualCashCounted - expectedCashInGalla);
-  const onlineDiff = round2(onlineReceived - expectedOnline);
-  const validCounts=(showNoteCount||cashInGalla.trim()!==""&&Number.isFinite(Number(cashInGalla))&&Number(cashInGalla)>=0)&&onlinePayment.trim()!==""&&Number.isFinite(Number(onlinePayment))&&Number(onlinePayment)>=0&&Number.isFinite(openingCash)&&openingCash>=0;
+  const noteTotal = DENOMS.reduce((total,denom) => total + denom * denomsCount[denom], 0);
+  const validNotes = DENOMS.every(denom=>Number.isSafeInteger(denomsCount[denom])&&denomsCount[denom]>=0)&&validMoney(noteTotal);
+  const actualCashCounted = showNoteCount ? (validNotes ? noteTotal : null) : parseCountedMoney(cashInGalla);
+  const onlineReceived = parseCountedMoney(onlinePayment);
+  const {cashDiff,onlineDiff,exceptions:variances} = closingVariances(actualCashCounted,expectedCashInGalla,onlineReceived,expectedOnline);
+  exceptions.push(...variances);
+  const validCounts = openingCash!==null && actualCashCounted!==null && onlineReceived!==null;
 
   const handleSaveClosing = () => {
-    if(!validCounts)return;
-    const existing = (db.gallaClosings || []).find((g) => g.date === selectedDate);
+    if (openingCash===null || actualCashCounted===null || onlineReceived===null ||
+        cashDiff===null || onlineDiff===null || (exceptions.length>0&&(!acknowledged||!notes.trim()))) return;
+    const existing = (db.gallaClosings || []).find((g) => g.date === selectedDate && (completeLedger?g.scope!=="counter":g.scope==="counter"));
     if (existing) {
       const confirmReplace = window.confirm(
         `${selectedDate} pehle se close ho chuka hai (${existing.closedAt} par record hua tha). Is naye count se purana closing replace karein?`
       );
       if (!confirmReplace) return;
-      db.gallaClosings = (db.gallaClosings || []).filter((g) => g.date !== selectedDate);
+      db.gallaClosings = (db.gallaClosings || []).filter((g) => g.id !== existing.id);
     }
 
     const closing: DailyGallaClosing = {
@@ -153,7 +120,8 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
       cashKhataCollected: cashKhata,
       cashXeroxTotal: cashXerox,
       cashRepairCollected: cashRepairs,
-      cashExtraIncome,
+      cashExtraIncome,cashOtherIn,cashOtherOut,
+      scope:completeLedger?"shop":"counter",reviewExceptions:exceptions,
       cashExpensesPaid: cashExpenses,
       cashSupplierPaid,
       cashRefundsPaid: cashRefunds,
@@ -164,7 +132,7 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
       expectedOnlinePayment: expectedOnline,
       onlineDiff,
       denominations: showNoteCount ? (denomsCount as any) : undefined,
-      status: "Closed & Verified",
+      status: exceptions.length?"Closed with exceptions":"Closed & Verified",
       notes,
     };
 
@@ -195,7 +163,7 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
         {isSaved && savedRecord ? (
           <div id="print-area">
             <div className="invoice-paper" style={{ padding: "24px" }}>
-              <div className="status-strip ok">DAILY GALLA CLOSING VOUCHER</div>
+              <div className="jam-invoice-devotion">॥ जय माता दी ॥</div><div className="status-strip ok">DAILY GALLA CLOSING VOUCHER</div>
               <div style={{ display: "flex", justifyContent: "space-between", borderBottom: "1px solid var(--line)", paddingBottom: "12px", marginTop: "12px" }}>
                 <div>
                   <h2 style={{ margin: 0, color: "var(--navy)" }}>{db.settings.shopName}</h2>
@@ -210,8 +178,8 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
               <div className="grid cols-2" style={{ gap: "16px", marginTop: "16px" }}>
                 <div>
                   <div className="kv"><span>Opening Balance</span><b>{inr(savedRecord.openingCash)}</b></div>
-                  <div className="kv"><span>+ Today's Sales/Collections (Cash)</span><b>+{inr(savedRecord.cashSales + savedRecord.cashKhataCollected + savedRecord.cashXeroxTotal + savedRecord.cashRepairCollected + (savedRecord.cashExtraIncome || 0))}</b></div>
-                  <div className="kv"><span>- Today's Expenses/Payments (Cash)</span><b>-{inr(savedRecord.cashExpensesPaid + savedRecord.cashSupplierPaid + savedRecord.cashRefundsPaid)}</b></div>
+                  <div className="kv"><span>+ Today's Sales/Collections (Cash)</span><b>+{inr(savedRecord.cashSales + savedRecord.cashKhataCollected + savedRecord.cashXeroxTotal + savedRecord.cashRepairCollected + (savedRecord.cashExtraIncome || 0)+(savedRecord.cashOtherIn||0))}</b></div>
+                  <div className="kv"><span>- Today's Expenses/Payments (Cash)</span><b>-{inr(savedRecord.cashExpensesPaid + savedRecord.cashSupplierPaid + savedRecord.cashRefundsPaid+(savedRecord.cashOtherOut||0))}</b></div>
                   <div className="kv" style={{ fontWeight: 800, background: "var(--blue-light)", padding: "8px" }}>
                     <span>Expected Closing Balance:</span>
                     <b style={{ color: "var(--navy)" }}>{inr(savedRecord.expectedCash)}</b>
@@ -226,6 +194,7 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
                 </div>
               </div>
 
+              {savedRecord.reviewExceptions?.length? <div className="notice"><b>{savedRecord.status}</b>{savedRecord.reviewExceptions.map(x=><div key={x}>{x}</div>)}</div>:null}
               {savedRecord.notes && (
                 <div style={{ marginTop: "12px", fontSize: "12px", color: "var(--ink-soft)" }}>
                   <b>Notes:</b> {savedRecord.notes}
@@ -245,7 +214,7 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
                 Auto-calculated from today's sales — nothing to type here
               </div>
               <div className="grid cols-2" style={{ gap: "4px 20px" }}>
-                <div className="kv" style={{ fontSize: "13px" }}><span>Opening Balance (yesterday's cash carried forward)</span><b>{inr(openingCash)}</b></div>
+                <div className="kv" style={{ fontSize: "13px" }}><span>Opening Balance (yesterday's cash carried forward)</span><b>{inr(openingCash??0)}</b></div>
                 <div className="kv" style={{ fontSize: "13px" }}><span>Today's Cash Sales/Collections Added</span><b style={{ color: "var(--green)" }}>+{inr(totalCashIn)}</b></div>
                 <div className="kv" style={{ fontSize: "13px" }}><span>Today's Cash Expenses/Payments Subtracted</span><b style={{ color: "var(--red)" }}>-{inr(totalCashOut)}</b></div>
                 <div className="kv" style={{ fontSize: "13px" }}><span>= Expected Closing Balance</span><b style={{ color: "var(--navy)" }}>{inr(expectedCashInGalla)}</b></div>
@@ -277,7 +246,7 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
               {!previousClosing && (
                 <div className="field" style={{ marginTop: "8px", maxWidth: "220px" }}>
                   <label style={{ fontSize: "11px" }}>First time? Set today's opening balance manually</label>
-                  <input type="number" min="0" value={openingCash} onChange={(e) => setOpeningCash(Number(e.target.value))} />
+                  <input type="number" min="0" step="0.01" aria-label="Opening cash" value={openingInput} onChange={(e) => setOpeningInput(e.target.value)} />
                 </div>
               )}
             </div>
@@ -288,12 +257,15 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
                 <input
                   type="number"
                   min="0"
+                  step="0.01"
+                  aria-label="Counted cash"
                   placeholder="e.g. 8500"
                   value={cashInGalla}
+                  disabled={showNoteCount}
                   onChange={(e) => setCashInGalla(e.target.value)}
                   style={{ fontSize: "18px", fontWeight: 700, padding: "12px" }}
                 />
-                {cashInGalla !== "" && (
+                {cashDiff !== null && openingCash!==null && (
                   <div className="kv" style={{ marginTop: "6px", fontSize: "12.5px" }}>
                     <span>vs Expected {inr(expectedCashInGalla)}:</span>{diffBadge(cashDiff)}
                   </div>
@@ -316,7 +288,7 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
                           type="number" min="0" step="1"
                           value={denomsCount[d] || ""}
                           placeholder="0"
-                          onChange={(e) => setDenomsCount({ ...denomsCount, [d]: Math.max(0, parseInt(e.target.value) || 0) })}
+                          onChange={(e) => setDenomsCount({ ...denomsCount, [d]: e.target.value === "" ? 0 : Number(e.target.value) })}
                           style={{ width: "50px", padding: "3px", fontSize: "12px", textAlign: "center" }}
                         />
                       </div>
@@ -333,6 +305,8 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
                 <input
                   type="number"
                   min="0"
+                  step="0.01"
+                  aria-label="Actual online receipts"
                   placeholder={`System detected ${inr(expectedOnline)}`}
                   value={onlinePayment}
                   onChange={(e) => setOnlinePayment(e.target.value)}
@@ -346,7 +320,7 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
                 >
                   Copy expected online amount (verify against actual receipts)
                 </button>
-                {onlinePayment !== "" && (
+                {onlineDiff !== null && (
                   <div className="kv" style={{ marginTop: "10px", fontSize: "12.5px" }}>
                     <span>vs Expected {inr(expectedOnline)}:</span>{diffBadge(onlineDiff)}
                   </div>
@@ -354,9 +328,11 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
               </div>
             </div>
 
+            {!validCounts&&<p className="hint">Enter opening cash, counted cash and actual online receipts in rupees with up to two decimals. Note counts must be whole numbers.</p>}
+            {exceptions.length>0&&<div className="notice"><b>Reconciliation exceptions</b>{exceptions.map(x=><p key={x}>{x}</p>)}<label><input type="checkbox" checked={acknowledged} onChange={e=>setAcknowledged(e.target.checked)}/> Save counted amounts with these exceptions; owner review required.</label></div>}
             <div className="field full" style={{ marginTop: "14px" }}>
-              <label>Remarks / Notes (optional)</label>
-              <input placeholder="e.g. Verified by Ramesh at 9:30 PM" value={notes} onChange={(e) => setNotes(e.target.value)} />
+              <label>Remarks / Notes {exceptions.length?"(required for exceptions)":"(optional)"}</label>
+              <input aria-label="Closing notes" placeholder="e.g. Verified by Ramesh at 9:30 PM" value={notes} onChange={(e) => setNotes(e.target.value)} />
             </div>
           </div>
         )}
@@ -379,7 +355,7 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
           ) : (
             <button
               className="btn primary"
-              disabled={!validCounts}
+              disabled={!validCounts||(exceptions.length>0&&(!acknowledged||!notes.trim()))}
               onClick={handleSaveClosing}
             >
               <CheckCircle2 size={14} /> Lock &amp; Save Today's Galla Closing

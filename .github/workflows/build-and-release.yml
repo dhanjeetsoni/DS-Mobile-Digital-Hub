@@ -1,14 +1,13 @@
 name: Build & Release (Step 12)
 
-# Builds the Windows installer + Staff/Owner Android APKs and attaches
+# Builds the Windows installer + one Jai Ambey Unified Android APK and attaches
 # them to a GitHub Release. This workflow only BUILDS and SIGNS — it never
 # touches the app_versions table or Supabase. Publishing to real devices
 # is always the separate, manual "upload + Make Live" step in the Owner
 # app's App Versions panel (Step 12.3) — see STEP12-APP-UPDATE-SETUP.md.
 #
-# Trigger: either push a tag like v1.4.0, OR go to the Actions tab on
-# GitHub.com, open this workflow, and click "Run workflow" (no git command
-# needed for the manual path).
+# Push a version tag or start the workflow manually. A release/vX.Y.Z
+# branch can also build and publish the exact, checked main commit.
 on:
   push:
     tags:
@@ -17,33 +16,74 @@ on:
       - main
       - 'hardening/production-reliability-*'
       - 'hardening/selected-scope-*'
+      - 'hardening/jai-ambey-gst-workbench'
+      - 'release/v*.*.*'
   workflow_dispatch:
     inputs:
       version:
         description: "Version label for this manual build (e.g. 1.0.0-test)"
         required: false
-        default: "0.0.1-test"
+        default: "1.2.0-test"
 
 # Superseded main-branch builds need not consume two native runners.
 concurrency:
   group: native-${{ github.ref }}
   cancel-in-progress: ${{ github.ref_type == 'branch' && github.event_name == 'push' }}
 
+env:
+  # This run produced the shipped 1.1.0 APK and EXE.
+  UPGRADE_BASELINE_RUN: ${{ vars.UPGRADE_BASELINE_RUN || '48231916284' }}
+  UPGRADE_BASELINE_SHA: ${{ vars.UPGRADE_BASELINE_SHA || '3890b4b2f3df628b9fd39049ba5929f933cda81f' }}
+  CI_VERSION_BASE: ${{ vars.CI_VERSION_BASE || '1.2.0' }}
+  RELEASE_BUILD: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/heads/release/v') }}
+
 jobs:
   validate:
     outputs:
       sha: ${{ steps.source.outputs.sha }}
+      release_tag: ${{ steps.source.outputs.release_tag }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.sha }}
       - name: Record validated source
         id: source
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          source_sha="$(git rev-parse HEAD)"
+          echo "sha=$source_sha" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/heads/release/v* ]]; then
+            tag="${GITHUB_REF_NAME#release/}"
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            main="$(git ls-remote origin refs/heads/main | cut -f1)"
+            [[ "$source_sha" == "$main" ]]
+            [[ -z "$(git ls-remote --tags origin "refs/tags/$tag")" ]]
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=main&event=push&head_sha=$source_sha&per_page=100" |
+              jq -e --arg sha "$source_sha" '([.workflow_runs[] | select(.head_sha == $sha and .conclusion == "success") | .name] | unique) as $names | ["Build & Release (Step 12)","Hardening checks","Windows and Android variant acceptance"] - $names == []'
+          elif [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            tag="$GITHUB_REF_NAME"
+          elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            [[ "$REQUESTED_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+            tag="manual-$REQUESTED_VERSION-run$GITHUB_RUN_NUMBER"
+          else
+            exit 0
+          fi
+          echo "release_tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Verify and fetch previous release source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$UPGRADE_BASELINE_RUN" =~ ^[0-9]+$ && "$UPGRADE_BASELINE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$UPGRADE_BASELINE_RUN" | jq -e --arg sha "$UPGRADE_BASELINE_SHA" '.head_sha == $sha and .conclusion == "success"'
+          git fetch --no-tags --depth=1 origin "$UPGRADE_BASELINE_SHA"
       - uses: actions/setup-node@v6
         with:
           node-version: 22
@@ -77,6 +117,10 @@ jobs:
           done
           npx playwright install --with-deps chromium
       - run: node scripts/browser-smoke.mjs
+      - name: Read digital and scanned supplier PDFs without a remote provider
+        run: node scripts/local-purchase-pdf-smoke.mjs
+      - name: Replay previous-version stock and offline bill
+        run: node scripts/upgrade-offline-smoke.mjs "$UPGRADE_BASELINE_SHA"
       - uses: actions/upload-artifact@v6
         if: always()
         with:
@@ -115,8 +159,10 @@ jobs:
             version="$REQUESTED_VERSION"
           elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
             version="${GITHUB_REF_NAME#v}"
+          elif [[ "$GITHUB_REF" == refs/heads/release/v* ]]; then
+            version="${GITHUB_REF_NAME#release/v}"
           else
-            version="1.0.0-ci.$GITHUB_RUN_NUMBER"
+            version="$CI_VERSION_BASE-ci.$GITHUB_RUN_NUMBER"
           fi
           if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "Invalid version label"; exit 1
@@ -148,8 +194,8 @@ jobs:
             echo "has_key=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Require updater signing for tagged releases
-        if: startsWith(github.ref, 'refs/tags/v') && steps.signing_check.outputs.has_key != 'true'
+      - name: Require updater signing for published releases
+        if: env.RELEASE_BUILD == 'true' && steps.signing_check.outputs.has_key != 'true'
         run: exit 1
 
       - name: Disable updater signing if no key is set yet
@@ -181,7 +227,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           $dir = "src-tauri/target/release/bundle/nsis"
           $installers = @(Get-ChildItem "$dir/*.exe" -File)
-          if ($installers.Count -eq 0) { throw "No Windows installer produced" }
+          if ($installers.Count -ne 1) { throw "Expected exactly one NSIS installer" }
           $report = foreach ($file in $installers) {
             $signature = "$($file.FullName).sig"
             $hasSignature = (Test-Path $signature) -and ((Get-Item $signature).Length -gt 0)
@@ -218,14 +264,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        # Phase 17.2 (2026-09-20, PROJECT_PLAN.md): the dedicated "staff"
-        # and "owner" Android APKs are retired — "mobile" (DS Mobile, the
-        # unified login for both roles, see App.tsx's VITE_APP_VARIANT
-        # handling) is now the only Android build this workflow produces.
-        # No app_versions row had ever been published for any platform and
-        # no real device had ever signed in (verified against the live
-        # Supabase project before removing these) — so nothing depends on
-        # the old builds still being produced.
+        # Owner and staff use the same package.
         variant: [mobile]
     steps:
       - uses: actions/checkout@v6
@@ -274,8 +313,10 @@ jobs:
             version="$REQUESTED_VERSION"
           elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
             version="${GITHUB_REF_NAME#v}"
+          elif [[ "$GITHUB_REF" == refs/heads/release/v* ]]; then
+            version="${GITHUB_REF_NAME#release/v}"
           else
-            version="1.0.0-ci.$GITHUB_RUN_NUMBER"
+            version="$CI_VERSION_BASE-ci.$GITHUB_RUN_NUMBER"
           fi
           if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "Invalid version label"; exit 1
@@ -305,7 +346,8 @@ jobs:
         run: |
           echo "VITE_SUPABASE_URL=${{ secrets.VITE_SUPABASE_URL }}" >> .env
           echo "VITE_SUPABASE_PUBLISHABLE_KEY=${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}" >> .env
-          echo "VITE_APP_VARIANT=${{ matrix.variant }}" >> .env
+          echo "VITE_APP_VARIANT=mobile" >> .env
+          echo "VITE_APP_ANDROID_ROLE=${{ matrix.variant }}" >> .env
           echo "VITE_APP_PLATFORM=${{ matrix.variant }}-android" >> .env
           echo "VITE_APP_VERSION=${{ env.APP_VERSION }}" >> .env
           echo "VITE_APP_BUILD=${{ env.APP_BUILD_NUMBER }}" >> .env
@@ -353,7 +395,7 @@ jobs:
         # release build is always unsigned regardless of secrets.
         run: node scripts/ci-wire-android-signing.mjs src-tauri/gen/android/app/build.gradle.kts
 
-      - name: Wire Bluetooth permissions into AndroidManifest.xml (Phase 4 thermal printer, idempotent, always run)
+      - name: Configure permissions for Android receipt printing
         # `tauri android init`'s template has no Bluetooth permissions at
         # all, so without this step the Bluetooth Print feature
         # (src/services/thermalPrinter.ts) has no chance of working on a
@@ -375,9 +417,11 @@ jobs:
         # source) — without this step, checkStatus() always reports
         # isAvailable: false on a real device regardless of hardware.
         run: node scripts/ci-wire-android-biometric-permission.mjs src-tauri/gen/android/app/src/main/AndroidManifest.xml
+      - name: Configure Android keyboard resize
+        run: node scripts/ci-wire-android-window-resize.mjs
 
-      - name: Require Android release keystore for tagged releases
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Require Android release keystore for published releases
+        if: env.RELEASE_BUILD == 'true'
         shell: bash
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -430,16 +474,7 @@ jobs:
             sleep "$delay"
           done
 
-      - name: Rename APK with variant name (Tauri gives Staff and Owner builds the identical filename otherwise)
-        # Both matrix jobs produce a file literally named e.g. "app-universal-release.apk"
-        # under their own outputs/apk folder — fine as separate build artifacts (different
-        # artifact NAME above keeps them apart), but the release job below downloads every
-        # artifact into one shared "dist-artifacts" folder and attaches every file to one
-        # GitHub Release. GitHub Release assets must have unique filenames, so whichever
-        # variant's identically-named .apk uploads second silently overwrites/replaces the
-        # first — one whole variant (Staff or Owner) has been missing from every Release,
-        # even though both built successfully. Renaming here (each variant's own build
-        # step, before either touches the shared folder) is the fix.
+      - name: Rename unified APK for release
         shell: bash
         run: |
           find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -print0 | while IFS= read -r -d '' f; do
@@ -450,8 +485,12 @@ jobs:
       - name: Verify packaged APK, permissions, signing and version
         shell: bash
         env:
-          REQUIRE_RELEASE_SIGNING: ${{ startsWith(github.ref, 'refs/tags/v') }}
-        run: python3 scripts/verify-native-apk.py src-tauri/gen/android/app/build/outputs/apk "$APP_BUILD_NUMBER" dist
+          REQUIRE_RELEASE_SIGNING: ${{ env.RELEASE_BUILD }}
+          REQUIRE_ANDROID_COUNTER_PRINTER: "true"
+        run: python3 scripts/verify-native-apk.py src-tauri/gen/android/app/build/outputs/apk "$APP_BUILD_NUMBER" dist "${{ matrix.variant }}"
+
+      - name: Name verification report uniquely
+        run: mv src-tauri/gen/android/app/build/outputs/apk/apk-verification.json src-tauri/gen/android/app/build/outputs/apk/apk-verification-${{ matrix.variant }}.json
 
       - name: Upload ${{ matrix.variant }} APK
         uses: actions/upload-artifact@v6
@@ -459,7 +498,7 @@ jobs:
           name: ${{ matrix.variant }}-android-apk
           path: |
             src-tauri/gen/android/app/build/outputs/apk/**/*.apk
-            src-tauri/gen/android/app/build/outputs/apk/apk-verification.json
+            src-tauri/gen/android/app/build/outputs/apk/apk-verification-${{ matrix.variant }}.json
           if-no-files-found: error
 
   windows-runtime:
@@ -468,15 +507,22 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v7
         with:
           name: windows-installer
+          path: previous-windows
+          run-id: ${{ env.UPGRADE_BASELINE_RUN }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v7
+        with:
+          name: windows-installer
           path: windows-artifact
-      - name: Install and verify rendered login
+      - name: Upgrade installed Windows app and verify rendered login
         shell: powershell
-        run: ./scripts/windows-runtime-smoke.ps1 -ArtifactRoot windows-artifact -OutputDirectory windows-runtime-review
+        run: ./scripts/windows-runtime-smoke.ps1 -ArtifactRoot windows-artifact -OutputDirectory windows-runtime-review -PreviousArtifactRoot previous-windows -PreviousSource $env:UPGRADE_BASELINE_SHA
       - uses: actions/upload-artifact@v6
         if: always()
         with:
@@ -486,39 +532,51 @@ jobs:
 
   android-emulator:
     needs: [android]
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [mobile]
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     permissions:
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v7
         with:
           name: mobile-android-apk
+          path: previous-apk
+          run-id: ${{ env.UPGRADE_BASELINE_RUN }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v7
+        with:
+          name: ${{ matrix.variant }}-android-apk
           path: emulator-apk
       - name: Enable KVM for Android emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Install APK and verify the rendered login screen
+      - name: Upgrade the signed APK and verify the rendered login screen
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 34
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: bash scripts/android-emulator-smoke.sh emulator-apk android-runtime-review
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash scripts/android-emulator-smoke.sh emulator-apk android-runtime-review "${{ matrix.variant }}" previous-apk
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: android-runtime-review
+          name: android-runtime-review-${{ matrix.variant }}
           path: android-runtime-review/
           if-no-files-found: warn
 
   release:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, android, android-emulator, windows-runtime]
+    if: needs.validate.outputs.release_tag != ''
+    needs: [validate, windows, android, android-emulator, windows-runtime]
     runs-on: ubuntu-latest
     # Needed so the built-in GITHUB_TOKEN can create a Release and attach
     # files to it — without this the repo's default (read-only) token
@@ -533,14 +591,26 @@ jobs:
           path: dist-artifacts
       - uses: actions/download-artifact@v7
         with:
-          pattern: "*-android-apk"
+          pattern: mobile-android-apk
           path: dist-artifacts
 
-      - name: Create GitHub Release with all builds attached
+      - name: Select the verified unified APK and Windows installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -d '' apks < <(find dist-artifacts -type f -name '*.apk' -print0)
+          mapfile -d '' exes < <(find dist-artifacts -type f -name '*.exe' -print0)
+          [[ ${#apks[@]} == 1 && ${#exes[@]} == 1 ]] || { echo "Expected one APK and one EXE"; exit 1; }
+          mkdir -p release
+          cp "${apks[0]}" release/Jai-Ambey-Unified.apk
+          cp "${exes[0]}" release/Jai-Ambey-Windows.exe
+
+      - name: Publish the two installers
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ github.event_name == 'workflow_dispatch' && format('manual-{0}-run{1}', github.event.inputs.version, github.run_number) || github.ref_name }}
-          # Attach every build so a human downloads + uploads them into the
-          # Owner app's App Versions panel - this workflow never publishes
-          # to app_versions/Supabase itself (see file header comment).
-          files: dist-artifacts/**/*
+          tag_name: ${{ needs.validate.outputs.release_tag }}
+          target_commitish: ${{ needs.validate.outputs.sha }}
+          fail_on_unmatched_files: true
+          files: |
+            release/Jai-Ambey-Unified.apk
+            release/Jai-Ambey-Windows.exe

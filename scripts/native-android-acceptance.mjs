@@ -57,11 +57,23 @@ const platform="native-android",mobile=true;
 for(const role of ["staff","manager"]){
  let browser,ctx,p;
  try{
+  // Complete the previous task transition before clearing the shared package.
+  // A delayed stop must not race the next role's cold launch.
+  adb("shell","input","keyevent","KEYCODE_HOME");
+  adb("shell","am","wait-for-broadcast-idle");
   adb("shell","am","force-stop",packageName);
   assert.match(adb("shell","pm","clear",packageName),/Success/);
+  adb("shell","am","wait-for-broadcast-idle");
+  const stopped=()=>!adb("shell","pidof "+packageName+" || true");
+  for(let i=0;i<30&&!stopped();i++)await new Promise(resolve=>setTimeout(resolve,500));
+  assert(stopped(),"Previous app process still running before "+role);
   const activity=adb("shell","cmd","package","resolve-activity","--brief",packageName).split("\n").at(-1).trim();
   const launchStart=performance.now();
-  const launchOutput=adb("shell","am","start","-W","-n",activity);
+  assert(activity.startsWith(packageName+"/"),"Unexpected launcher activity");
+  const launchOutput=adb("shell","am","start","-W","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER","-f","0x10200000","-n",activity);
+  assert.match(launchOutput,/Status: ok/);
+  const launchPid=adb("shell","pidof",packageName).split(/\s+/)[0];
+  console.log("Cold start",role,launchPid,launchOutput);
   // A DevTools socket may exist while Chromium has no page target yet.
   // Wait on /json/list before attaching and refresh the forward if PID changes.
   const originPattern=/^https?:\/\/(tauri\.localhost|localhost)(:\d+)?(\/|$)/;
@@ -137,12 +149,26 @@ for(const role of ["staff","manager"]){
      if(!mobile)await p.getByText("Login (ID / Password)",{exact:true}).click();
      const login=p.locator("#staff-gate-login-id"),password=p.locator("#staff-gate-password"),submit=p.getByRole("button",{name:"Login",exact:true});
      await login.waitFor();
-     await submit.click();await p.getByRole("alert").getByText("Login ID aur Password dono bharo.").waitFor();assert.equal(signInCount,0);
+     await submit.waitFor({state:"visible",timeout:30000});
+     await submit.scrollIntoViewIfNeeded({timeout:30000});
+     await submit.click({timeout:45000});await p.getByRole("alert").getByText("Login ID aur Password dono bharo.").waitFor();assert.equal(signInCount,0);
      await login.fill(role);await password.fill("invalid");await submit.click();await p.getByText("Galat Login ID ya Password.",{exact:true}).waitFor();assert.equal(signInCount,1);
      await password.fill("CI-synthetic-only");await submit.click();await p.locator("#app").waitFor({timeout:30000});
      results.push({platform,role,feature:"cold-launch-login",elapsedMs:Math.round(performance.now()-launchStart),launchOutput,status:"measured"});
      assert.equal(signInCount,2);
      assert.equal(await p.locator("#staff-gate-password").count(),0);
+     if(role==="staff"){
+      // This AVD has no bonded printers. Exercise the real IPC and Kotlin
+      // bridge without printing on a device or touching shop data.
+      adb("shell","pm","grant",packageName,"android.permission.BLUETOOTH_CONNECT");
+      const outcome=await p.evaluate(async()=>Promise.race([
+       window.__TAURI_INTERNALS__.invoke("print_android_receipt",{bytes:[27,64]})
+        .then(()=>"unexpected print success",error=>String(error)),
+       new Promise(resolve=>setTimeout(()=>resolve("printer IPC timed out"),5000)),
+      ]));
+      assert.match(outcome,/Turn on Bluetooth|Pair a Bluetooth receipt printer/, "Unexpected native printer response");
+      results.push({platform,role,feature:"native-printer-no-device-response",status:"functional"});
+     }
      // Operate the actual POS in each platform/role, with the network
      // isolated. Verify a paise-valued service, quantity, and removal.
      await p.getByRole("button",{name:"Open global tool search"}).click();
@@ -294,6 +320,19 @@ for(const role of ["staff","manager"]){
        await p.getByRole("textbox",{name:"Find a tool"}).fill(key);
        await p.locator('[data-command-key="'+key+'"]').click();
        await p.locator('#page[data-current-page="'+key+'"]').waitFor();
+       if(key==="purchases" && process.argv[2]==="390") {
+        await p.getByRole("button",{name:/New Stock Inward \/ Purchase Bill/}).click();
+        const purchase=p.locator(".overlay .modal").filter({hasText:"Purchase invoice scanner"});
+        const file=purchase.getByLabel("Read PDF on this device",{exact:true});
+        for(const [kind,minimum] of [["digital",6],["scanned",4]]) {
+         await file.setInputFiles({name:`purchase-${kind}.pdf`,mimeType:"application/pdf",buffer:readFileSync(`scripts/fixtures/purchase-${kind}.pdf`)});
+         await purchase.getByText(/Larkfield Stationers/).first().waitFor({timeout:100000});
+         assert((await purchase.getByRole("button",{name:"Copy reviewed line to form"}).count())>=minimum);
+        }
+        await purchase.locator(".modal-head button").click();
+        await purchase.waitFor({state:"detached"});
+        console.log("PASS Android WebView read both digital and raster invoices with embedded assets");
+       }
        const geom=await p.evaluate(()=>({w:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,text:document.querySelector("#page").innerText.trim().length}));
        assert(geom.text>0&&geom.scroll<=geom.w+1,"Broken platform route "+platform+"/"+key+" "+JSON.stringify(geom));
        if(mobile){
@@ -332,6 +371,7 @@ for(const role of ["staff","manager"]){
       await p.screenshot({path:"visual-review/platforms/"+platform+"-manager.png",animations:"disabled"});
      }
      writeFileSync("visual-review/platforms/"+role+"-memory.txt",adb("shell","dumpsys","meminfo",packageName));
+     assert.equal(adb("shell","pidof",packageName).split(/\s+/)[0],launchPid,"App process restarted during "+role);
      assert.deepEqual(errors,[],"Uncaught errors for "+platform+"/"+role);
      console.log("PASS variant "+platform+" "+role+" login and route coverage; mocked cloud only");
     }finally{

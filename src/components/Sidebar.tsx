@@ -127,11 +127,11 @@ interface SidebarProps {
 // §4.2 "explicitly left out" paragraph calls desktop-only (bulk tools, deep
 // multi-tab reporting, etc.) -- kept as its own named list, not inlined,
 // so a future change to the Pro set is a one-line edit here.
-const MOBILE_PRO_SECONDARY_KEYS = ["products", "ownerreports", "saleshistory", "plDashboard", "staffAccess", "settings"];
+const MOBILE_PRO_SECONDARY_KEYS = ["products", "stockReview", "purchases", "supplierKhata", "dailyreview", "ownerreports", "saleshistory", "plDashboard", "staffAccess", "settings"];
 // Phase 17.4 §4.1/§4.2 — Pro's PRIMARY_NAV_ITEMS subset. "sell" is always
 // included (Lite's own baseline); "gallaClosing" (Daily Galla closing) is
 // the one primary item Pro adds on top of Lite.
-const MOBILE_PRO_PRIMARY_KEYS = ["sell", "gallaClosing"];
+const MOBILE_PRO_PRIMARY_KEYS = ["sell", "gallaClosing", "jobs", "khata", "xeroxGrid"];
 
 // 6 Core Daily Counter Items for Ultra-Easy Counter Work
 export const PRIMARY_NAV_ITEMS = [
@@ -421,10 +421,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
         <div>
           <div className="name" id="brandNameText">
-            {db.settings.shopName || "DS MOBILE"}
+            {db.settings.shopName || "JAI AMBEY MOBILES & ELECTRONICS"}
           </div>
           <div className="tag" style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-            <span>Digital Retail OS</span>
+            <span className="jam-devotion">॥ जय माता दी ॥</span>
             {easyMode && (
               <span style={{ background: "var(--green)", color: "#fff", padding: "1px 5px", borderRadius: "4px", fontSize: "8.5px" }}>
                 

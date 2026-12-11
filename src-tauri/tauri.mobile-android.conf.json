@@ -1,11 +1,11 @@
 {
-  "productName": "DS Mobile",
+  "productName": "Jai Ambey",
   "identifier": "com.dsmobile.digitalhub",
   "app": {
     "windows": [
       {
         "label": "main",
-        "title": "DS Mobile",
+        "title": "Jai Ambey",
         "url": "index.html",
         "create": true,
         "visible": true

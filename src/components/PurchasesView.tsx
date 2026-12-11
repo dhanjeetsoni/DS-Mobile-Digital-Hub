@@ -6,7 +6,8 @@ import { todayStr, uid } from "../utils/fifoEngine";
 import { supabase, isCloudConfigured } from "../services/supabaseClient";
 import { queueOfflineOperation } from "../services/repository";
 import {PurchaseInvoiceScanner} from "./PurchaseInvoiceScanner";
-import {validPurchaseAmounts} from "../utils/purchaseInvoiceDraft";
+import {purchaseInwardIssue} from "../utils/purchaseInwardGuard";
+import {LandedCostPanel} from "./LandedCostPanel";
 
 interface PurchasesViewProps {
   db: Database;
@@ -16,6 +17,8 @@ interface PurchasesViewProps {
   // db.products, unchanged.
   catalogProducts?: Product[];
   storeId?: string;
+  ownerTools?:boolean;
+  onOpenBillReview?:()=>void;
   onUpdate: () => void;
   toast: (msg: string, type?: "green" | "red" | "amber") => void;
 }
@@ -32,6 +35,8 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
   db,
   catalogProducts,
   storeId,
+  ownerTools=false,
+  onOpenBillReview,
   onUpdate,
   toast,
 }) => {
@@ -63,18 +68,18 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
       toast("Sahi product chunein", "red");
       return;
     }
-    if (!validPurchaseAmounts(qty,purchasePrice)) {
-      toast("Sahi quantity aur price daalein", "red");
-      return;
-    }
+    const issue=purchaseInwardIssue(product,qty,purchasePrice,purchaseDate,todayStr(),paymentStatus,supplierName.trim()||product.supplier||"");
+    if(issue){toast(issue,"red");return;}
+    if(isCloudConfigured&&storeId&&purchaseDate!==todayStr()){toast("Cloud inward records the posting date. Use the owner bill-review workflow for historical invoice dates.","red");return;}
 
     purchaseInFlight.current=true;
     setIsSavingPurchase(true);
     try {
-      const total = qty * purchasePrice;
+      const total = qty * Math.round(purchasePrice*100)/100;
       const resolvedSupplier = supplierName.trim() || product.supplier || "General Distributor";
-      const resolvedInvoiceRef = invoiceRef || `BILL-${Date.now().toString().slice(-4)}`;
       const idempotencyKey = crypto.randomUUID();
+      const resolvedInvoiceRef = invoiceRef.trim() || "INWARD-"+idempotencyKey.toUpperCase();
+      if((db.purchases||[]).some(p=>p.productId===product.id&&(p.supplier||"").trim().toLowerCase()===resolvedSupplier.trim().toLowerCase()&&(p.invoiceRef||"").trim().toLowerCase()===resolvedInvoiceRef.toLowerCase())&&!window.confirm("This product and supplier invoice are already recorded. Continue only for a genuine additional delivery?"))return;
 
       // If purchased on credit, resolve/auto-create the supplier record first —
       // its id (when it's a real, already-synced record) gets linked on the purchase.
@@ -99,7 +104,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
           invoiceRef: resolvedInvoiceRef,
           notes,
           paymentStatus,
-          items: [{ productId: product.id, qty, purchasePrice }],
+          items: [{ productId: product.id, qty, purchasePrice, sku:product.sku, name:product.name, brand:product.brand, category:product.category, sellingPrice:product.sellingPrice, minStock:product.minStock }],
         };
         try {
           // BUG FIX (2026-09-06, Phase 1): same class of bug already fixed in
@@ -166,7 +171,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
           };
           db.suppliers.push(supp);
         }
-        supp.totalPayable = (supp.totalPayable || 0) + total;
+        supp.totalPayable = (Math.round((supp.totalPayable||0)*100)+Math.round(total*100))/100;
         supplierId = supp.id;
       }
 
@@ -237,6 +242,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
 
   return (
     <div>
+      {ownerTools&&<LandedCostPanel/>}
       {/* Top Metrics Banner */}
       <div className="grid cols-3" style={{ marginBottom: "16px" }}>
         <div className="card accent">
@@ -270,7 +276,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
             <button className="btn sm" onClick={() => setIsPdfPreviewOpen(true)}>
               <Download size={13} /> Download Purchase List (PDF)
             </button>
-            <button className="btn primary sm" onClick={() => setIsAddModalOpen(true)}>
+            <button className="btn primary sm" onClick={() => {setPurchaseDate(todayStr());setIsAddModalOpen(true);}}>
               <Plus size={14} /> + New Stock Inward / Purchase Bill
             </button>
           </div>
@@ -369,7 +375,8 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
               <button disabled={isSavingPurchase} onClick={() => setIsAddModalOpen(false)}>✕</button>
             </div>
 
-            <PurchaseInvoiceScanner onApply={(draft,line)=>{if(draft.supplier)setSupplierName(draft.supplier);if(draft.invoiceRef)setInvoiceRef(draft.invoiceRef);if(line.quantity!==null&&Number.isSafeInteger(line.quantity)&&line.quantity>0)setQty(line.quantity);if(line.unitPrice!==null)setPurchasePrice(line.unitPrice);setNotes("OCR draft: "+line.name+"; GST "+(line.gstPercent===null?"unreadable":line.gstPercent+"%")+"; source date "+(draft.invoiceDate||"unreadable")+". Verify supplier bill before saving.");}}/>
+            {ownerTools&&onOpenBillReview&&<button type="button" className="btn primary sm" disabled={isSavingPurchase} onClick={()=>{setIsAddModalOpen(false);onOpenBillReview();}}>Import supplier bill into Need Verification</button>}
+            {ownerTools&&<PurchaseInvoiceScanner onApply={(draft,line)=>{if(draft.supplier)setSupplierName(draft.supplier);if(draft.invoiceRef)setInvoiceRef(draft.invoiceRef);if(line.quantity!==null&&Number.isSafeInteger(line.quantity)&&line.quantity>0)setQty(line.quantity);if(line.unitPrice!==null)setPurchasePrice(line.unitPrice);setNotes("OCR draft: "+line.name+"; GST "+(line.gstPercent===null?"unreadable":line.gstPercent+"%")+"; source date "+(draft.invoiceDate||"unreadable")+". Verify supplier bill before saving.");}}/>}
             <form onSubmit={handleCreatePurchase}>
               <div className="formgrid">
                 <div className="field full">
@@ -418,9 +425,11 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
                 </div>
 
                 <div className="field">
-                  <label>Purchase Date</label>
+                  <label>{isCloudConfigured&&storeId?"Posting date (historical bill: owner review)":"Purchase Date"}</label>
                   <input
                     type="date"
+                    max={todayStr()}
+                    disabled={!!(isCloudConfigured&&storeId)}
                     value={purchaseDate}
                     onChange={(e) => setPurchaseDate(e.target.value)}
                     required
@@ -489,7 +498,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
                     Total Inward Bill Value:
                   </span>
                   <div style={{ fontSize: "18px", fontWeight: 800, color: "var(--blue)" }}>
-                    {inr(qty * purchasePrice)}
+                    {inr(qty * Math.round(purchasePrice*100)/100)}
                   </div>
                 </div>
 

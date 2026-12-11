@@ -1,0 +1,20 @@
+{
+  "productName": "Jai Ambey Owner",
+  "identifier": "com.dsmobile.digitalhub.owner",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Jai Ambey Owner",
+        "url": "index.html",
+        "create": true,
+        "visible": true
+      }
+    ]
+  },
+  "bundle": {
+    "android": {
+      "minSdkVersion": 24
+    }
+  }
+}

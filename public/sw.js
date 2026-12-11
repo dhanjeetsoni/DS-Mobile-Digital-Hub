@@ -1,5 +1,6 @@
 const CACHE_NAME = "ds-mobile-runtime-v3";
 const CORE_ASSETS = ["/", "/index.html", "/manifest.json"];
+const EMBEDDED_ASSETS = self.location.hostname === "tauri.localhost";
 
 // Step 3.5 — Offline-First Data Sync ("Download Area"). Product photos live
 // on Supabase Storage (cross-origin to this app), so the old fetch handler
@@ -13,7 +14,9 @@ const PHOTO_CACHE_NAME = "ds-mobile-photos-v1";
 const STORAGE_OBJECT_PATH = "/storage/v1/object/public/";
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE_ASSETS).catch(() => {})));
+  if (!EMBEDDED_ASSETS) {
+    event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE_ASSETS).catch(() => {})));
+  }
   self.skipWaiting();
 });
 
@@ -65,6 +68,10 @@ self.addEventListener("fetch", (event) => {
     })());
     return;
   }
+
+  // WebView2 serves packaged assets itself. Fetching them again from a
+  // service worker can bypass Tauri's local protocol handler after an upgrade.
+  if (EMBEDDED_ASSETS) return;
 
   event.respondWith((async () => {
     const cached = await caches.match(event.request);

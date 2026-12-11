@@ -18,3 +18,5 @@ it("validates phone registration prices and warranty before creating stock",()=>
 it("prevents duplicate or malformed sales from inflating preview journal",()=>{const good=sale();const r=previewSalesJournal([good,good,sale({id:"bad",total:NaN}),sale({id:"empty",items:[]})]);expect(r.rows.filter(x=>x.account==="Sales revenue")).toHaveLength(1);expect(r.issues).toHaveLength(3);});
 
 it("posts finance origination without treating lender receivable as bank credit",()=>{const f={downPayment:18,loanAmount:100,netBankReceivable:95,dbdAmount:5,payoutStatus:"Pending Bank Settlement"} as Sale["financeDetails"];const r=previewSalesJournal([sale({isFinance:true,amountPaid:18,financeDetails:f})]);expect(r.issues).toEqual([]);expect(r.rows.reduce((a,x)=>a+x.debit-x.credit,0)).toBe(0);expect(r.rows.find(x=>x.account==="Finance receivable")?.debit).toBe(95);expect(r.rows.find(x=>x.account==="Finance dealer subvention")?.debit).toBe(5);expect(r.rows.some(x=>x.account==="Cash")).toBe(false);});
+
+it("requires exact paise in every individual payment channel",()=>{expect(paymentAllocationValid(1,[0.499,0.501])).toBe(false);expect(paymentAllocationValid(1.001,[1])).toBe(false);});

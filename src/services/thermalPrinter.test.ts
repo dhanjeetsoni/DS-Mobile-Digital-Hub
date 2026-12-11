@@ -35,3 +35,33 @@ describe("printer transport acceptance with simulated devices",()=>{
   await printViaSerial(new Uint8Array([2]));expect(requestPort).toHaveBeenCalledTimes(2);expect(releaseLock).toHaveBeenCalledTimes(2);
  });
 });
+
+it("prints split tenders using paise at both widths and marks unfinished or cancelled receipts",()=>{
+ const split={...sale,total:49.75,amountPaid:39.75,dueAmount:10,splitPayments:{cash:10.25,upi:20.05,card:9.45,credit:10}};
+ for(const width of ["58mm","80mm"] as const){
+  const slip=new TextDecoder().decode(buildEscPosReceipt({}, {...split,invoiceNo:"OFF-TEST"},width));
+  expect(slip).toContain("PROVISIONAL - SYNC PENDING");
+  for (const [name,n] of [["Cash","10.25"],["UPI","20.05"],["Card","9.45"],["BALANCE DUE","10.00"]]){
+   expect(slip).toMatch(new RegExp(name+" +Rs[.]"+n.replace(".","[.]")));
+  }
+  const cancelled=new TextDecoder().decode(buildEscPosReceipt({}, {...split,status:"Cancelled"},width));
+  expect(cancelled).toContain("CANCELLED INVOICE");
+  expect(cancelled).not.toContain("BALANCE DUE");
+ }
+});
+
+it("sends the existing ESC/POS bytes through the packaged Android bridge without browser Bluetooth",async()=>{
+ const {isAndroidCounterPrinterSupported,printViaAndroidBluetooth}=await import("./thermalPrinter");
+ const invoke=vi.fn().mockResolvedValue(undefined);
+ vi.stubGlobal("isTauri",true);
+ vi.stubGlobal("window",{__TAURI_INTERNALS__:{invoke}});
+ vi.stubGlobal("navigator",{userAgent:"Android WebView"});
+ expect(isAndroidCounterPrinterSupported()).toBe(true);
+ await printViaAndroidBluetooth(Uint8Array.from([27,64,255]));
+ expect(invoke).toHaveBeenCalledWith("print_android_receipt",{bytes:[27,64,255]},undefined);
+ invoke.mockRejectedValueOnce("Print cancelled.");
+ await expect(printViaAndroidBluetooth(Uint8Array.from([1]))).rejects.toThrow("Print cancelled");
+ vi.stubGlobal("navigator",{userAgent:"Windows"});
+ await expect(printViaAndroidBluetooth(Uint8Array.from([1]))).rejects.toThrow("Open the Jai Ambey Android app");
+ expect(invoke).toHaveBeenCalledTimes(2);
+});

@@ -20,16 +20,20 @@ import { Database, Product, RestockPurchaseOrder, RestockPurchaseOrderItem } fro
 import { inr } from "../utils/indianCurrency";
 import { todayStr, uid } from "../utils/fifoEngine";
 import { openWhatsApp } from "../services/whatsapp";
+import {billedVelocity,reviewOrderReceipts} from "../utils/restockReceipt";
+import {validMoney} from "../utils/counterValidation";
 
 interface SmartRestockPredictorViewProps {
   db: Database;
   onUpdateDb: (db: Database) => void;
+  onOpenPurchaseReview:()=>void;
   showToast: (msg: string, kind?: "green" | "red" | "amber") => void;
 }
 
 export const SmartRestockPredictorView: React.FC<SmartRestockPredictorViewProps> = ({
   db,
   onUpdateDb,
+  onOpenPurchaseReview,
   showToast,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<string>("All");
@@ -39,32 +43,16 @@ export const SmartRestockPredictorView: React.FC<SmartRestockPredictorViewProps>
   const [customQuantities, setCustomQuantities] = useState<Record<string, number>>({});
   const [activeTab, setActiveTab] = useState<"analysis" | "orders">("analysis");
 
-  // Calculate 15-day sales velocity for all products
-  const productVelocity = useMemo(() => {
-    const fifteenDaysAgo = new Date();
-    fifteenDaysAgo.setDate(fifteenDaysAgo.getDate() - 15);
-    const fifteenDaysAgoStr = fifteenDaysAgo.toISOString().split("T")[0];
-
-    const salesInWindow = (db.sales || []).filter((s) => s.date >= fifteenDaysAgoStr);
-
-    const qtySoldMap: Record<string, number> = {};
-    salesInWindow.forEach((sale) => {
-      sale.items.forEach((item) => {
-        qtySoldMap[item.productId] = (qtySoldMap[item.productId] || 0) + item.qty;
-      });
-    });
-
-    return qtySoldMap;
-  }, [db.sales]);
+  const productVelocity=useMemo(()=>billedVelocity(db.sales||[],todayStr()),[db.sales]);
 
   // Generate smart restock recommendations
   const recommendations = useMemo(() => {
-    return db.products
+    return db.products.filter(p=>p.reviewStatus!=="pending_review"&&Number.isSafeInteger(p.stock)&&p.stock>=0)
       .map((p) => {
         const sales15 = productVelocity[p.id] || 0;
         const dailyRunRate = sales15 / 15;
         const currentStock = p.stock || 0;
-        const minStock = p.minStock || 3;
+        const minStock = Number.isSafeInteger(p.minStock)&&p.minStock>=0?p.minStock:3;
 
         // Estimated runway in days
         const runwayDays = dailyRunRate > 0 ? Math.round(currentStock / dailyRunRate) : currentStock > 0 ? 999 : 0;
@@ -84,7 +72,8 @@ export const SmartRestockPredictorView: React.FC<SmartRestockPredictorViewProps>
           urgency = "Overstocked";
         }
 
-        const effectiveOrderQty = customQuantities[p.id] !== undefined ? customQuantities[p.id] : suggestedQty;
+        const effectiveOrderQty = Math.min(100000,customQuantities[p.id] !== undefined ? customQuantities[p.id] : suggestedQty);
+        const unitCost=!p.pendingCost&&validMoney(p.purchasePrice)?p.purchasePrice:null;
 
         return {
           product: p,
@@ -94,8 +83,8 @@ export const SmartRestockPredictorView: React.FC<SmartRestockPredictorViewProps>
           suggestedQty,
           effectiveOrderQty,
           urgency,
-          unitCost: p.purchasePrice || p.confidentialPrice || Math.round(p.sellingPrice * 0.7),
-          totalCost: effectiveOrderQty * (p.purchasePrice || p.confidentialPrice || Math.round(p.sellingPrice * 0.7)),
+          unitCost,
+          totalCost: unitCost===null?null:effectiveOrderQty*unitCost,
         };
       })
       .filter((r) => {
@@ -115,7 +104,7 @@ export const SmartRestockPredictorView: React.FC<SmartRestockPredictorViewProps>
   }, [recommendations]);
 
   const totalOrderInvestment = useMemo(() => {
-    return itemsToOrder.reduce((sum, r) => sum + r.totalCost, 0);
+    return itemsToOrder.reduce((sum, r) => sum + (r.totalCost??0), 0);
   }, [itemsToOrder]);
 
   const categories = ["All", ...db.categories];
@@ -132,6 +121,8 @@ export const SmartRestockPredictorView: React.FC<SmartRestockPredictorViewProps>
       return;
     }
 
+    if(supplierName==="All"||supplierName==="Unassigned"){showToast("Select one actual supplier before creating an order.","amber");return;}
+    if(itemsForSupplier.some(r=>r.unitCost===null||!Number.isSafeInteger(r.effectiveOrderQty)||r.effectiveOrderQty<=0)){showToast("Verify missing purchase prices and order quantities before creating an order.","red");return;}
     const nextSeq = (db.poSeq || 100) + 1;
     const poNumber = `PO-${nextSeq}`;
 
@@ -144,8 +135,8 @@ export const SmartRestockPredictorView: React.FC<SmartRestockPredictorViewProps>
       salesLast15Days: r.sales15,
       suggestedQty: r.suggestedQty,
       orderQty: r.effectiveOrderQty,
-      purchasePrice: r.unitCost,
-      totalCost: r.totalCost,
+      purchasePrice: r.unitCost!,
+      totalCost: r.totalCost!,
     }));
 
     const totalCost = orderItems.reduce((a, b) => a + b.totalCost, 0);
@@ -202,36 +193,23 @@ export const SmartRestockPredictorView: React.FC<SmartRestockPredictorViewProps>
 
     // Update PO status to Sent
     const updatedPOs = (db.purchaseOrders || []).map((p) =>
-      p.id === po.id ? { ...p, status: "Sent via WhatsApp" as const } : p
+      p.id === po.id && p.status==="Draft" ? { ...p, status: "Sent via WhatsApp" as const } : p
     );
     onUpdateDb({ ...db, purchaseOrders: updatedPOs });
     showToast("Purchase order prepared for WhatsApp!", "green");
   };
 
-  // Receive stock into inventory
-  const handleReceivePOStock = (po: RestockPurchaseOrder) => {
-    const updatedProducts = db.products.map((p) => {
-      const orderItem = po.items.find((i) => i.productId === p.id);
-      if (orderItem) {
-        return {
-          ...p,
-          stock: (p.stock || 0) + orderItem.orderQty,
-        };
-      }
-      return p;
-    });
-
-    const updatedPOs = (db.purchaseOrders || []).map((p) =>
-      p.id === po.id ? { ...p, status: "Received & Added to Stock" as const } : p
-    );
-
-    onUpdateDb({
-      ...db,
-      products: updatedProducts,
-      purchaseOrders: updatedPOs,
-    });
-
-    showToast(`Stock received! ${po.items.reduce((a, b) => a + b.orderQty, 0)} units added to inventory.`, "green");
+  // Link already-recorded supplier purchases, never increment stock a second time.
+  const handleReceivePOStock=(po:RestockPurchaseOrder)=>{
+    const refs=window.prompt("Enter actual recorded supplier bill numbers, separated by commas. Include previous partial receipts. First post each bill through Purchases or verified bill import.",(po.receiptRefs||[]).join(", "));
+    if(refs===null)return;
+    try{
+      const current=(db.purchaseOrders||[]).find(o=>o.id===po.id);if(!current)throw Error("Order changed; reopen.");
+      const result=reviewOrderReceipts(current,db.purchaseOrders||[],db.purchases||[],refs.split(","));
+      if(!window.confirm(result.progress.map(r=>r.name+": "+r.received+"/"+r.ordered).join("\n")+"\nLink these recorded purchases to the order? No stock is added by this action."))return;
+      onUpdateDb({...db,purchaseOrders:(db.purchaseOrders||[]).map(o=>o.id===po.id?{...o,receiptRefs:result.refs,receiptPurchaseIds:result.purchaseIds,status:result.complete?"Received & Added to Stock":"Partially received"}:o)});
+      showToast(result.complete?"Order receipt linked to purchase ledger.":"Partial receipt linked; remaining quantities stay open.","green");
+    }catch(e){showToast(e instanceof Error?e.message:"Receipt verification failed","red");}
   };
 
   return (
@@ -296,7 +274,7 @@ export const SmartRestockPredictorView: React.FC<SmartRestockPredictorViewProps>
             <div style={{ fontSize: "20px", fontWeight: 800, color: "var(--navy)", marginTop: "2px" }}>
               {inr(totalOrderInvestment)}
             </div>
-            <div className="hint" style={{ fontSize: "11px" }}>At wholesale purchase cost</div>
+            <div className="hint" style={{ fontSize: "11px" }}>Known purchase cost only; {itemsToOrder.filter(r=>r.unitCost===null).length} items need cost review</div>
           </div>
         </div>
       </div>
@@ -335,7 +313,7 @@ export const SmartRestockPredictorView: React.FC<SmartRestockPredictorViewProps>
                   min="1"
                   max="30"
                   value={leadTimeDays}
-                  onChange={(e) => setLeadTimeDays(Math.max(1, Number(e.target.value) || 1))}
+                  onChange={(e) => setLeadTimeDays(Math.max(1,Math.min(60,Math.floor(Number(e.target.value)||1))))}
                 />
               </div>
 
@@ -346,7 +324,7 @@ export const SmartRestockPredictorView: React.FC<SmartRestockPredictorViewProps>
                   min="1"
                   max="60"
                   value={safetyBufferDays}
-                  onChange={(e) => setSafetyBufferDays(Math.max(1, Number(e.target.value) || 1))}
+                  onChange={(e) => setSafetyBufferDays(Math.max(1,Math.min(60,Math.floor(Number(e.target.value)||1))))}
                 />
               </div>
             </div>
@@ -359,7 +337,7 @@ export const SmartRestockPredictorView: React.FC<SmartRestockPredictorViewProps>
 
               <button
                 className="btn primary sm"
-                disabled={itemsToOrder.length === 0}
+                disabled={itemsToOrder.length === 0||selectedSupplier==="All"||selectedSupplier==="Unassigned"||itemsToOrder.some(r=>r.unitCost===null)}
                 onClick={() => handleCreatePurchaseOrder(selectedSupplier)}
               >
                 <FileText size={14} /> Create Purchase Order ({itemsToOrder.length} Items • {inr(totalOrderInvestment)})
@@ -412,7 +390,7 @@ export const SmartRestockPredictorView: React.FC<SmartRestockPredictorViewProps>
                         </td>
                         <td style={{ textAlign: "center" }}>
                           {r.runwayDays > 90 ? (
-                            <span style={{ color: "var(--green)", fontWeight: 700 }}>90+ days</span>
+                            <span style={{ color: "var(--green)", fontWeight: 700 }}>{r.sales15===0?"No recent billed demand":"90+ days"}</span>
                           ) : (
                             <span style={{ color: r.runwayDays <= leadTimeDays ? "var(--red)" : "var(--ink)", fontWeight: 700 }}>
                               {r.runwayDays} days
@@ -458,7 +436,7 @@ export const SmartRestockPredictorView: React.FC<SmartRestockPredictorViewProps>
                             onChange={(e) =>
                               setCustomQuantities({
                                 ...customQuantities,
-                                [r.product.id]: Math.max(0, parseInt(e.target.value) || 0),
+                                [r.product.id]: Math.max(0,Math.min(100000,parseInt(e.target.value)||0)),
                               })
                             }
                             style={{
@@ -472,9 +450,9 @@ export const SmartRestockPredictorView: React.FC<SmartRestockPredictorViewProps>
                             }}
                           />
                         </td>
-                        <td style={{ textAlign: "right" }}>{inr(r.unitCost)}</td>
+                        <td style={{ textAlign: "right" }}>{r.unitCost===null?"Needs verification":inr(r.unitCost)}</td>
                         <td style={{ textAlign: "right", fontWeight: 800, color: "var(--navy)" }}>
-                          {inr(r.totalCost)}
+                          {r.totalCost===null?"—":inr(r.totalCost)}
                         </td>
                       </tr>
                     );
@@ -549,17 +527,19 @@ export const SmartRestockPredictorView: React.FC<SmartRestockPredictorViewProps>
                         <Send size={13} /> WhatsApp Supplier
                       </button>
 
-                      {po.status !== "Received & Added to Stock" && (
+                      {po.status !== "Received & Added to Stock" && po.status!=="Cancelled" && (
                         <button
                           className="btn primary sm"
                           onClick={() => handleReceivePOStock(po)}
                         >
-                          <CheckCircle2 size={13} /> Mark Stock Received
+                          <CheckCircle2 size={13} /> Link recorded receipt
                         </button>
                       )}
                     </div>
                   </div>
 
+                  {po.status!=="Cancelled"&&po.status!=="Received & Added to Stock"&&<button type="button" className="btn sm" onClick={onOpenPurchaseReview}>Import actual supplier bill</button>}
+                  {po.receiptRefs?.length?<p className="hint">Linked invoice references: {po.receiptRefs.join(", ")} · review actual purchase ledger and sync status.</p>:null}
                   {/* PO Items List */}
                   <div style={{ background: "var(--paper)", borderRadius: "8px", padding: "10px 14px", marginTop: "10px" }}>
                     <div style={{ fontSize: "11.5px", fontWeight: 800, color: "var(--ink-soft)", textTransform: "uppercase", marginBottom: "6px" }}>

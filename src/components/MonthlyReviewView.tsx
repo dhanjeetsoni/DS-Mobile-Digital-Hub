@@ -3,92 +3,44 @@ import { Calendar, TrendingUp, DollarSign, Package, Layers, Download, BarChart2 
 import { Database } from "../types";
 import { inr, round2 } from "../utils/indianCurrency";
 import { AiAdviceCard } from "./AiAdviceCard";
-import { saleCost, xeroxCost, xeroxProfit, jobCost, jobCharge, jobProfit } from "../utils/profitEngine";
+import { saleCost } from "../utils/profitEngine";
+import {buildDayBusinessReview} from "../utils/dayBusinessReview";
+import {todayStr} from "../utils/fifoEngine";
+import {businessCycle,cycleMonth,cycleWeek} from "../utils/reportPeriods";
 import { MiniShareBars } from "./MiniCharts";
 
 interface MonthlyReviewViewProps {
   db: Database;
 }
 
-// Business month cycle: runs from the 2nd of a month through the 1st of the
-// next month (NOT the calendar's 1st-to-end-of-month). E.g. "2026-08" here
-// means 2 Aug 2026 -> 1 Sep 2026. On the 2nd, the previous cycle is done and
-// a fresh one starts.
-function cycleRangeFor(monthStr: string): { start: string; end: string } {
-  const [y, m] = monthStr.split("-").map(Number);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const start = `${y}-${pad(m)}-02`;
-  const nextY = m === 12 ? y + 1 : y;
-  const nextM = m === 12 ? 1 : m + 1;
-  const end = `${nextY}-${pad(nextM)}-01`;
-  return { start, end };
-}
-
-// Which cycle "today" currently belongs to — on the 1st of a month, we're
-// still inside the PREVIOUS month's cycle (it only ends that day).
-function currentCycleMonthStr(): string {
-  const now = new Date();
-  let y = now.getFullYear();
-  let m = now.getMonth() + 1; // 1-indexed
-  if (now.getDate() === 1) {
-    m -= 1;
-    if (m === 0) { m = 12; y -= 1; }
-  }
-  return `${y}-${String(m).padStart(2, "0")}`;
-}
-
 export const MonthlyReviewView: React.FC<MonthlyReviewViewProps> = ({ db }) => {
-  const currentMonthStr = currentCycleMonthStr(); // "YYYY-MM" — the cycle label, 2nd->1st
+  const currentMonthStr = cycleMonth(todayStr()); // "YYYY-MM" — the cycle label, 2nd->1st
   const [selectedMonth, setSelectedMonth] = useState(currentMonthStr);
-  const { start: cycleStart, end: cycleEnd } = cycleRangeFor(selectedMonth);
+  const { from: cycleStart, to: cycleEnd } = businessCycle(selectedMonth||currentMonthStr);
+  const review=buildDayBusinessReview(db,cycleStart,cycleEnd);
   const inCycle = (d: string) => d >= cycleStart && d <= cycleEnd;
 
-  const monthSales = db.sales.filter((s) => inCycle(s.date));
-  const monthReturns = db.returns.filter((r) => inCycle(r.date));
-  const monthXerox = (db.xeroxEntries || []).filter((x) => inCycle(x.date));
-  const monthJobs = (db.jobs || []).filter((j) => inCycle(j.receivedDate));
-  const monthShopExpenses = (db.expenses?.shop || []).filter((e) => inCycle(e.date));
-  const monthDrawings = (db.expenses?.personal || []).filter((d) => inCycle(d.date));
-  const monthPurchases = (db.purchases || []).filter((p) => inCycle(p.date));
-  const totalPurchasesThisCycle = monthPurchases.reduce((a, p) => a + p.total, 0);
-
-  // Weekly split within the cycle (Week 1 = day 2-8, Week 2 = 9-15, etc, by
-  // day-of-cycle rather than calendar week so it always lines up 2nd->1st).
-  const weekOf = (dateStr: string): number => {
-    const dayOfMonth = Number(dateStr.slice(8, 10));
-    const dayOfCycle = dayOfMonth >= 2 ? dayOfMonth - 1 : dayOfMonth + 30; // rough, good enough for a shop-floor weekly split
-    return Math.min(5, Math.ceil(dayOfCycle / 7));
-  };
+  const monthSales=review.sales,monthXerox=review.xerox,monthJobs=review.delivered;
+  const monthShopExpenses=[...(db.expenses?.shop||[]),...(db.expenses?.other||[])].filter(e=>inCycle(e.date));
+  const monthPurchases=(db.purchases||[]).filter(p=>inCycle(p.date));
+  const totalPurchasesThisCycle=review.purchases;
+  const weekOf=(date:string)=>cycleWeek(cycleStart,date);
   const weeklyMap: { [week: number]: { sales: number; cost: number; bills: number } } = {};
   monthSales.forEach((s) => {
     const w = weekOf(s.date);
     if (!weeklyMap[w]) weeklyMap[w] = { sales: 0, cost: 0, bills: 0 };
     weeklyMap[w].sales += s.total;
     weeklyMap[w].bills += 1;
-    weeklyMap[w].cost += s.items.reduce((sum, i) => sum + (i.cost || i.purchasePrice * i.qty || 0), 0);
+    weeklyMap[w].cost += saleCost(s);
   });
   const halfMonthly = {
     first: monthSales.filter((s) => Number(s.date.slice(8, 10)) <= 16 && Number(s.date.slice(8, 10)) >= 2).reduce((a, s) => a + s.total, 0),
     second: monthSales.filter((s) => Number(s.date.slice(8, 10)) > 16 || Number(s.date.slice(8, 10)) === 1).reduce((a, s) => a + s.total, 0),
   };
 
-  // Calculations
-  const grossSales = monthSales.reduce((a, s) => a + s.total, 0);
-  const totalCost = monthSales.reduce((a, s) => a + saleCost(s), 0);
-  const totalRefunds = monthReturns.reduce((a, r) => a + r.settlementAmount, 0);
-  const xeroxRevenue = monthXerox.reduce((a, x) => a + x.totalAmount, 0);
-  const xeroxCostTotal = monthXerox.reduce((a, x) => a + xeroxCost(x), 0);
-  const xeroxProfitTotal = monthXerox.reduce((a, x) => a + xeroxProfit(x), 0);
-  const jobRevenue = monthJobs.reduce((a, j) => a + jobCharge(j), 0);
-  const jobCostTotal = monthJobs.reduce((a, j) => a + jobCost(j), 0);
-  const jobProfitTotal = monthJobs.reduce((a, j) => a + jobProfit(j), 0);
-  const netTurnover = round2(grossSales - totalRefunds + xeroxRevenue + jobRevenue);
-  const productGrossProfit = round2(grossSales - totalRefunds - totalCost);
-  const grossProfit = round2(productGrossProfit + xeroxProfitTotal + jobProfitTotal);
-  const totalExpenses = monthShopExpenses.reduce((a, e) => a + e.amount, 0);
-  const totalDrawings = monthDrawings.reduce((a, d) => a + d.amount, 0);
-  const netOwnerProfit = round2(grossProfit - totalExpenses);
-
+  const grossSales=review.gross, xeroxRevenue=review.serviceRevenue,xeroxCostTotal=review.serviceCost,xeroxProfitTotal=round2(xeroxRevenue-xeroxCostTotal);
+  const jobRevenue=review.repairRevenue,jobCostTotal=review.repairCost,jobProfitTotal=round2(jobRevenue-jobCostTotal);
+  const netTurnover=review.turnover,productGrossProfit=round2(review.netSales-review.tax-review.cost-review.financeFee),grossProfit=review.grossProfit,totalExpenses=review.expense,totalDrawings=review.drawings,netOwnerProfit=review.netProfit;
   // Group by day in month
   const dailyMap: { [date: string]: { sales: number; bills: number; cost: number } } = {};
   monthSales.forEach((s) => {
@@ -127,7 +79,7 @@ export const MonthlyReviewView: React.FC<MonthlyReviewViewProps> = ({ db }) => {
           📅 Is cycle ka data: <b>{cycleStart}</b> se <b>{cycleEnd}</b> tak (har mahine ki 2 tarik se shuru, agli 1 tarik ko band; 2 tarik ko naya cycle apne aap start ho jaata hai).
         </div>
 
-        <AiAdviceCard db={db} ownerMode={true} />
+        <AiAdviceCard db={db} ownerMode={true} /><p className="hint">Operational estimate, same engine as Daily Review. Only active sales and delivered repairs; recorded tax and finance fees reduce profit. {review.issues.length} reconciliation exceptions.</p>{review.issues.slice(0,8).map(x=><p key={x} className="hint">{x}</p>)}
 
         {/* 4 Financial Performance Metric Cards */}
         <div className="grid cols-4" style={{ marginBottom: "20px" }}>
@@ -144,7 +96,7 @@ export const MonthlyReviewView: React.FC<MonthlyReviewViewProps> = ({ db }) => {
             </div>
           </div>
           <div className="card">
-            <h3>Total Shop Expenses</h3>
+            <h3>Recorded Operating Expenses</h3>
             <div className="big red">{inr(totalExpenses)}</div>
             <div className="foot">{monthShopExpenses.length} Expense Entries</div>
           </div>
@@ -153,7 +105,7 @@ export const MonthlyReviewView: React.FC<MonthlyReviewViewProps> = ({ db }) => {
             <div className="big purple" style={{ color: netOwnerProfit >= 0 ? "var(--green)" : "var(--red)" }}>
               {inr(netOwnerProfit)}
             </div>
-            <div className="foot">After deducting all shop expenses</div>
+            <div className="foot">After recorded operating expenses, interest and other income</div>
           </div>
         </div>
 
@@ -209,7 +161,7 @@ export const MonthlyReviewView: React.FC<MonthlyReviewViewProps> = ({ db }) => {
         </div>
 
         {/* Weekly split */}
-        <h3 style={{ margin: "0 0 10px", fontSize: "14px", fontWeight: 800, color: "var(--ink)" }}>Weekly Split (Is Cycle Ke Andar)</h3>
+        <h3 style={{ margin: "0 0 10px", fontSize: "14px", fontWeight: 800, color: "var(--ink)" }}>Weekly POS billing · before returns, tax and finance fees</h3>
         <div className="table-wrap" style={{ marginBottom: "20px" }}>
           <table>
             <thead>
@@ -238,7 +190,7 @@ export const MonthlyReviewView: React.FC<MonthlyReviewViewProps> = ({ db }) => {
 
         {/* Day-by-day table */}
         <h3 style={{ margin: "0 0 10px", fontSize: "14px", fontWeight: 800, color: "var(--ink)" }}>
-          Day-by-Day Performance in {selectedMonth} ({dailyEntries.length} Active Days)
+          Day-by-Day POS billing (before returns, tax and finance fees) in {selectedMonth} ({dailyEntries.length} Active Days)
         </h3>
         <div className="table-wrap">
           {dailyEntries.length === 0 ? (

@@ -1,3 +1,4 @@
+import {PartyAgeingPanel} from "./PartyAgeingPanel";
 import React, { useEffect, useMemo, useState } from "react";
 import {
   Search,
@@ -36,10 +37,10 @@ import {
 } from "../utils/customerTier";
 import { pickContactFromPhone, isContactPickerSupported } from "../utils/clipboardHelper";
 
-import type {RepaymentInput} from "../utils/repaymentDraft";
+import type {RepaymentInput,RepaymentResult} from "../utils/repaymentDraft";
 
 interface CustomerDirectoryViewProps {
-  onRepayment?:(id:string,input:RepaymentInput)=>Customer|null;
+  onRepayment?:(id:string,input:RepaymentInput)=>Promise<RepaymentResult>;
   scope?:string;
   db: Database;
   toast: (msg: string, type?: "green" | "red" | "amber") => void;
@@ -197,7 +198,7 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
       repairs,
       tier,
     };
-  }, [profileCustomerId, db.customers, db.sales, db.returns, db.imeiRegistry, db.repairJobs]);
+  }, [profileCustomerId, db.customers, db.sales, db.returns, db.imeiRegistry, db.products, db.jobs]);
 
   const buildReportText = () => {
     const shop = db.settings.shopName || "Our Shop";
@@ -261,6 +262,7 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
 
   return (
     <div className="section">
+      <PartyAgeingPanel db={db} kind="customer"/>
       <div className="section-head">
         <div>
           <h2>👥 Customer Directory &amp; Khata Profiles</h2>

@@ -2679,3 +2679,32 @@ html[data-sunlight="true"] select {
  }
  @media(prefers-reduced-motion:reduce){.nav-group-body-wrap,#sidebar{transition:none!important;}}
 }
+
+/* Keep login controls inside the actual visible Android WebView area, not the
+   full layout viewport obscured by the software keyboard. Safe scrolling on
+   small phones; preserve the existing desktop gate layout. */
+@media (max-width: 900px), (max-height: 500px) {
+ .gate-screen { height:var(--jam-gate-height,100dvh); bottom:auto; overflow-y:auto; overflow-x:hidden; align-items:flex-start; }
+ .gate-screen .gate-card { margin:auto; flex-shrink:0; padding-top:12px; padding-bottom:12px; min-width:0; }
+ .gate-screen .gate-auth-card { max-width:100%; min-width:0; }
+ .gate-screen .gate-auth-card .modal-actions { flex-wrap:wrap; }
+ .gate-screen .gate-auth-card .modal-actions .btn { min-height:44px; flex:1 1 120px; }
+}
+
+/* Invoice preview and named-page formats. OS/printer paper settings may override CSS. */
+.invoice-paper.compact-a5{max-width:148mm;margin:0 auto}
+.invoice-paper.compact-a5 .ihead{padding:12px;flex-wrap:wrap;gap:8px}
+.invoice-paper.compact-a5 .ibody{padding:12px}
+.invoice-paper.compact-a5 .ibody table{font-size:11px}
+.invoice-paper.compact-a5 .ibody th,.invoice-paper.compact-a5 .ibody td{padding:5px 4px;overflow-wrap:anywhere}
+.invoice-paper.compact-a5 .invoice-tag-row,.invoice-paper.compact-a5 .invoice-foot-grid{grid-template-columns:1fr 1fr;gap:6px}
+@page jam-a5{size:A5 portrait;margin:0}
+@media print{
+ #print-area[data-format="a5"]{page:jam-a5;padding:5mm;max-width:148mm;box-sizing:border-box}
+ #print-area[data-format="a5"] .invoice-paper{width:100%;max-width:none}
+ #print-area[data-format="a5"] tr{break-inside:avoid}
+ #print-area[data-format="a5"] thead{display:table-header-group}
+ #print-area[data-format="thermal"][data-paper-width="58mm"]{width:58mm;max-width:58mm}
+ #print-area[data-format="thermal"][data-paper-width="80mm"]{width:80mm;max-width:80mm}
+ #print-area[data-format="thermal"] .invoice-paper{width:100%;max-width:none}
+}

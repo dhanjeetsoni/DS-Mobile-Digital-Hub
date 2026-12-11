@@ -1,7 +1,10 @@
-import React, { useState } from "react";
+import {PartyAgeingPanel} from "./PartyAgeingPanel";
+import React, { useState,useRef } from "react";
 import { BookOpen, Plus, DollarSign, Search, CheckCircle2, Building, Phone, ArrowUpRight } from "lucide-react";
 import { Database, Supplier, SupplierPayment } from "../types";
 import { inr } from "../utils/indianCurrency";
+import {validMoney} from "../utils/counterValidation";
+import {supplierPaymentIssue} from "../utils/supplierPaymentGuard";
 import { uid, todayStr } from "../utils/fifoEngine";
 import { queueOfflineOperation } from "../services/repository";
 import {SupplierComparisonPanel} from "./SupplierComparisonPanel";
@@ -9,16 +12,18 @@ import {SupplierComparisonPanel} from "./SupplierComparisonPanel";
 interface SupplierKhataViewProps {
   db: Database;
   onUpdate: () => void;
+  onPayment?:(id:string,input:Pick<SupplierPayment,"amount"|"method"|"invoiceRef"|"notes">)=>Promise<"recorded"|"queued-review"|"failed">;
   toast: (msg: string, kind?: string) => void;
 }
 
-export const SupplierKhataView: React.FC<SupplierKhataViewProps> = ({ db, onUpdate, toast }) => {
+export const SupplierKhataView: React.FC<SupplierKhataViewProps> = ({ db, onUpdate, toast,onPayment }) => {
   const [searchQuery, setSearchQuery] = useState("");
   const [pendingOnly,setPendingOnly]=useState(false);
   const [historySupplier,setHistorySupplier]=useState<Supplier|null>(null);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [selectedSupplier, setSelectedSupplier] = useState<Supplier | null>(null);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
+  const [paymentBusy,setPaymentBusy]=useState(false);const paymentLock=useRef(false);
 
   // Form states
   const [newSupplier, setNewSupplier] = useState({
@@ -32,7 +37,7 @@ export const SupplierKhataView: React.FC<SupplierKhataViewProps> = ({ db, onUpda
 
   const [paymentForm, setPaymentForm] = useState({
     amount: 0,
-    method: "UPI" as const,
+    method: "UPI" as SupplierPayment["method"],
     invoiceRef: "",
     notes: "",
   });
@@ -48,6 +53,7 @@ export const SupplierKhataView: React.FC<SupplierKhataViewProps> = ({ db, onUpda
       toast("Supplier ka naam daalna zaroori hai", "red");
       return;
     }
+    if(!validMoney(newSupplier.openingPayable)){toast("Opening payable must be valid non-negative money.","red");return;}
     const sup: Supplier = {
       id: uid("sup"),
       name: newSupplier.name.trim(),
@@ -77,43 +83,25 @@ export const SupplierKhataView: React.FC<SupplierKhataViewProps> = ({ db, onUpda
     toast(`Supplier ${sup.name} added!`, "green");
   };
 
-  const handleRecordPayment = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedSupplier) return;
-    const amt = Number(paymentForm.amount);
-    if (!amt || amt <= 0) {
-      toast("Sahi payment amount daalein", "red");
-      return;
-    }
-
-    const payRecord: SupplierPayment = {
-      id: uid("spay"),
-      supplierId: selectedSupplier.id,
-      supplierName: selectedSupplier.name,
-      date: todayStr(),
-      amount: amt,
-      method: paymentForm.method,
-      invoiceRef: paymentForm.invoiceRef.trim(),
-      notes: paymentForm.notes.trim(),
-    };
-
-    if (!db.supplierPayments) db.supplierPayments = [];
-    db.supplierPayments.push(payRecord);
-
-    selectedSupplier.totalPayable = Math.max(0, (selectedSupplier.totalPayable || 0) - amt);
-    onUpdate();
-    queueOfflineOperation("supplier", "supplier_transactions", {
-      kind: "payment",
-      payment: { supplierId: selectedSupplier.id, supplierName: selectedSupplier.name, amount: amt, method: paymentForm.method, invoiceRef: payRecord.invoiceRef, notes: payRecord.notes },
-    }).catch(() => {});
-    setIsPaymentModalOpen(false);
-    setPaymentForm({ amount: 0, method: "UPI", invoiceRef: "", notes: "" });
-    toast(`Payment of ${inr(amt)} recorded for ${selectedSupplier.name}`, "green");
+  const handleRecordPayment = async(e:React.FormEvent)=>{
+    e.preventDefault();if(paymentLock.current||!selectedSupplier)return;
+    if(!onPayment){toast("Payment unavailable in this view","red");return;}
+    const supplier=db.suppliers.find(s=>s.id===selectedSupplier.id),amount=Number(paymentForm.amount);
+    const issue=supplierPaymentIssue(supplier,amount,paymentForm.method);
+    if(issue||!supplier){toast(issue||"Supplier missing","red");return;}
+    paymentLock.current=true;setPaymentBusy(true);
+    try{
+      const result=await onPayment(supplier.id,{amount,method:paymentForm.method,invoiceRef:paymentForm.invoiceRef.trim(),notes:paymentForm.notes.trim()});
+      if(result==="failed")return;
+      setIsPaymentModalOpen(false);setPaymentForm({amount:0,method:"UPI",invoiceRef:"",notes:""});
+    }catch{toast("Payment status unavailable. Review sync before retrying.","amber");setIsPaymentModalOpen(false);}
+    finally{paymentLock.current=false;setPaymentBusy(false);}
   };
 
   return (
     <div>
       <SupplierComparisonPanel db={db}/>
+      <PartyAgeingPanel db={db} kind="supplier"/>
       <div className="grid cols-3" style={{ marginBottom: "16px" }}>
         <div className="card">
           <h3>Total Supplier Payables (Dena Baaki)</h3>
@@ -359,7 +347,7 @@ export const SupplierKhataView: React.FC<SupplierKhataViewProps> = ({ db, onUpda
           <div className="modal">
             <div className="modal-head">
               <h3>Record Payment to {selectedSupplier.name}</h3>
-              <button onClick={() => setIsPaymentModalOpen(false)}>&times;</button>
+              <button disabled={paymentBusy} onClick={() => setIsPaymentModalOpen(false)}>&times;</button>
             </div>
             <form onSubmit={handleRecordPayment}>
               <div className="kv" style={{ marginBottom: "14px" }}>
@@ -408,9 +396,9 @@ export const SupplierKhataView: React.FC<SupplierKhataViewProps> = ({ db, onUpda
                 </div>
               </div>
               <div className="modal-actions" style={{ marginTop: "16px" }}>
-                <button type="button" className="btn" onClick={() => setIsPaymentModalOpen(false)}>Cancel</button>
-                <button type="submit" className="btn success">
-                  <CheckCircle2 size={14} /> Confirm &amp; Save Payment
+                <button disabled={paymentBusy} type="button" className="btn" onClick={() => setIsPaymentModalOpen(false)}>Cancel</button>
+                <button disabled={paymentBusy} type="submit" className="btn success">
+                  <CheckCircle2 size={14} /> {paymentBusy?"Saving securely…":"Confirm & Save Payment"}
                 </button>
               </div>
             </form>

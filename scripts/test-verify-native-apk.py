@@ -23,4 +23,11 @@ class TestEmbedded(unittest.TestCase):
         with zipfile.ZipFile(b,"w") as z: z.writestr("lib/arm64-v8a/libds_mobile_digital_hub_lib.so",b"index.html assets/main.js assets/main.css")
         with zipfile.ZipFile(b) as z:
             with self.assertRaises(ValueError): v.verify_embedded(z,["assets/main.js","assets/main.css"])
+    def test_finds_native_counter_printer_only_in_dex(self):
+        b=io.BytesIO()
+        descriptor=b"Lapp/jaiambey/printer/CounterPrinterPlugin;"
+        with zipfile.ZipFile(b,"w") as z: z.writestr("assets/description.txt",descriptor)
+        with zipfile.ZipFile(b) as z: self.assertFalse(v.has_counter_printer(z))
+        with zipfile.ZipFile(b,"a") as z: z.writestr("classes2.dex",descriptor)
+        with zipfile.ZipFile(b) as z: self.assertTrue(v.has_counter_printer(z))
 if __name__=="__main__": unittest.main()

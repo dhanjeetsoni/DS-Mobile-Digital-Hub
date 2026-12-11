@@ -1,9 +1,10 @@
-export function formatServiceBill(b:any,clean:(v:unknown)=>string):{reference:string;lines:string[]}|null{
+export const DEFAULT_RECEIPT_SHOP = "JAI AMBEY MOBILES & ELECTRONICS";
+export function formatServiceBill(b:any,clean:(v:unknown)=>string,shopName=DEFAULT_RECEIPT_SHOP):{reference:string;lines:string[]}|null{
  if(!b||typeof b.reference!=="string"||!clean(b.reference)||typeof b.kind!=="string"||!clean(b.kind)||!Number.isFinite(b.total)||b.total<0||!Array.isArray(b.items)||!b.items.length||b.items.length>1000||!b.items.every((i:any)=>i&&typeof i.name==="string"&&clean(i.name)&&Number.isFinite(i.quantity)&&i.quantity>0&&Number.isFinite(i.unitPrice)&&i.unitPrice>=0))return null;
  const reference=clean(b.reference);
  // Exchange totals are net settlement; repair delivery can include advances.
  // Do not calculate new revenue or proof of payment from item values.
- return {reference,lines:["DS MOBILE & DIGITAL HUB",clean(b.kind),"Bill: "+reference,"Date: "+clean(b.date)+" "+clean(b.time),"Sold by: "+clean(b.soldBy),"Payment: "+clean(b.payment),"Items:",...b.items.map((i:any)=>clean(i.name)+" x "+i.quantity+" @ INR "+i.unitPrice),"Total: INR "+b.total]};
+ return {reference,lines:[shopName,clean(b.kind),"Bill: "+reference,"Date: "+clean(b.date)+" "+clean(b.time),"Sold by: "+clean(b.soldBy),"Payment: "+clean(b.payment),"Items:",...b.items.map((i:any)=>clean(i.name)+" x "+i.quantity+" @ INR "+i.unitPrice),"Total: INR "+b.total]};
 }
 export function telegramFailure(status:number,body:any):{message:string;review:boolean;retrySeconds:number}{
  if(status===429&&body?.ok===false&&body?.error_code===429){

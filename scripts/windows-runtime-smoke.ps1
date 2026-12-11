@@ -31,7 +31,7 @@ $previous=$null
 $upgrade=$false
 $proc=$null
 # Enable native accessibility exposure for this isolated acceptance runner.
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--force-renderer-accessibility"
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--force-renderer-accessibility --remote-debugging-address=127.0.0.1 --remote-debugging-port=9234"
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 function Get-NativeNodes {
@@ -75,6 +75,33 @@ function Invoke-NativeButton([string]$Pattern){
  @($nodes|ForEach-Object{"$($_.Current.ControlType.ProgrammaticName) | $($_.Current.Name) | enabled=$($_.Current.IsEnabled) | offscreen=$($_.Current.IsOffscreen)"}) | Set-Content (Join-Path $OutputDirectory "button-readiness-failure.txt")
  throw "Native button readiness timed out: $Pattern"
 }
+function Capture-WebViewStartup {
+ $js=@'
+const pages=await (await fetch('http://127.0.0.1:9234/json/list')).json();
+const page=pages.find(page=>page.type==='page');
+if(!page) throw Error('No WebView page');
+const socket=new WebSocket(page.webSocketDebuggerUrl);
+await new Promise((resolve,reject)=>{socket.onopen=resolve;socket.onerror=reject;});
+let id=0;
+function send(method,params={}){
+ const requestId=++id;
+ return new Promise((resolve,reject)=>{
+  const timeout=setTimeout(()=>reject(Error('Timed out '+method)),5000);
+  const listener=event=>{const packet=JSON.parse(event.data);if(packet.id!==requestId)return;clearTimeout(timeout);socket.removeEventListener('message',listener);if(packet.error)reject(Error(packet.error.message));else resolve(packet.result);};
+  socket.addEventListener('message',listener);socket.send(JSON.stringify({id:requestId,method,params}));
+ });
+}
+const inspect=async()=>{const result=await send('Runtime.evaluate',{expression:"({url:document.URL,title:document.title,text:document.body?.textContent?.trim().slice(0,300),signedAppRoot:!!document.querySelector('#root'),serviceWorker:!!navigator.serviceWorker?.controller,chromeError:document.querySelector('#error-code')?.textContent})",returnByValue:true});return result.result.value;};
+console.log(JSON.stringify({first:await inspect()}));
+await send('Network.enable');
+await send('Network.setBypassServiceWorker',{bypass:true});
+await send('Page.reload',{ignoreCache:true});
+await new Promise(resolve=>setTimeout(resolve,7000));
+console.log(JSON.stringify({afterBypass:await inspect()}));
+socket.close();
+'@
+ $js | node --input-type=module - 2>&1 | Set-Content (Join-Path $OutputDirectory "boot-diagnostics.txt")
+}
 try{
  if($PreviousArtifactRoot){
   $previous=Get-VerifiedInstaller $PreviousArtifactRoot
@@ -83,8 +110,12 @@ try{
   $previousHash=(Get-FileHash -LiteralPath $previousExe -Algorithm SHA256).Hash
   $proc=Start-Process $previousExe -PassThru
   Wait-Native "Owner Confidential Area" "previous-selection"
-  Stop-Process -Id $proc.Id -Force
+  if(!$proc.CloseMainWindow()){throw "Could not close the previous Windows app"}
   if(!$proc.WaitForExit(15000)){throw "Previous Windows app did not exit"}
+  for($i=0;$i -lt 10;$i++){
+   try{Invoke-WebRequest http://127.0.0.1:9234/json/list -UseBasicParsing -TimeoutSec 2 | Out-Null}catch{break}
+   Start-Sleep -Seconds 1
+  }
   $proc=$null
  }
  $exe=Install-WindowsApp $candidate.file
@@ -95,7 +126,7 @@ try{
   $upgrade=$true
  }
  $proc=Start-Process $exe -PassThru
- Wait-Native "Owner Confidential Area.*Login \(ID / Password\)|Login \(ID / Password\).*Owner Confidential Area" "selection"
+ try{Wait-Native "Owner Confidential Area.*Login \(ID / Password\)|Login \(ID / Password\).*Owner Confidential Area" "selection"}catch{Capture-WebViewStartup;throw}
  Invoke-NativeButton "^Login \(ID / Password\)"
  Wait-Native "Android Access Area.*Login ID.*Password" "credentials"
  Invoke-NativeButton "^Login$"

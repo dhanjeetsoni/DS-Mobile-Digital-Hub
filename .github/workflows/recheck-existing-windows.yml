@@ -28,8 +28,8 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ inputs.run_id || '46126012280' }}
-          EXPECTED_SHA: ${{ inputs.expected_sha || 'd21e3eeab94fef291907387c36ac63737001bbfe' }}
+          RUN_ID: ${{ inputs.run_id || '48742075711' }}
+          EXPECTED_SHA: ${{ inputs.expected_sha || '92000428148bac4b65619d08fb654fc05708a3b3' }}
         run: |
           set -euo pipefail
           [[ "$RUN_ID" =~ ^[0-9]+$ && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
@@ -39,7 +39,13 @@ jobs:
         with:
           name: windows-installer
           path: windows-artifact
-          run-id: ${{ inputs.run_id || '46126012280' }}
+          run-id: ${{ inputs.run_id || '48742075711' }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v7
+        with:
+          name: windows-installer
+          path: previous-windows
+          run-id: '48231916284'
           github-token: ${{ github.token }}
       - name: Verify updater signature
         shell: pwsh
@@ -51,7 +57,7 @@ jobs:
           node scripts/verify-windows-updater.mjs "$($installer.DirectoryName)"
       - name: Install and verify actual rendered login
         shell: powershell
-        run: ./scripts/windows-runtime-smoke.ps1 -ArtifactRoot windows-artifact -OutputDirectory windows-runtime-review
+        run: ./scripts/windows-runtime-smoke.ps1 -ArtifactRoot windows-artifact -OutputDirectory windows-runtime-review -PreviousArtifactRoot previous-windows -PreviousSource 3890b4b2f3df628b9fd39049ba5929f933cda81f
       - uses: actions/upload-artifact@v6
         if: always()
         with:

@@ -21,6 +21,7 @@ const purchaseReaderNotices:Plugin={
 export default defineConfig(() => {
   return {
     plugins: [react(), tailwindcss(), purchaseReaderNotices],
+    worker: {format:'es'},
     build: {
       rollupOptions: {
         output: {

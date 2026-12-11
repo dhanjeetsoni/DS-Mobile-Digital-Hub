@@ -1,4 +1,5 @@
-import pdfWorker from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
+import "./pdfPromiseCompatibility";
+import pdfWorker from "./purchaseInvoicePdf.worker?worker&url";
 import {GlobalWorkerOptions, getDocument, type PDFPageProxy} from "pdfjs-dist/legacy/build/pdf.mjs";
 import {parseLocalPurchaseInvoice, type InvoiceWord} from "./localPurchaseInvoiceLayout";
 

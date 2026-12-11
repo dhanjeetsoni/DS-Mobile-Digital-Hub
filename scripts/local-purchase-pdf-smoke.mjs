@@ -27,9 +27,14 @@ try {
   for(const [kind,mobile] of [["digital",false],["scanned",true]]) {
     const page=await browser.newPage({viewport:{width:mobile?390:1280,height:880},isMobile:mobile,serviceWorkers:"block"});
     try {
+      if(mobile)await page.addInitScript(()=>{Reflect.deleteProperty(Promise,"withResolvers");});
       const remote=[];
-      await page.route("**/*",route=>{
+      await page.route("**/*",async route=>{
         const url=new URL(route.request().url());
+        if(mobile && url.origin===origin && url.pathname.startsWith("/assets/purchaseInvoicePdf.worker-")) {
+          const response=await route.fetch();
+          return route.fulfill({response,body:'Reflect.deleteProperty(Promise,"withResolvers");\n'+await response.text()});
+        }
         if(url.origin===origin)return route.continue();
         remote.push(url.origin);return route.abort();
       });

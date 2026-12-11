@@ -15,7 +15,7 @@ declare
  block_stop integer;
 begin
  foreach routine in array array[
-  'public.upsert_product_catalog(uuid,text,text,text,text,text,text,numeric,numeric,numeric,numeric,boolean,numeric,boolean,integer,boolean,text,text,jsonb,numeric,numeric,boolean,boolean,numeric,jsonb,jsonb,jsonb,text)'::regprocedure,
+  'public.upsert_product_catalog(uuid,text,text,text,text,text,text,text,numeric,numeric,numeric,numeric,boolean,numeric,boolean,integer,boolean,text,text,jsonb,numeric,numeric,boolean,boolean,numeric,jsonb,jsonb,jsonb,text)'::regprocedure,
   'public.atomic_complete_purchase(uuid,text,uuid,text,text,text,text,jsonb)'::regprocedure,
   'public.atomic_apply_stock_adjustment(uuid,uuid,numeric,text,text)'::regprocedure
  ] loop
@@ -26,8 +26,8 @@ begin
 
  routine:='public.atomic_apply_stock_adjustment_checked(uuid,uuid,numeric,numeric,text,text)'::regprocedure;
  definition:=pg_get_functiondef(routine);
-  if strpos(definition,$guard$p.role in ('owner','manager','staff')$guard$)=0 then raise exception 'Unexpected authorization check in %',routine; end if;
-  execute replace(definition,$guard$p.role in ('owner','manager','staff')$guard$,$guard$p.role in ('owner','manager')$guard$);
+ if strpos(definition,$guard$p.role in ('owner','manager','staff')$guard$)=0 then raise exception 'Unexpected authorization check in %',routine; end if;
+ execute replace(definition,$guard$p.role in ('owner','manager','staff')$guard$,$guard$p.role in ('owner','manager')$guard$);
 
  routine:='public.resolve_product_for_sale(uuid,text,text,text,text,text,numeric,numeric,numeric,numeric)'::regprocedure;
  definition:=pg_get_functiondef(routine);

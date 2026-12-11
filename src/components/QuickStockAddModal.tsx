@@ -138,7 +138,7 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,o
   return <div className="overlay show"><section className="modal ds-fast-stock" role="dialog" aria-modal="true" aria-label="Fast Stock Add">
     <div className="modal-head"><h3>Fast Stock Add{sessionCount>0?" · "+sessionCount+" saved":""}</h3><button type="button" aria-label="Close fast stock" onClick={onClose}>×</button></div>
     {onOpenBillReview&&<button type="button" className="btn jam-import-action" onClick={onOpenBillReview}>Import purchase bills</button>}
-    <label className="field">Item / glass quality<select value={quality} onChange={e=>{setQuality(e.target.value as GlassQuality|"");setSelling(null);}} disabled={reading}>
+    <label className="field">Item / glass quality<select aria-label="Item / glass quality" value={quality} onChange={e=>{setQuality(e.target.value as GlassQuality|"");setSelling(null);}} disabled={reading}>
       <option value="">Other accessories</option><option value="standard">Tempered Glass · Standard</option><option value="premium">Tempered Glass · Premium</option>
     </select></label>
     <input ref={fileInput} aria-label="Product photo file" type="file" accept="image/*" capture="environment" hidden onChange={handlePhoto}/>

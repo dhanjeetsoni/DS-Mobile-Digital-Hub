@@ -1,19 +1,54 @@
 import {purchaseDocumentMime,purchaseFileLimit} from "../../supabase/functions/ai-gateway/purchase-document";
 import type {PhotoBox,PurchaseInvoiceDraft} from "./purchaseInvoiceDraft";
 import {normalizePhotoBox} from "./purchaseInvoiceDraft";
+import {productKey} from "./glassStock";
 export const BILL_PAYMENTS=["Paid Cash","Paid Online","Purchased on Credit (Udhaar)"] as const;
 export type BillPayment=(typeof BILL_PAYMENTS)[number];
-export type BillReviewLine={id:string;name:string;brand:string;category:string;quantity:number|null;printedRate:number|null;gstPercent:number|null;landedCost:number|null;sellingPrice:number|null;confidentialPrice:number|null;mrp:number|null;existingId:string;serialized:boolean;photo:string;photoVerified:boolean;verified:boolean};
+export type BillReviewLine={id:string;name:string;brand:string;category:string;quantity:number|null;printedRate:number|null;gstPercent:number|null;landedCost:number|null;sellingPrice:number|null;confidentialPrice:number|null;mrp:number|null;existingId:string;serialized:boolean;photo:string;photoVerified:boolean;verified:boolean;photoRequired?:boolean};
 export type BillReviewPayload={supplier:string;invoiceRef:string;invoiceDate:string;billTotal:number|null;payment:BillPayment|"";reviewed:boolean;lines:BillReviewLine[]};
 export type BillReviewRecord={id:string;hash:string;revision:number;status:"needs_verification"|"posted";payload:BillReviewPayload;purchaseId?:string|null};
 export type BillReviewSummary={id:string;revision:number;status:BillReviewRecord["status"];supplier:string;invoiceRef:string;invoiceDate:string;total:number|null;lineCount:number;updatedAt:string;purchaseId?:string|null};
 export const blankLine=(id:string):BillReviewLine=>({id,name:"",brand:"",category:"General",quantity:null,printedRate:null,gstPercent:null,landedCost:null,sellingPrice:null,confidentialPrice:null,mrp:null,existingId:"",serialized:false,photo:"",photoVerified:false,verified:false});
 export const emptyReview=():BillReviewPayload=>({supplier:"",invoiceRef:"",invoiceDate:"",billTotal:null,payment:"",reviewed:false,lines:[]});
-export const serializedCategory=(s:string)=>/^(new mobile|second-hand mobile|mobile phones?|smartphone|keypad phone|mobiles?)$/i.test(s.trim());
+export const serializedCategory=(s:string)=>/^(new mobile|second-hand mobile|mobile phones?|smartphones?|keypad phones?|mobiles?)$/i.test(s.trim());
 export function reviewFromOcr(draft:PurchaseInvoiceDraft,makeId:()=>string):BillReviewPayload{
  return {...emptyReview(),supplier:draft.supplier,invoiceRef:draft.invoiceRef,invoiceDate:draft.invoiceDate,billTotal:draft.total,lines:draft.lines.map(x=>({...blankLine(makeId()),name:x.name,brand:x.brand||"",category:x.category||"General",quantity:Number.isSafeInteger(x.quantity)&&Number(x.quantity)>0?x.quantity:null,printedRate:x.unitPrice,gstPercent:x.gstPercent,serialized:serializedCategory(x.category||"")}))};
 }
 const isMoney=(n:unknown):n is number=>typeof n==="number"&&Number.isFinite(n)&&n>=0&&n<=100000000&&Math.abs(n*100-Math.round(n*100))<0.00001;
+type CatalogLine={id:string;name:string;brand:string;category:string;sellingPrice:number;isMobilePhone?:boolean;reviewStatus?:string};
+export function matchPurchaseCatalog(lines:BillReviewLine[],catalog:readonly CatalogLine[]){
+ const byName=new Map<string,CatalogLine[]>();
+ for(const item of catalog){
+  const key=productKey(item.name);
+  const matches=byName.get(key);
+  if(matches)matches.push(item);else byName.set(key,[item]);
+ }
+ return lines.map(line=>{
+  const matches=(byName.get(productKey(line.name))??[]).filter(item=>!line.brand||productKey(item.brand)===productKey(line.brand));
+  const item=matches.length===1?matches[0]:null;
+  if(!item||line.serialized||serializedCategory(item.category)||item.isMobilePhone||item.reviewStatus==="pending_review")return line;
+  return {...line,existingId:item.id,name:item.name,brand:item.brand,category:item.category,sellingPrice:item.sellingPrice,photo:"",photoVerified:false,verified:false};
+ });
+}
+export function invoiceLineMissingFields(line:BillReviewLine){
+ const fields:string[]=[];
+ if(!line.name.trim())fields.push("Product name");
+ if(!Number.isSafeInteger(line.quantity)||Number(line.quantity)<=0)fields.push("Quantity");
+ if(!isMoney(line.landedCost))fields.push("Purchase cost");
+ if(!isMoney(line.sellingPrice)||line.sellingPrice<=0)fields.push("Selling price");
+ if(!line.existingId&&line.photoRequired&&!isSafeProductPhoto(line.photo))fields.push("Product photo");
+ if(line.photo&&!line.photoVerified)fields.push("Photo verification");
+ return fields;
+}
+export function printedRatesMatchBill(draft:BillReviewPayload){
+ if(typeof draft.billTotal!=="number"||!draft.lines.length)return false;
+ let paise=0;
+ for(const line of draft.lines){
+  if(!isMoney(line.printedRate)||!Number.isSafeInteger(line.quantity)||Number(line.quantity)<1||Number(line.quantity)>100000)return false;
+  paise+=Number(line.quantity)*Math.round(line.printedRate*100);
+ }
+ return Number.isSafeInteger(paise)&&paise===Math.round(draft.billTotal*100);
+}
 export function reviewTotal(p:BillReviewPayload){return p.lines.reduce((sum,l)=>sum+(Number.isSafeInteger(l.quantity)&&Number(l.quantity)>0&&isMoney(l.landedCost)?Number(l.quantity)*Math.round(l.landedCost*100):0),0)/100;}
 export function billReviewIssues(p:BillReviewPayload):string[]{
  const issues:string[]=[];
@@ -30,7 +65,8 @@ export function billReviewIssues(p:BillReviewPayload):string[]{
   if(!Number.isSafeInteger(l.quantity)||Number(l.quantity)<1||Number(l.quantity)>100000||!isMoney(l.landedCost))issues.push(prefix+"enter quantity and verified landed cost.");
   if(l.existingId){if(seen.has(l.existingId))issues.push(prefix+"combine duplicate existing product lines.");seen.add(l.existingId);}
   else if(!isMoney(l.sellingPrice)||l.sellingPrice<=0||(isMoney(l.landedCost)&&l.sellingPrice<l.landedCost)||l.confidentialPrice!==null&&(!isMoney(l.confidentialPrice)||l.confidentialPrice>l.sellingPrice||l.confidentialPrice<Number(l.landedCost))||l.mrp!==null&&(!isMoney(l.mrp)||l.mrp<l.sellingPrice))issues.push(prefix+"verify selling/confidential/MRP prices.");
-  if(l.photo&&(!l.photoVerified||!isSafeProductPhoto(l.photo)))issues.push(prefix+"verify cropped product photo or remove it.");
+  if(!l.existingId&&l.photoRequired&&!isSafeProductPhoto(l.photo))issues.push(prefix+"attach a product photo.");
+  else if(l.photo&&(!l.photoVerified||!isSafeProductPhoto(l.photo)))issues.push(prefix+"verify cropped product photo or remove it.");
   if(!l.verified)issues.push(prefix+"needs verification.");
  });
  if(typeof p.billTotal==="number"&&Math.round(reviewTotal(p)*100)!==Math.round(p.billTotal*100))issues.push("Verified landed line total must match the bill total.");

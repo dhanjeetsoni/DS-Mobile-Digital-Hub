@@ -1,15 +1,21 @@
-import React, { useState } from "react";
+import React, { useMemo,useState } from "react";
 import { CheckCircle2, Trash2, Pencil, Inbox } from "lucide-react";
 import { Database, Product } from "../types";
 import { inr } from "../utils/indianCurrency";
 import { setProductReviewStatus } from "../services/repository";
 import { EditProductModal } from "./EditProductModal";
+import {GlassPricingEditor} from "./GlassPricingEditor";
+import {productKey,type GlassPrices} from "../utils/glassStock";
+import {boundedPage} from "../utils/boundedPage";
+import {validMoney,validStockQuantity} from "../utils/counterValidation";
 
 interface StockReviewQueueViewProps {
   db: Database;
   storeId?: string;
   ownerMode: boolean;
   onOpenBillReview?:()=>void;
+  onOpenFastAdd?:()=>void;
+  onSaveGlassPrices?:(prices:GlassPrices)=>void;
   onUpdate: () => void;
   toast: (msg: string, type?: "green" | "red" | "amber") => void;
 }
@@ -28,15 +34,30 @@ interface StockReviewQueueViewProps {
  * Reads db.products directly (not catalogProducts) on purpose — this is
  * the one screen that's SUPPOSED to see pending items.
  */
-export const StockReviewQueueView: React.FC<StockReviewQueueViewProps> = ({ db, storeId, ownerMode, onOpenBillReview, onUpdate, toast }) => {
+function pendingFields(product:Product){
+  const issues:string[]=[];
+  if(!product.name.trim()||/^(unidentified product|new item)$/i.test(product.name))issues.push("Product name");
+  if(/^Tempered Glass · (Standard|Premium)$/.test(product.name)&&!product.compatibleModels?.length)issues.push("Phone model");
+  if(!product.photo?.trim()&&!(product.photos??[]).some(photo=>photo?.trim()))issues.push("Product photo");
+  if(product.pendingCost||!validMoney(product.purchasePrice))issues.push("Purchase cost");
+  if(!validMoney(product.sellingPrice)||product.sellingPrice<=0||product.sellingPrice<Number(product.purchasePrice))issues.push("Selling price");
+  if(!validStockQuantity(product.stock,1))issues.push("Quantity");
+  return issues;
+}
+
+export const StockReviewQueueView: React.FC<StockReviewQueueViewProps> = ({ db, storeId, ownerMode, onOpenBillReview,onOpenFastAdd,onSaveGlassPrices,onUpdate, toast }) => {
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [query,setQuery]=useState("");
+  const [page,setPage]=useState(1);
 
-  const pending = db.products.filter((p) => p.reviewStatus === "pending_review");
+  const pending = useMemo<Product[]>(()=>db.products.filter(p=>p.reviewStatus==="pending_review"),[db]);
+  const matching=pending.filter(p=>productKey([p.name,p.brand,p.sku,...(p.compatibleModels||[])].join(" ")).includes(productKey(query)));
+  const pages=boundedPage<Product>(matching,page,24);
 
   const handleApprove = async (product: Product) => {
     if(!ownerMode||busyId)return;
-    if(!Number.isFinite(product.sellingPrice)||product.sellingPrice<=0||product.pendingCost||product.purchasePrice===null||!Number.isFinite(product.purchasePrice)||product.purchasePrice<0||product.sellingPrice<product.purchasePrice||!Number.isSafeInteger(product.stock)||product.stock<=0){toast("Needs verification: enter valid purchase, selling prices and stock first.","amber");return;}
+    if(pendingFields(product).length){toast("Fill the missing stock details before approval.","amber");return;}
     setBusyId(product.id);
     try {
       if (storeId) await setProductReviewStatus(storeId, product.id, true);
@@ -77,24 +98,27 @@ export const StockReviewQueueView: React.FC<StockReviewQueueViewProps> = ({ db, 
       <div className="section">
         <div className="section-head">
           <h2>📋 Stock Review Queue ({pending.length})</h2>
+          {onOpenFastAdd&&<button type="button" className="btn" onClick={onOpenFastAdd}>Fast stock add</button>}
           {onOpenBillReview&&<button type="button" className="btn jam-import-action" onClick={onOpenBillReview}>Purchase bill verification queue</button>}
         </div>
-        <div className="hint" style={{ marginBottom: "14px" }}>Fast Stock items appear in Sell / Stock only after approval.</div>
+        {onSaveGlassPrices&&<GlassPricingEditor prices={db.settings.glassPrices} onSave={onSaveGlassPrices}/>}
+        <label className="field">Search pending items<input value={query} onChange={e=>{setQuery(e.target.value);setPage(1);}}/></label>
 
-        {pending.length === 0 ? (
+        {matching.length === 0 ? (
           <div style={{ textAlign: "center", padding: "40px 0", opacity: 0.7 }}>
             <Inbox size={36} style={{ margin: "0 auto 8px" }} />
-            <div>Koi pending item nahi hai.</div>
+            <div>{query?"No pending items match your search.":"No pending stock items."}</div>
           </div>
         ) : (
           <div className="grid cols-3" style={{ gap: "14px" }}>
-            {pending.map((p) => (
+            {pages.rows.map((p) => (
               <div key={p.id} className="card" style={{ padding: "14px" }}>
                 {p.photo && (
-                  <img src={p.photo} alt="" style={{ width: "100%", height: "140px", objectFit: "contain", borderRadius: "8px", marginBottom: "8px" }} />
+                  <img src={p.photo} alt="" loading="lazy" style={{ width: "100%", height: "140px", objectFit: "contain", borderRadius: "8px", marginBottom: "8px" }} />
                 )}
                 <div style={{ fontWeight: 800 }}>{p.name}</div>
                 <div className="hint">{[p.brand, p.category].filter(Boolean).join(" · ")}</div>
+                {pendingFields(p).length>0&&<p className="hint">Missing {pendingFields(p).join(", ")}</p>}
                 <div style={{ marginTop: "8px", fontSize: "13px", display: "grid", gridTemplateColumns: "1fr 1fr", gap: "4px" }}>
                   <div>Qty: <strong>{p.stock}</strong></div>
                   <div>Selling: <strong>{inr(p.sellingPrice)}</strong></div>
@@ -112,7 +136,7 @@ export const StockReviewQueueView: React.FC<StockReviewQueueViewProps> = ({ db, 
                   <button className="btn sm" onClick={() => setEditingProduct(p)}>
                     <Pencil size={13} /> Edit
                   </button>
-                  <button className="btn sm primary" disabled={!!busyId} onClick={() => handleApprove(p)}>
+                  <button className="btn sm primary" disabled={!!busyId||pendingFields(p).length>0} onClick={() => handleApprove(p)}>
                     <CheckCircle2 size={13} /> Verify &amp; Live Karo
                   </button>
                   <button className="btn sm" style={{ color: "#ef4444" }} disabled={busyId === p.id} onClick={() => handleReject(p)}>
@@ -123,6 +147,7 @@ export const StockReviewQueueView: React.FC<StockReviewQueueViewProps> = ({ db, 
             ))}
           </div>
         )}
+        {pages.pageCount>1&&<div className="retail-page-nav"><button className="btn sm" disabled={pages.page<=1} onClick={()=>setPage(pages.page-1)}>Previous</button><span>Page {pages.page} / {pages.pageCount}</span><button className="btn sm" disabled={pages.page>=pages.pageCount} onClick={()=>setPage(pages.page+1)}>Next</button></div>}
       </div>
 
       <EditProductModal

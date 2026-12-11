@@ -622,7 +622,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           );
         })}
 
-        {(mobileOwnerMode === "lite" || mobileStaffFixedNav) && onOpenAddStock && (
+        {mobileOwnerMode === "lite" && onOpenAddStock && (
           <button className="navitem" onClick={onOpenAddStock}>
             <span className="ic">
               <Package size={16} />
@@ -631,7 +631,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         )}
 
-        {/* Phase 17.3 — the other 3 of the staff's fixed 5 screens.
+        {/* Phase 17.3 — the other 3 of the staff's fixed screens.
             "Today's Stock" reuses the existing "products" page as-is: it
             already hides cost/confidential price and the Edit button
             entirely behind `ownerMode` (see App.tsx), which is exactly

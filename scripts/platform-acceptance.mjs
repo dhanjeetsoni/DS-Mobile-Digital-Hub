@@ -15,7 +15,7 @@ const stockServerId="44444444-4444-4444-8444-444444444444";
 const token=role=>["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",Buffer.from(JSON.stringify({sub:ids[role],aud:"authenticated",role:"authenticated",exp:Math.floor(Date.now()/1000)+3600})).toString("base64url"),"ci-only-signature"].join(".");
 const user=role=>({id:ids[role],aud:"authenticated",role:"authenticated",email:role+"@staff.dsmdh.internal",app_metadata:{provider:"email",providers:["email"]},user_metadata:{},created_at:"2026-01-01T00:00:00Z"});
 const profile=(role,enabled=true)=>({id:ids[role],email:user(role).email,full_name:"CI "+role,staff_name:"CI "+role,staff_login_id:role,store_id:shop,role,access_enabled:enabled,access_mode:"no_restriction",access_expires_at:null,access_granted_at:null,visibility_from:null,force_logout_at:null});
-const policy={policy:{allowed_sections:["sell","products","photoFinder","lowstock","salesToday"],daily_start:null,daily_end:null}};
+const policy={policy:{allowed_sections:["sell","products","photoFinder","lowstock","salesToday","staffAttendance"],daily_start:null,daily_end:null}};
 // Check actual rendered element geometry, not just document scrollWidth (which
 // misses clipped children inside overflow containers). Tables and intentional
 // horizontal scrollers are excluded, but modal form controls never are.
@@ -84,6 +84,7 @@ try{
       const name=u.pathname.split("/").pop();rpcCalls.push(name);
       if(name==="current_account_allowed"||name==="register_staff_session")return json(!disabled);
       if(name==="get_my_staff_access_policy")return json(policy);
+      if(name==="read_staff_work_records")return json({leave:[],payroll:[]});
       if(name==="get_own_pin_status")return json({hasPin,revision:hasPin?"fixture-r1":"fixture-r0",lockedUntil:null});
       if(name==="change_my_pin"){const b=req.postDataJSON();if(role!=="manager"||b?.p_new_pin!=="5826"||hasPin)return json({ok:false});hasPin=true;return json({ok:true,revision:"fixture-r1"});}
       if(name==="verify_own_pin")return json({ok:req.postDataJSON()?.p_pin==="5826",revision:"fixture-r1"});
@@ -320,6 +321,15 @@ try{
       if(mobile){
        const nav=p.getByRole("navigation",{name:"Primary navigation"});
        assert.deepEqual(await nav.getByRole("button").allTextContents(),["Sell","Add Stock","Stock","Alerts","Sales"]);
+       if(shell==="mobile"){
+        await p.getByRole("button",{name:"Open global tool search"}).click();
+        await p.getByRole("textbox",{name:"Find a tool"}).fill("Staff Attendance");
+        await p.locator('[data-command-key="staffAttendance"]').click();
+        await p.locator('#page[data-current-page="staffAttendance"]').waitFor();
+        await p.getByRole("heading",{name:"Leave and payroll",exact:true}).waitFor();
+        assert.equal(await p.getByRole("button",{name:"Save payroll draft"}).count(),0);
+        results.push({platform,role,feature:"granted staff attendance with fixed primary tabs",status:"functional"});
+       }
        for(const [label,key] of [["Sell","sell"],["Stock","products"],["Alerts","lowstock"],["Sales","salesToday"]]){
         await nav.getByRole("button",{name:label,exact:true}).click();await p.locator('#page[data-current-page="'+key+'"]').waitFor();
         if(key==="salesToday"){

@@ -192,6 +192,12 @@ import {
 
 const LS_KEY = "dsmdh_db_v2";
 
+function mobileStaffToolRoutes(configured:readonly string[]|null|undefined):string[] {
+  const routes=["sell","products","lowstock","salesToday"];
+  if(configured?.includes("staffAttendance"))routes.push("staffAttendance");
+  return routes;
+}
+
 const CATS_DEFAULT = [
   "New Mobile",
   "Second-Hand Mobile",
@@ -1700,7 +1706,7 @@ export default function App() {
     const isOwnerOnlyPage = SECONDARY_NAV_ITEMS.some((item) => item.key === currentPage && item.ownerOnly);
     if(cloudProfile?.role==="staff"){
       const configured=readCachedStaffSession()?.allowedSections;
-      const allowed=APP_VARIANT==="mobile"?["sell","products","lowstock","salesToday"]:(Array.isArray(configured)&&configured.length?configured:["sell","photoFinder"]);
+      const allowed=APP_VARIANT==="mobile"?mobileStaffToolRoutes(configured):(Array.isArray(configured)&&configured.length?configured:["sell","photoFinder"]);
       if(isOwnerOnlyPage||!allowed.includes(currentPage)){const fallback=allowed.find(key=>!SECONDARY_NAV_ITEMS.some(item=>item.key===key&&item.ownerOnly))||"sell";if(currentPage!==fallback)setCurrentPage(fallback);}
       return;
     }
@@ -5871,7 +5877,7 @@ export default function App() {
   const stockReviewPendingCount = db.products.filter((p) => p.reviewStatus === "pending_review").length;
 
   const allowedRetailTools=[...PRIMARY_NAV_ITEMS,...SECONDARY_NAV_ITEMS].filter(item=>{
-    if(isMobileStaffFixedNavActive)return ["sell","products","lowstock","salesToday"].includes(item.key);
+    if(isMobileStaffFixedNavActive)return mobileStaffToolRoutes(staffAllowedSections).includes(item.key);
     if(isMobileOwnerLiteProActive&&ownerMobileMode==="lite")return item.key==="sell";
     if(isStaffIdentity){const keys=staffAllowedSections?.length?staffAllowedSections:["sell","photoFinder"];return keys.includes(item.key)&&!("ownerOnly" in item&&item.ownerOnly);}
     if(!ownerMode)return ["sell","photoFinder"].includes(item.key);
@@ -6009,6 +6015,7 @@ export default function App() {
 
           <button type="button" className="btn sm ds-mobile-tools-toggle" aria-expanded={mobileToolsOpen} aria-controls="ds-mobile-tools ds-mobile-quick-rail" onClick={()=>setMobileToolsOpen(v=>!v)}>{mobileToolsOpen?"Close tools":"Tools"}</button>
           <div className="top-actions" id="ds-mobile-tools">
+            {isMobileStaffFixedNavActive&&staffAllowedSections?.includes("staffAttendance")&&<button type="button" className="btn sm" onClick={()=>navigateRetail("staffAttendance")}>Attendance</button>}
             {appUpdateInfo && (
               <div className="ds-always-top"><UpdateAvailablePill
                 info={appUpdateInfo}

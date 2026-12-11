@@ -15,6 +15,13 @@ export function glassStockName(model:string, quality:GlassQuality) {
   return [GLASS_CATEGORY, model.trim(), GLASS_QUALITIES[quality]].filter(Boolean).join(" · ");
 }
 
+export function importedGlassName(originalName:string, quality:GlassQuality) {
+  const printed=printedPhoneModels(originalName);
+  if(printed.length===1)return glassStockName(printed[0],quality);
+  const name=originalName.trim().replace(/\s*·\s*(?:Standard|Premium)$/i,"");
+  return [name||GLASS_CATEGORY,GLASS_QUALITIES[quality]].join(" · ");
+}
+
 export const productKey=(s:string)=>s.normalize("NFKC").trim().toLowerCase().replace(/\s+/g," ");
 const modelWords=(value:string)=>productKey(value).replace(/[^a-z0-9+]+/g," ").trim();
 

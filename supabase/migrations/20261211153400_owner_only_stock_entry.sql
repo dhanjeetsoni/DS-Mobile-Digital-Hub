@@ -11,6 +11,7 @@ declare
  insert_anchor constant text := '    insert into public.products(store_id, sku, barcode, brand, model, category, cost_price, selling_price, stock_qty, min_stock, client_id, pending_cost)';
  snapshot_start constant text := '  select coalesce(jsonb_agg(';
  snapshot_end constant text := '  select coalesce(jsonb_agg(' || chr(10) || '    (s-';
+ photo_anchor constant text := $guard$   if jsonb_typeof(l->'sellingPrice') is distinct from 'number' then raise exception 'Selling price required'; end if;$guard$;
  block_start integer;
  block_stop integer;
 begin
@@ -58,4 +59,11 @@ $guard$||insert_anchor);
   v_batches:=coalesce(v_current->'stockBatches','[]'::jsonb);
 
 $snapshot$||substr(definition,block_stop);
+ routine:='ds_purchase_review.post_draft(uuid,integer)'::regprocedure;
+ definition:=pg_get_functiondef(routine);
+ if strpos(definition,photo_anchor)=0 then raise exception 'Unexpected verification check in %',routine; end if;
+ execute replace(definition,photo_anchor,$guard$   if l->'photoRequired'='true'::jsonb and v_photo='' then
+    raise exception 'Add and verify a product photo before posting this item';
+   end if;
+$guard$||photo_anchor);
 end $migration$;

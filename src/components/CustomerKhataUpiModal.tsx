@@ -1,3 +1,5 @@
+import {buildUpiUri, getUpiQrImageUrl, validUpiId} from "../utils/upiQr";
+import {validMoney} from "../utils/counterValidation";
 import React, { useState } from "react";
 import {
   QrCode,
@@ -15,11 +17,11 @@ import { Database, Customer } from "../types";
 import { inr } from "../utils/indianCurrency";
 import { openWhatsApp } from "../services/whatsapp";
 import { WhatsAppPreviewBubble } from "./WhatsAppPreviewBubble";
-import type {RepaymentInput} from "../utils/repaymentDraft";
+import type {RepaymentInput,RepaymentResult} from "../utils/repaymentDraft";
 import { QuickKhataRepaymentModal } from "./QuickKhataRepaymentModal";
 
 interface CustomerKhataUpiModalProps {
-  onRepayment?:(id:string,input:RepaymentInput)=>Customer|null;
+  onRepayment?:(id:string,input:RepaymentInput)=>Promise<RepaymentResult>;
   customer: Customer;
   db: Database;
   onClose: () => void;
@@ -39,16 +41,12 @@ export const CustomerKhataUpiModal: React.FC<CustomerKhataUpiModalProps> = ({
   const [showRepayModal, setShowRepayModal] = useState(false);
 
   const shopName = db.settings.shopName || "DS Mobile Hub";
-  const upiId = db.settings.upiId || "shop@upi";
-
-  // Dynamic UPI Deep-link
-  const upiUrl = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(
-    shopName
-  )}&am=${amountToRequest}&cu=INR&tn=${encodeURIComponent(`Khata Due - ${customer.name}`)}`;
-
-  const qrCodeUrl = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(
-    upiUrl
-  )}`;
+  const upiId=(db.settings.upiId||"").trim();
+  const amountValid=validMoney(amountToRequest)&&amountToRequest>0&&validMoney(dueAmount)&&amountToRequest<=dueAmount;
+  const upiValid=validUpiId(upiId)&&amountValid;
+  const paymentParams={upiId,payeeName:shopName,amount:amountToRequest,note:"Khata payment"};
+  const upiUrl=upiValid?buildUpiUri(paymentParams):"";
+  const qrCodeUrl=upiValid?getUpiQrImageUrl(paymentParams):"";
 
   // Message templates
   const messages = {
@@ -86,6 +84,7 @@ export const CustomerKhataUpiModal: React.FC<CustomerKhataUpiModalProps> = ({
   const selectedMessage = messages[templateType];
 
   const handleCopyLink = async () => {
+    if(!upiValid){showToast("Set a valid shop UPI ID and amount within dues first.","red");return;}
     try {
       await navigator.clipboard.writeText(upiUrl);
       setCopied(true);
@@ -152,6 +151,7 @@ export const CustomerKhataUpiModal: React.FC<CustomerKhataUpiModalProps> = ({
               <label>Reminder Amount (₹)</label>
               <input
                 type="number"
+                min="0.01" max={dueAmount} step="0.01"
                 value={amountToRequest}
                 onChange={(e) => setAmountToRequest(Number(e.target.value) || 0)}
               />
@@ -167,7 +167,9 @@ export const CustomerKhataUpiModal: React.FC<CustomerKhataUpiModalProps> = ({
             </div>
           </div>
 
+          {!upiValid&&<p className="hint" role="alert">Enter a positive amount within the current dues and configure the real shop UPI ID in Settings. Payment link and QR are unavailable until then.</p>}
           {/* Dynamic QR Code & UPI Details */}
+          {upiValid&&<>
           <div
             style={{
               display: "flex",
@@ -227,6 +229,7 @@ export const CustomerKhataUpiModal: React.FC<CustomerKhataUpiModalProps> = ({
             />
           </div>
 
+          </>}
           {/* Close button */}
           <div className="modal-actions">
             <button className="btn ghost" onClick={onClose}>

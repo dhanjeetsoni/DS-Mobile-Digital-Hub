@@ -3,6 +3,47 @@
 // through the tauri::mobile_entry_point macro; the Windows desktop binary
 // (main.rs) calls the same run() function directly. Keeping the app setup
 // in one place means the Windows and Android builds never drift apart.
+#[cfg(target_os = "windows")]
+fn migrate_embedded_worker(identifier: &str) -> std::io::Result<()> {
+    use std::{fs, path::PathBuf};
+
+    let Some(local_data) = std::env::var_os("LOCALAPPDATA") else {
+        return Ok(());
+    };
+    let app_data = PathBuf::from(local_data).join(identifier);
+    let marker = app_data.join("embedded-service-worker-v1");
+    if marker.is_file() {
+        return Ok(());
+    }
+
+    // The old worker intercepted the embedded page before it could load the
+    // new assets. Quarantine only its registrations before opening WebView2.
+    let worker = app_data.join("EBWebView").join("Default").join("Service Worker");
+    let registrations = worker.join("Database");
+    let previous = worker.join("Database.before-embedded-v1");
+    if registrations.is_dir() && !previous.exists() {
+        fs::rename(registrations, previous)?;
+    }
+    fs::create_dir_all(app_data)?;
+    fs::write(marker, b"1\n")
+}
+
+#[cfg(target_os = "android")]
+struct CounterPrinter(tauri::plugin::PluginHandle<tauri::Wry>);
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn print_android_receipt(app: tauri::AppHandle, bytes: Vec<u8>) -> Result<(), String> {
+    use tauri::Manager;
+    if bytes.is_empty() || bytes.len() > 262_144 {
+        return Err("Invalid receipt size.".into());
+    }
+    app.state::<CounterPrinter>().0
+        .run_mobile_plugin_async::<()>("printReceipt", serde_json::json!({ "bytes": bytes }))
+        .await
+        .map_err(|error| error.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut builder = tauri::Builder::default()
@@ -40,7 +81,31 @@ pub fn run() {
         builder = builder.plugin(tauri_plugin_biometric::init());
     }
 
+    #[cfg(target_os = "android")]
+    {
+        use tauri::Manager;
+        builder = builder
+            .plugin(
+                tauri::plugin::Builder::<_, ()>::new("counter-printer")
+                    .setup(|app, api| {
+                        let handle = api.register_android_plugin(
+                            "app.jaiambey.printer",
+                            "CounterPrinterPlugin",
+                        )?;
+                        app.manage(CounterPrinter(handle));
+                        Ok(())
+                    })
+                    .build(),
+            )
+            .invoke_handler(tauri::generate_handler![print_android_receipt]);
+    }
+
+    let context = tauri::generate_context!();
+    #[cfg(target_os = "windows")]
+    if let Err(error) = migrate_embedded_worker(&context.config().identifier) {
+        eprintln!("Could not migrate embedded WebView2 service worker registrations: {error}");
+    }
     builder
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running DS Mobile & Digital Hub");
 }

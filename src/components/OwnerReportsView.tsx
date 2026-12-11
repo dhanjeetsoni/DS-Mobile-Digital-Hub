@@ -5,7 +5,9 @@ import { inr, round2 } from "../utils/indianCurrency";
 import { AiAdviceCard } from "./AiAdviceCard";
 import { RetailFinancePreview } from "./RetailFinancePreview";
 import {CloudPosJournal} from "./CloudPosJournal";
-import { saleCost, xeroxCost, xeroxProfit, jobCost, jobCharge, jobProfit } from "../utils/profitEngine";
+import {buildDayBusinessReview} from "../utils/dayBusinessReview";
+import {todayStr} from "../utils/fifoEngine";
+import {validMoney} from "../utils/counterValidation";
 import { MiniShareBars } from "./MiniCharts";
 import { supabase } from "../services/supabaseClient";
 import { sendWeeklyReportToTelegram } from "../services/telegram";
@@ -68,53 +70,25 @@ export const OwnerReportsView: React.FC<OwnerReportsViewProps> = ({ db, toast })
     }
   };
 
-  // 1. Inventory Valuation
-  const totalStockUnits = db.products.reduce((a, p) => a + p.stock, 0);
-  const totalCostValuation = db.products.reduce((a, p) => a + (p.purchasePrice || 0) * p.stock, 0);
-  const totalRetailValuation = db.products.reduce((a, p) => a + p.sellingPrice * p.stock, 0);
-  const unrealizedProfit = round2(totalRetailValuation - totalCostValuation);
-
-  // 2. Financial Balance Sheet Assets & Liabilities
-  const totalCustomerUdhaar = db.customers.reduce((a, c) => a + (c.totalDue || 0), 0);
-  const totalSupplierPayable = db.suppliers.reduce((a, s) => a + (s.totalPayable || 0), 0);
-  const netBusinessAssets = round2(totalCostValuation + totalCustomerUdhaar - totalSupplierPayable);
-
-  // 3. Lifetime Cumulative P&L
-  const lifetimeSales = db.sales.reduce((a, s) => a + s.total, 0);
-  const lifetimeCost = db.sales.reduce((a, s) => a + saleCost(s), 0);
-  const lifetimeGrossProfit = round2(lifetimeSales - lifetimeCost);
-
-  // Lifetime Cybercafe / Xerox and Repair / Unlock / FRP job profit — now
-  // rolled into the owner's true retained-profit figure below instead of
-  // being tracked nowhere.
-  const lifetimeXeroxRevenue = (db.xeroxEntries || []).reduce((a, x) => a + x.totalAmount, 0);
-  const lifetimeXeroxCost = (db.xeroxEntries || []).reduce((a, x) => a + xeroxCost(x), 0);
-  const lifetimeXeroxProfit = (db.xeroxEntries || []).reduce((a, x) => a + xeroxProfit(x), 0);
-  const lifetimeJobRevenue = (db.jobs || []).reduce((a, j) => a + jobCharge(j), 0);
-  const lifetimeJobCost = (db.jobs || []).reduce((a, j) => a + jobCost(j), 0);
-  const lifetimeJobProfit = (db.jobs || []).reduce((a, j) => a + jobProfit(j), 0);
-  const lifetimeCombinedProfit = round2(lifetimeGrossProfit + lifetimeXeroxProfit + lifetimeJobProfit);
-
-  const lifetimeShopExpenses = (db.expenses?.shop || []).reduce((a, e) => a + e.amount, 0);
-  const lifetimePersonalDrawings = (db.expenses?.personal || []).reduce((a, d) => a + d.amount, 0);
-  const netRetainedProfit = round2(lifetimeCombinedProfit - lifetimeShopExpenses - lifetimePersonalDrawings);
-  // Never resets — sum of every purchase record ever entered (db.purchases
-  // is append-only; it only moves if an existing entry is corrected/edited,
-  // e.g. an accidental extra-qty purchase being fixed).
-  const lifetimeTotalPurchases = (db.purchases || []).reduce((a, p) => a + p.total, 0);
-
-  // Category-wise Breakdown
-  const categoryStats: { [cat: string]: { units: number; costVal: number; retailVal: number } } = {};
-  db.products.forEach((p) => {
-    const cat = p.category || "General";
-    if (!categoryStats[cat]) {
-      categoryStats[cat] = { units: 0, costVal: 0, retailVal: 0 };
-    }
-    categoryStats[cat].units += p.stock;
-    categoryStats[cat].costVal += (p.purchasePrice || 0) * p.stock;
-    categoryStats[cat].retailVal += p.sellingPrice * p.stock;
-  });
-
+  const currentProducts=(db.products||[]).filter(p=>p.reviewStatus!=="pending_review"&&Number.isSafeInteger(p.stock)&&p.stock>0);
+  const knownCost=(p:Product)=>!p.pendingCost&&validMoney(p.purchasePrice);
+  const knownRetail=(p:Product)=>validMoney(p.sellingPrice);
+  const missingCost=currentProducts.filter(p=>!knownCost(p)).length,missingRetail=currentProducts.filter(p=>!knownRetail(p)).length;
+  const totalStockUnits=currentProducts.reduce((a,p)=>a+p.stock,0);
+  const totalCostValuation=round2(currentProducts.reduce((a,p)=>a+(knownCost(p)?p.purchasePrice*p.stock:0),0));
+  const totalRetailValuation=round2(currentProducts.reduce((a,p)=>a+(knownRetail(p)?p.sellingPrice*p.stock:0),0));
+  const unrealizedProfit=missingCost||missingRetail?null:round2(totalRetailValuation-totalCostValuation);
+  const review=buildDayBusinessReview(db,"0001-01-01",todayStr());
+  const totalCustomerUdhaar=review.customerDue,totalSupplierPayable=review.supplierDue;
+  const netBusinessAssets=round2(totalCostValuation+totalCustomerUdhaar-totalSupplierPayable);
+  const lifetimeSales=review.netSales,lifetimeCost=review.cost,lifetimeGrossProfit=round2(review.netSales-review.cost-review.tax-review.financeFee);
+  const lifetimeXeroxRevenue=review.serviceRevenue,lifetimeXeroxCost=review.serviceCost,lifetimeXeroxProfit=round2(lifetimeXeroxRevenue-lifetimeXeroxCost);
+  const lifetimeJobRevenue=review.repairRevenue,lifetimeJobCost=review.repairCost,lifetimeJobProfit=round2(lifetimeJobRevenue-lifetimeJobCost);
+  const lifetimeCombinedProfit=review.grossProfit,lifetimeShopExpenses=review.expense,lifetimePersonalDrawings=review.drawings;
+  const netRetainedProfit=round2(review.netProfit-lifetimePersonalDrawings),lifetimeTotalPurchases=review.purchases;
+  const categoryStats:Record<string,{units:number;costVal:number;retailVal:number;missing:number;missingRetail:number}>=Object.create(null);
+  for(const p of currentProducts){const cat=p.category||"General";const row=categoryStats[cat]||(categoryStats[cat]={units:0,costVal:0,retailVal:0,missing:0,missingRetail:0});row.units+=p.stock;if(knownCost(p))row.costVal+=p.purchasePrice*p.stock;else row.missing++;if(knownRetail(p))row.retailVal+=p.sellingPrice*p.stock;else row.missingRetail++;}
+  
   // Step 5.3 — Gifts Cost totals for the selected range.
   const now = new Date();
   const salesInGiftRange = db.sales.filter((s) => {
@@ -136,7 +110,7 @@ export const OwnerReportsView: React.FC<OwnerReportsViewProps> = ({ db, toast })
       giftSellingValueTotal += (i.giftSellingPrice || 0) * i.qty;
     });
   });
-  const categoryProducts=boundedPage<Product>(db.products.filter(p=>detailCategory&&(p.category||"General")===detailCategory),detailPage,25);
+  const categoryProducts=boundedPage<Product>(currentProducts.filter(p=>detailCategory&&(p.category||"General")===detailCategory),detailPage,25);
   giftOriginalCostTotal = round2(giftOriginalCostTotal);
   giftSellingValueTotal = round2(giftSellingValueTotal);
 
@@ -147,9 +121,9 @@ export const OwnerReportsView: React.FC<OwnerReportsViewProps> = ({ db, toast })
       <div className="section">
         <div className="section-head">
           <div>
-            <h2>💼 Owner Executive Financial Reports &amp; Balance Sheet</h2>
+            <h2>💼 Owner Executive Financial Review</h2>
             <span style={{ fontSize: "12px", color: "var(--ink-soft)" }}>
-              Balance sheet, inventory and capital
+              Operational financial review · posted ledger above is separate
             </span>
           </div>
 
@@ -163,19 +137,19 @@ export const OwnerReportsView: React.FC<OwnerReportsViewProps> = ({ db, toast })
           </div>
         </div>
 
-        <AiAdviceCard db={db} ownerMode={true} />
+        <AiAdviceCard db={db} ownerMode={true} /><p className="hint">Recorded operational estimates, not statutory balance sheet or net worth. {missingCost} products missing cost; {missingRetail} missing selling price. {review.issues.length} accounting exceptions.</p>{review.issues.slice(0,8).map(x=><p className="hint" key={x}>{x}</p>)}
 
         {/* 4 Asset & Net Worth Cards */}
         <div className="grid cols-4" style={{ marginBottom: "20px" }}>
           <div className="card accent">
-            <h3>Total Stock Inventory (Cost)</h3>
+            <h3>Known inventory cost estimate</h3>
             <div className="big blue">{inr(totalCostValuation)}</div>
-            <div className="foot">{totalStockUnits} Total Units in Stock</div>
+            <div className="foot">{totalStockUnits} units · {missingCost} products need cost verification</div>
           </div>
           <div className="card">
             <h3>Stock Retail Valuation</h3>
             <div className="big green">{inr(totalRetailValuation)}</div>
-            <div className="foot">+{inr(unrealizedProfit)} Potential Profit</div>
+            <div className="foot">{unrealizedProfit===null?"Margin unavailable — verify missing prices":inr(unrealizedProfit)+" listed margin estimate"}</div>
           </div>
           <div className="card">
             <h3>Market Khata Receivable</h3>
@@ -183,11 +157,11 @@ export const OwnerReportsView: React.FC<OwnerReportsViewProps> = ({ db, toast })
             <div className="foot">Owed by {db.customers.filter((c) => (c.totalDue||0) > 0).length} Customers</div>
           </div>
           <div className="card">
-            <h3>Net Business Net Worth</h3>
+            <h3>Partial working capital estimate</h3>
             <div className="big purple" style={{ color: "var(--accent)" }}>
               {inr(netBusinessAssets)}
             </div>
-            <div className="foot">Stock + Khata - Supplier Dues</div>
+            <div className="foot">Known stock cost + customer due − supplier due; excludes cash, loans and other assets</div>
           </div>
         </div>
 
@@ -195,13 +169,13 @@ export const OwnerReportsView: React.FC<OwnerReportsViewProps> = ({ db, toast })
         <div className="grid cols-2" style={{ gap: "18px", marginBottom: "20px" }}>
           <div style={{ background: "var(--paper)", padding: "18px", borderRadius: "10px" }}>
             <h3 style={{ margin: "0 0 14px", fontSize: "14px", fontWeight: 800, color: "var(--ink)" }}>
-              📊 Cumulative P&amp;L Statement
+              📊 Cumulative operational profit estimate
             </h3>
-            <div className="kv"><span>Total Lifetime Sales Turnover</span><b>{inr(lifetimeSales)}</b></div>
+            <div className="kv"><span>Net POS turnover after returns/exchanges</span><b>{inr(lifetimeSales)}</b></div>
             <div className="kv"><span>Total Lifetime Purchases (Kharidari — never resets)</span><b>{inr(lifetimeTotalPurchases)}</b></div>
             <div className="kv"><span>Total Cost of Goods Sold (COGS)</span><b>-{inr(lifetimeCost)}</b></div>
             <div className="kv" style={{ fontWeight: 800, color: "var(--blue)" }}>
-              <span>Product Sales Gross Margin:</span>
+              <span>POS margin after recorded tax and finance fees:</span>
               <b>{inr(lifetimeGrossProfit)}</b>
             </div>
             <div className="kv"><span>Cybercafe / Xerox Revenue</span><b>+{inr(lifetimeXeroxRevenue)}</b></div>
@@ -212,21 +186,22 @@ export const OwnerReportsView: React.FC<OwnerReportsViewProps> = ({ db, toast })
               <span>Total Gross Margin (all sources):</span>
               <b>{inr(lifetimeCombinedProfit)}</b>
             </div>
-            <div className="kv"><span>Total Shop Expenses Deducted</span><b>-{inr(lifetimeShopExpenses)}</b></div>
+            <div className="kv"><span>Recorded operating expenses</span><b>-{inr(lifetimeShopExpenses)}</b></div>
+            <div className="kv"><span>Other recorded income</span><b>{inr(review.extra)}</b></div><div className="kv"><span>Loan interest</span><b>{inr(review.interest)}</b></div><div className="kv"><span>Estimated operating profit before drawings</span><b>{inr(review.netProfit)}</b></div>
             <div className="kv"><span>Owner Personal Drawings Taken</span><b>-{inr(lifetimePersonalDrawings)}</b></div>
             <div className="kv" style={{ fontWeight: 800, fontSize: "15px", color: "var(--green)", borderTop: "2px solid var(--line)", paddingTop: "8px", marginTop: "8px" }}>
-              <span>Net Retained Business Capital:</span>
+              <span>Estimated result after owner drawings:</span>
               <b>{inr(netRetainedProfit)}</b>
             </div>
           </div>
 
           <div style={{ background: "var(--paper)", padding: "18px", borderRadius: "10px" }}>
             <h3 style={{ margin: "0 0 14px", fontSize: "14px", fontWeight: 800, color: "var(--ink)" }}>
-              ⚖️ Balance Sheet Liabilities &amp; Payables
+              ⚖️ Selected balances and payables
             </h3>
             <div className="kv"><span>Customer Udhaar to Collect (Asset)</span><b style={{ color: "var(--green)" }}>+{inr(totalCustomerUdhaar)}</b></div>
             <div className="kv"><span>Supplier Inward Dues to Pay (Liability)</span><b style={{ color: "var(--red)" }}>-{inr(totalSupplierPayable)}</b></div>
-            <div className="kv"><span>Active Repair Advances in Galla</span><b>{inr(db.jobs.filter((j) => j.status !== "Delivered").reduce((a, j) => a + (j.advance || 0), 0))}</b></div>
+            <div className="kv"><span>Undelivered repair advances recorded</span><b>{inr(db.jobs.filter((j) => j.status !== "Delivered").reduce((a, j) => a + (j.advance || 0), 0))}</b></div>
             <div className="kv"><span>Pending SIM DLR Commissions</span><b>{inr(db.simActivations.filter((s) => s.commissionStatus === "Pending from DLR").reduce((a, s) => a + (s.targetCommission || 0), 0))}</b></div>
           </div>
         </div>
@@ -254,24 +229,24 @@ export const OwnerReportsView: React.FC<OwnerReportsViewProps> = ({ db, toast })
               <tr>
                 <th>Category</th>
                 <th>In-Stock Units</th>
-                <th>Purchase Cost Value (₹)</th>
+                <th>Known Cost Estimate (₹)</th>
                 <th>Selling Retail Value (₹)</th>
-                <th>Estimated Profit (₹)</th>
+                <th>Listed Margin Estimate (₹)</th>
                 <th>Margin %</th>
               </tr>
             </thead>
             <tbody>
               {Object.entries(categoryStats).map(([cat, data]) => {
-                const profit = round2(data.retailVal - data.costVal);
-                const margin = data.retailVal > 0 ? round2((profit / data.retailVal) * 100) : 0;
+                const profit = data.missing||data.missingRetail?null:round2(data.retailVal-data.costVal);
+                const margin = profit!==null&&data.retailVal>0?round2(profit/data.retailVal*100):null;
                 return (
                   <tr key={cat}>
                     <td><button type="button" className="btn sm" aria-expanded={detailCategory===cat} onClick={()=>{setDetailCategory(old=>old===cat?"":cat);setDetailPage(1);}}>{cat}</button></td>
                     <td>{data.units} Units</td>
-                    <td>{inr(data.costVal)}</td>
+                    <td>{inr(data.costVal)}{data.missing>0?" · "+data.missing+" missing":""}</td>
                     <td><b>{inr(data.retailVal)}</b></td>
-                    <td><b style={{ color: "var(--green)" }}>{inr(profit)}</b></td>
-                    <td><span className="badge ok">{margin}%</span></td>
+                    <td><b style={{ color: "var(--green)" }}>{profit===null?"Needs verification":inr(profit)}</b></td>
+                    <td><span className="badge ok">{margin===null?"—":margin+"%"}</span></td>
                   </tr>
                 );
               })}
@@ -279,7 +254,7 @@ export const OwnerReportsView: React.FC<OwnerReportsViewProps> = ({ db, toast })
           </table>
         </div>
 
-        {detailCategory&&<div className="section"><div className="section-head"><h2>{detailCategory} · products</h2><button type="button" className="btn sm" onClick={()=>setDetailCategory("")}>Close details</button></div><RetailPageNav page={categoryProducts} onChange={setDetailPage} label="Report category products"/><div className="table-wrap"><table><thead><tr><th>Product</th><th>Units</th><th>Cost value</th><th>Retail value</th></tr></thead><tbody>{categoryProducts.rows.map(p=><tr key={p.id}><td>{p.name}</td><td>{p.stock}</td><td>{inr((p.purchasePrice||0)*p.stock)}</td><td>{inr(p.sellingPrice*p.stock)}</td></tr>)}</tbody></table></div></div>}
+        {detailCategory&&<div className="section"><div className="section-head"><h2>{detailCategory} · products</h2><button type="button" className="btn sm" onClick={()=>setDetailCategory("")}>Close details</button></div><RetailPageNav page={categoryProducts} onChange={setDetailPage} label="Report category products"/><div className="table-wrap"><table><thead><tr><th>Product</th><th>Units</th><th>Cost value</th><th>Retail value</th></tr></thead><tbody>{categoryProducts.rows.map(p=><tr key={p.id}><td>{p.name}</td><td>{p.stock}</td><td>{knownCost(p)?inr(p.purchasePrice*p.stock):"Needs verification"}</td><td>{knownRetail(p)?inr(p.sellingPrice*p.stock):"Needs verification"}</td></tr>)}</tbody></table></div></div>}
         {/* Step 5.3 — Gifts Cost */}
         <div className="section-head" style={{ marginTop: "8px" }}>
           <h3 style={{ margin: 0, fontSize: "14px", fontWeight: 800, color: "var(--ink)" }}>

@@ -17,7 +17,9 @@
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
     "android:init": "tauri android init",
+    "preandroid:mobile:dev": "node scripts/ci-wire-android-counter-printer.mjs",
     "android:mobile:dev": "tauri android dev --config src-tauri/tauri.mobile-android.conf.json",
+    "preandroid:mobile:build": "node scripts/ci-wire-android-counter-printer.mjs",
     "android:mobile:build": "tauri android build --config src-tauri/tauri.mobile-android.conf.json",
     "audit:hardening": "npm run typecheck && npm run test:static",
     "build:production": "npm run audit:hardening && npm run build",
@@ -26,9 +28,7 @@
     "functions:deploy:ai": "npx supabase functions deploy ai-gateway ai-price-advisor ai-product-photo ai-product-specs ai-search-match enhance-product-photo --project-ref vjimgnmbgghtsfafamye",
     "functions:deploy:telegram": "npx supabase functions deploy telegram-connect telegram-outbox-worker daily-digest-worker --project-ref vjimgnmbgghtsfafamye",
     "functions:deploy:staff": "npx supabase functions deploy staff-manage --project-ref vjimgnmbgghtsfafamye",
-    "functions:deploy:all": "npx supabase functions deploy --project-ref vjimgnmbgghtsfafamye",
-    "android:staff:build": "tauri android build --config src-tauri/tauri.staff-android.conf.json",
-    "android:owner:build": "tauri android build --config src-tauri/tauri.owner-android.conf.json"
+    "functions:deploy:all": "npx supabase functions deploy --project-ref vjimgnmbgghtsfafamye"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
@@ -38,6 +38,7 @@
     "@tauri-apps/plugin-process": "^2",
     "@tauri-apps/plugin-shell": "^2",
     "@tauri-apps/plugin-updater": "^2",
+    "@tesseract.js-data/eng": "1.0.0",
     "@vitejs/plugin-react": "^5.0.4",
     "@zxing/browser": "^0.1.5",
     "clsx": "^2.1.1",
@@ -45,10 +46,13 @@
     "express": "^4.21.2",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
+    "pdfjs-dist": "6.5.438",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "sql.js": "^1.13.0",
     "tailwind-merge": "^2.6.0",
+    "tesseract.js": "7.0.0",
+    "tesseract.js-core": "7.0.0",
     "vite": "^7.0.0",
     "zustand": "^5.0.7"
   },

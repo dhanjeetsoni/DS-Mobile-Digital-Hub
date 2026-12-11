@@ -95,28 +95,41 @@ export function getBatchesForProduct(db: Database, productId: string): StockBatc
     );
 }
 
+function planFIFO(db: Database, productId: string, qty: number) {
+  if(!Number.isFinite(qty)||qty<=0||Math.abs(qty-round2(qty))>1e-8)throw new Error("Invalid stock quantity.");
+  let remaining=round2(qty);
+  const planned:{batch:StockBatch;take:number}[]=[];
+  for(const b of getBatchesForProduct(db,productId)){
+    if(remaining<=0.0001)break;
+    if(!Number.isFinite(b.remainingQty)||b.remainingQty<0||Math.abs(b.remainingQty-round2(b.remainingQty))>1e-8)throw new Error("Invalid stock batch quantity.");
+    const take=round2(Math.min(b.remainingQty,remaining));
+    planned.push({batch:b,take});
+    remaining=round2(remaining-take);
+  }
+  if(remaining>0.0001)throw new Error("Insufficient stock / inventory mismatch.");
+  return planned;
+}
+
 export function consumeFIFO(
   db: Database,
   productId: string,
   qty: number
 ): { batchId: string | null; qty: number; purchasePrice: number }[] {
-  if(!Number.isFinite(qty)||qty<=0||Math.abs(qty-round2(qty))>1e-8)throw new Error("Invalid stock quantity.");
-  let remaining=round2(qty);
-  const planned:{batch:StockBatch;take:number}[]=[];
-  const consumed:{batchId:string|null;qty:number;purchasePrice:number}[]=[];
-  for(const b of getBatchesForProduct(db,productId)){
-    if(remaining<=0.0001)break;
-    if(!Number.isFinite(b.remainingQty)||b.remainingQty<0||Math.abs(b.remainingQty-round2(b.remainingQty))>1e-8)throw new Error("Invalid stock batch quantity.");
-    if(!Number.isFinite(b.purchasePrice)||b.purchasePrice<0)throw new Error("Invalid stock batch purchase cost.");
-    const take=round2(Math.min(b.remainingQty,remaining));
-    planned.push({batch:b,take});
-    consumed.push({batchId:b.id,qty:take,purchasePrice:b.purchasePrice});
-    remaining=round2(remaining-take);
-  }
-  if(remaining>0.0001)throw new Error("Insufficient stock / inventory mismatch.");
+  const planned=planFIFO(db,productId,qty);
+  const consumed=planned.map(({batch,take})=>{
+    if(!Number.isFinite(batch.purchasePrice)||batch.purchasePrice<0)throw new Error("Invalid stock batch purchase cost.");
+    return {batchId:batch.id,qty:take,purchasePrice:batch.purchasePrice};
+  });
   // Commit only after the entire allocation has been planned successfully.
   for(const {batch,take} of planned)batch.remainingQty=round2(batch.remainingQty-take);
   return consumed;
+}
+
+// Staff snapshots intentionally omit purchase costs. Only reserve quantities
+// on the device. The checkout RPC consumes and costs the real server batches.
+export function consumeFifoStock(db: Database, productId: string, qty: number): void {
+  const planned=planFIFO(db,productId,qty);
+  for(const {batch,take} of planned)batch.remainingQty=round2(batch.remainingQty-take);
 }
 
 export function fifoCostTotal(

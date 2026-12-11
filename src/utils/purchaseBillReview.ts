@@ -1,3 +1,4 @@
+import {purchaseDocumentMime,purchaseFileLimit} from "../../supabase/functions/ai-gateway/purchase-document";
 import type {PhotoBox,PurchaseInvoiceDraft} from "./purchaseInvoiceDraft";
 import {normalizePhotoBox} from "./purchaseInvoiceDraft";
 export const BILL_PAYMENTS=["Paid Cash","Paid Online","Purchased on Credit (Udhaar)"] as const;
@@ -37,7 +38,26 @@ export function billReviewIssues(p:BillReviewPayload):string[]{
  return issues;
 }
 export function isSafeProductPhoto(s:string){return s.length<=100000&&/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(s);}
-export async function readInvoiceImage(file:File){if(!["image/jpeg","image/png","image/webp"].includes(file.type)||file.size<1||file.size>4*1024*1024)throw Error("Choose a JPEG, PNG or WebP image up to 4 MB.");if(!crypto.subtle)throw Error("Secure image fingerprint unavailable. Use an updated app.");const bytes=await file.arrayBuffer();const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))).map(x=>x.toString(16).padStart(2,"0")).join("");const data=await new Promise<string>((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(String(r.result));r.onerror=()=>reject(Error("Photo could not be read"));r.readAsDataURL(file);});return {hash,data};}
+export async function readBillOriginal(file:Blob){
+ if(file.size<1||file.size>purchaseFileLimit)throw Error("Choose a JPEG, PNG, WebP or PDF up to 4 MB.");
+ const bytes=await file.arrayBuffer();
+ const mime=purchaseDocumentMime(new Uint8Array(bytes));
+ if(!mime)throw Error("The file does not contain a supported invoice image or PDF.");
+ if(!crypto.subtle)throw Error("Secure file fingerprint unavailable.");
+ const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("");
+ const data=await new Promise<string>((resolve,reject)=>{
+  const reader=new FileReader();
+  reader.onload=()=>resolve(String(reader.result));
+  reader.onerror=()=>reject(Error("Invoice could not be read."));
+  reader.readAsDataURL(new Blob([bytes],{type:mime}));
+ });
+ return {hash,data,mime};
+}
+export async function readInvoiceImage(file:File){
+ const document=await readBillOriginal(file);
+ if(!document.mime.startsWith("image/"))throw Error("Choose a JPEG, PNG or WebP product photo.");
+ return document;
+}
 export async function cropProductImage(source:string,box?:PhotoBox):Promise<string>{
  const image=await new Promise<HTMLImageElement>((resolve,reject)=>{const img=new Image();img.onload=()=>resolve(img);img.onerror=()=>reject(Error("Image could not be decoded"));img.src=source;});
  const b=box?normalizePhotoBox(box):{x:0,y:0,width:1,height:1};if(!b)throw Error("Choose a tighter crop around the product only.");
@@ -45,4 +65,41 @@ export async function cropProductImage(source:string,box?:PhotoBox):Promise<stri
  const factor=Math.min(1,400/Math.max(sw,sh)),canvas=document.createElement("canvas");canvas.width=Math.max(1,Math.round(sw*factor));canvas.height=Math.max(1,Math.round(sh*factor));const ctx=canvas.getContext("2d");if(!ctx)throw Error("Image processing unavailable.");
  ctx.fillStyle="#fff";ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(image,image.naturalWidth*b.x,image.naturalHeight*b.y,sw,sh,0,0,canvas.width,canvas.height);
  for(const quality of [0.82,0.7,0.55,0.4,0.25]){const photo=canvas.toDataURL("image/jpeg",quality);if(isSafeProductPhoto(photo))return photo;}throw Error("Product crop too large.");
+}
+
+// Mirror common posting checks up front. The RPC still locks and rechecks
+// authoritative stock and duplicate supplier references before committing.
+export function purchasePreflight(p:BillReviewPayload,today:string,products:readonly {
+ id:string;name:string;brand:string;category:string;sellingPrice:number;isMobilePhone?:boolean;reviewStatus?:string
+}[],history:readonly {supplier?:string;invoiceRef?:string}[]){
+ const issues=billReviewIssues(p);
+ const normalize=(s?:string)=>(s||"").trim().toLowerCase();
+ if(p.invoiceDate>today)issues.push("Invoice date cannot be in the future.");
+ if(p.supplier.trim()&&p.invoiceRef.trim()&&history.some(x=>normalize(x.supplier)===normalize(p.supplier)&&normalize(x.invoiceRef)===normalize(p.invoiceRef)))issues.push("This supplier and invoice number already appear in purchases. Check the original entry.");
+ const ids=new Set<string>(),newModels=new Map<string,Set<string>>();
+ const byId=new Map(products.map(x=>[x.id,x]));
+ const existing=new Map<string,Set<string>>();
+ for(const x of products){
+  const key=normalize(x.name);
+  if(!existing.has(key))existing.set(key,new Set());
+  existing.get(key)!.add(normalize(x.brand));
+ }
+ p.lines.forEach((l,i)=>{
+  const label="Line "+(i+1)+": ";
+  if(!l.id?.trim()||ids.has(l.id))issues.push(label+"missing or repeated draft line ID.");
+  ids.add(l.id);
+  if(l.existingId){
+   const x=byId.get(l.existingId);
+   if(!x||x.isMobilePhone||serializedCategory(x.category)||x.reviewStatus==="pending_review")issues.push(label+"select a current non-serialized live product.");
+   else if(x.name!==l.name||x.brand!==l.brand||x.category!==l.category||x.sellingPrice!==l.sellingPrice)issues.push(label+"catalog changed. Select the stock destination again and verify.");
+   else if(!isMoney(x.sellingPrice)||x.sellingPrice<=0||x.sellingPrice<Number(l.landedCost))issues.push(label+"catalog selling price must cover landed cost.");
+  }else if(l.name.trim()){
+   const model=normalize(l.name),brand=normalize(l.brand),brands=existing.get(model);
+   if(brands&&(!brand||brands.has(brand)))issues.push(label+"matching catalog product found. Check stock destination before creating a duplicate.");
+   const group=newModels.get(model)||new Set<string>();
+   if(group.has(brand)||group.has("")||(!brand&&group.size))issues.push(label+"repeated new item. Combine quantities or clarify model and brand.");
+   group.add(brand);newModels.set(model,group);
+  }
+ });
+ return issues;
 }

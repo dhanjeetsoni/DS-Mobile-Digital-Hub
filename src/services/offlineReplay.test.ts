@@ -1,11 +1,11 @@
 import {describe,it,expect,vi,beforeEach,afterEach} from "vitest";
-const m=vi.hoisted(()=>({from:vi.fn(),rpc:vi.fn(),session:vi.fn(),profile:vi.fn(),list:vi.fn(),remove:vi.fn()}));
+const m=vi.hoisted(()=>({from:vi.fn(),rpc:vi.fn(),session:vi.fn(),profile:vi.fn(),list:vi.fn(),remove:vi.fn(),enqueue:vi.fn()}));
 vi.mock("./supabaseClient",()=>({supabase:{from:m.from,rpc:m.rpc,auth:{getSession:m.session},functions:{invoke:vi.fn()}},getCurrentProfile:m.profile}));
-vi.mock("./localSqlite",()=>({sqliteEnqueue:vi.fn(),sqliteList:m.list,sqliteRemove:m.remove,sqliteReplace:vi.fn()}));
+vi.mock("./localSqlite",()=>({sqliteEnqueue:m.enqueue,sqliteList:m.list,sqliteRemove:m.remove,sqliteReplace:vi.fn()}));
 describe("offline replay conditional ownership",()=>{
  let row:any;let loseClaim=false;let account="owner";let local:any[];let updates:any[];
  beforeEach(()=>{vi.resetModules();vi.resetAllMocks();vi.stubGlobal("localStorage",{getItem:()=> "device",setItem:()=>{}});account="owner";loseClaim=false;updates=[];local=[];row={id:"row-1",store_id:"shop",queued_by:"owner",operation_id:"op",operation_type:"sale",status:"pending",attempts:0,retry_count:0,payload:{sale:{invoiceNo:"CI-1",amountPaid:50,dueAmount:0,items:[{isService:true,name:"Test",qty:1,price:50}]}}};
- m.profile.mockResolvedValue({id:"owner",store_id:"shop",role:"owner"});m.session.mockImplementation(async()=>({data:{session:{user:{id:account}}},error:null}));m.list.mockImplementation(async()=>local);m.remove.mockResolvedValue(undefined);m.rpc.mockResolvedValue({data:"server-sale",error:null});
+ m.profile.mockResolvedValue({id:"owner",store_id:"shop",role:"owner"});m.session.mockImplementation(async()=>({data:{session:{user:{id:account}}},error:null}));m.list.mockImplementation(async()=>local);m.remove.mockResolvedValue(undefined);m.rpc.mockResolvedValue({data:"server-sale",error:null,status:200});
  m.from.mockImplementation(()=>{let patch:any=null;const filters:Record<string,unknown>={};const q:any={select:()=>q,eq:(k:string,v:unknown)=>{filters[k]=v;return q;},is:(k:string,v:unknown)=>{filters[k]=v;return q;},or:()=>q,order:()=>q,limit:()=>Promise.resolve({data:[{...row}],error:null}),update:(p:any)=>{patch=p;return q;},maybeSingle:async()=>{if(!patch)return {data:{status:row.status},error:null};updates.push({patch,filters:{...filters}});if(loseClaim&&patch.status==="syncing"){row.status="syncing";row.attempts=1;loseClaim=false;}if(Object.entries(filters).some(([k,v])=>row[k]!==v))return {data:null,error:null};Object.assign(row,patch);return {data:{id:row.id},error:null};}};return q;});
  });
  afterEach(()=>vi.unstubAllGlobals());
@@ -19,5 +19,55 @@ describe("offline replay conditional ownership",()=>{
   expect(updates.filter(x=>x.patch.status==="syncing")).toHaveLength(1);
   expect(updates.filter(x=>x.patch.status==="done"||x.patch.status==="synced"||x.patch.status==="processed")).toHaveLength(1);
  });
+ it("does not mark an offline sale processed without a server receipt",async()=>{
+  m.rpc.mockResolvedValue({data:null,error:null});
+  const {flushOfflineQueue}=await import("./repository");
+  expect(await flushOfflineQueue()).toEqual({processed:0,failed:1});
+  expect(row.status).toBe("failed");expect(m.remove).not.toHaveBeenCalled();
+ });
+ it("binds checkout and customer to the original store before waiting for network",async()=>{
+  const {enqueueScopedCheckout}=await import("./repository");
+  const scope={profileId:"staff",storeId:"shop"};
+  await enqueueScopedCheckout(scope,"sale",row.payload,"sale-1");
+  await enqueueScopedCheckout(scope,"customer",{kind:"upsert"},"customer-1");
+  expect(m.enqueue).toHaveBeenCalledWith("sale","sales",expect.objectContaining({scope,operationId:"sale-1"}),"sale-1");
+  expect(m.enqueue).toHaveBeenCalledWith("customer","customers",expect.objectContaining({scope}),"customer-1");
+  expect(m.profile).not.toHaveBeenCalled();
+  m.enqueue.mockRejectedValueOnce(Error("disk full"));
+  await expect(enqueueScopedCheckout(scope,"sale",row.payload,"sale-2")).rejects.toThrow("disk full");
+ });
+ it("sends identical split payment details on original submission and offline replay",async()=>{
+  const {submitSale,flushOfflineQueue}=await import("./repository");
+  const parts={cash:10.25,upi:20.05,card:9.70,credit:10};
+  Object.assign(row.payload.sale,{amountPaid:40,dueAmount:10,splitPayments:parts,payment:"Split Payment (Multi-Mode)"});
+  await submitSale({p_store_id:"shop",p_invoice_no:"CI-1",p_customer_name:null,p_customer_phone:null,
+   p_payment_method:"Split Payment (Multi-Mode)",p_discount:0,p_tax:0,p_idempotency_key:"op",
+   p_items:[{product_id:null,is_service:true,service_name:"Test",service_category:undefined,service_note:null,quantity:1,unit_price:50}]},
+   {paid:40,due:10,split:parts,consent:false,financeLoan:null,financeNet:null});
+  await flushOfflineQueue();
+  expect(m.rpc.mock.calls).toHaveLength(2);
+  expect(m.rpc.mock.calls[0]).toEqual(m.rpc.mock.calls[1]);
+  expect(m.rpc.mock.calls[1]).toEqual(["atomic_complete_split_sale",expect.objectContaining({
+    p_payment_method:"Split Payment",p_split_payments:parts,p_due_amount:10,p_amount_paid:40
+  })]);
+ });
+ it("replays a product split sale with the same line that was submitted before acknowledgement was lost",async()=>{
+  const {submitSale,resolveCheckoutLine,flushOfflineQueue}=await import("./repository");
+  const product={productId:"product-local",sku:"QA-01",brand:"QA",category:"Accessories",name:"Test charger",
+   qty:1,price:50,warrantyEnabled:false,warrantyMonths:0,purchasePrice:25,stockAtSale:1};
+  const parts={cash:10.25,upi:20.05,card:9.70,credit:10};
+  Object.assign(row.payload.sale,{amountPaid:40,dueAmount:10,splitPayments:parts,payment:"Split Payment (Multi-Mode)",items:[product]});
+  await submitSale({p_store_id:"shop",p_invoice_no:"CI-1",p_customer_name:null,p_customer_phone:null,
+   p_payment_method:"Split Payment (Multi-Mode)",p_discount:0,p_tax:0,p_idempotency_key:"op",
+   p_items:[await resolveCheckoutLine("shop",product)]},
+   {paid:40,due:10,split:parts,consent:false,financeLoan:null,financeNet:null});
+  expect(await flushOfflineQueue()).toEqual({processed:1,failed:0});
+  const calls=m.rpc.mock.calls.filter(([name])=>name==="atomic_complete_split_sale");
+  expect(calls).toHaveLength(2);
+  expect(calls[0]).toEqual(calls[1]);
+  expect(calls[1][1].p_items[0]).toMatchObject({selected_imeis:[],warranty_enabled:false,warranty_months:0});
+ });
  it("retains pending records when account changes",async()=>{account="other";const {flushOfflineQueue}=await import("./repository");await expect(flushOfflineQueue()).rejects.toThrow("SYNC_ACCOUNT_CHANGED");expect(m.rpc).not.toHaveBeenCalled();expect(updates).toHaveLength(0);});
 });
+
+describe("durable party payments",()=>{beforeEach(()=>{vi.resetModules();vi.resetAllMocks();vi.stubGlobal("localStorage",{getItem:()=>"device",setItem:()=>{}});});afterEach(()=>vi.unstubAllGlobals());it("preserves explicit original account for customer and supplier payments before remote replay",async()=>{const {enqueueScopedCustomerPayment,enqueueScopedSupplierPayment}=await import("./repository");const scope={profileId:"original",storeId:"shop"};await enqueueScopedCustomerPayment(scope,{customerId:"c",customerName:"C",customerPhone:"",amount:10,method:"Cash",note:""},"op1");await enqueueScopedSupplierPayment(scope,{supplierId:"s",supplierName:"S",amount:20,method:"UPI"},"op2");expect(m.enqueue).toHaveBeenNthCalledWith(1,"customer","customer_payments",expect.objectContaining({operationId:"op1",scope}),"op1");expect(m.enqueue).toHaveBeenNthCalledWith(2,"supplier","supplier_transactions",expect.objectContaining({operationId:"op2",scope}),"op2");expect(m.rpc).not.toHaveBeenCalled();expect(m.profile).not.toHaveBeenCalled();});it("does not acknowledge failed durable writes",async()=>{const {enqueueScopedSupplierPayment}=await import("./repository");m.enqueue.mockRejectedValueOnce(Error("disk full"));await expect(enqueueScopedSupplierPayment({profileId:"p",storeId:"s"},{supplierId:"a",supplierName:"A",amount:1,method:"Cash"},"op")).rejects.toThrow("disk full");});});

@@ -6,7 +6,7 @@ import { CheckCircle2, DollarSign, Smartphone, Banknote, QrCode, X, Sparkles, Me
 import { Customer, Database } from "../types";
 import { inr } from "../utils/indianCurrency";
 import { todayStr } from "../utils/fifoEngine";
-import type {RepaymentInput} from "../utils/repaymentDraft";
+import type {RepaymentInput,RepaymentResult} from "../utils/repaymentDraft";
 import { openWhatsApp } from "../services/whatsapp";
 
 interface QuickKhataRepaymentModalProps {
@@ -15,7 +15,7 @@ interface QuickKhataRepaymentModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: (updatedCustomer: Customer) => void;
-  onRepayment?:(id:string,input:RepaymentInput)=>Customer|null;
+  onRepayment?:(id:string,input:RepaymentInput)=>Promise<RepaymentResult>;
   toast: (msg: string, kind?: string) => void;
 }
 
@@ -32,18 +32,21 @@ export const QuickKhataRepaymentModal: React.FC<QuickKhataRepaymentModalProps> =
   const [paymentMode, setPaymentMode] = useState<"Cash" | "UPI" | "Bank Transfer">("Cash");
   const [note, setNote] = useState("");
   const [sendWhatsAppReceipt, setSendWhatsAppReceipt] = useState(false);
-  const submitted=useRef(false);
+  const submitted=useRef(false);const [saving,setSaving]=useState(false);
 
   if (!isOpen) return null;
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async(e: React.FormEvent) => {
     e.preventDefault();
     if(submitted.current)return;
     if(!onRepayment){toast("Repayment unavailable in this view","amber");return;}
     const paidNum=Number(amountPaid);
-    submitted.current=true;
-    const updatedCustomer=onRepayment(customer.id,{amount:paidNum,method:paymentMode,note:note.trim()||"Khata repayment"});
-    if(!updatedCustomer){submitted.current=false;return;}
+    submitted.current=true;setSaving(true);
+    let result:RepaymentResult;
+    try{result=await onRepayment(customer.id,{amount:paidNum,method:paymentMode,note:note.trim()||"Khata repayment"});}catch{toast("Payment status unavailable. Review sync before retrying.","amber");onClose();return;}finally{setSaving(false);}
+    if(result.status==="failed"){submitted.current=false;return;}
+    if(result.status==="queued-review"){onClose();return;}
+    const updatedCustomer=result.customer;
     const newDue=updatedCustomer.totalDue;
     toast("Payment recorded locally • "+inr(paidNum),"green");
     // Optional instant WhatsApp confirmation
@@ -86,7 +89,7 @@ export const QuickKhataRepaymentModal: React.FC<QuickKhataRepaymentModalProps> =
             </div>
             <h3 style={{ margin: 0 }}>Quick Khata Jama / Repayment</h3>
           </div>
-          <button onClick={onClose}>&times;</button>
+          <button disabled={saving} onClick={onClose}>&times;</button>
         </div>
 
         <form onSubmit={handleSave} style={{ padding: "4px 0 10px" }}>
@@ -219,15 +222,16 @@ export const QuickKhataRepaymentModal: React.FC<QuickKhataRepaymentModalProps> =
 
           {/* Actions */}
           <div className="modal-actions">
-            <button type="button" className="btn" onClick={onClose}>
+            <button type="button" disabled={saving} className="btn" onClick={onClose}>
               Cancel
             </button>
             <button
               type="submit"
+              disabled={saving}
               className="btn primary"
               style={{ background: "#16a34a", color: "#ffffff", border: "none", fontWeight: 800 }}
             >
-              <CheckCircle2 size={15} /> Save Repayment
+              <CheckCircle2 size={15} /> {saving?"Saving securely…":"Save Repayment"}
             </button>
           </div>
         </form>

@@ -1,5 +1,6 @@
 import type {Customer} from "../types";
 import {validMoney} from "./counterValidation";
+export type RepaymentResult={status:"recorded";customer:Customer}|{status:"queued-review"}|{status:"failed"};
 export type RepaymentInput={amount:number;method:"Cash"|"UPI"|"Bank Transfer";note:string};
 export function applyRepaymentDraft(customer:Customer,input:RepaymentInput,date:string):Customer|null{
  const due=customer.totalDue||0;

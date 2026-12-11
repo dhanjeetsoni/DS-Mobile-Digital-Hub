@@ -1,5 +1,5 @@
-import {it,expect} from "vitest";
-import {availableStock,combineStockCaps,emptyStockView,pendingSaleCaps,reconcileStockRead,skuStockKey} from "./stockConsistency";
+import {it,expect,vi} from "vitest";
+import {cacheScopedStock,readScopedStock,availableStock,combineStockCaps,emptyStockView,pendingSaleCaps,reconcileStockRead,skuStockKey} from "./stockConsistency";
 const p={id:"p",sku:"SKU",stock:10},scope="shop/staff";
 it("never resurrects a pending sale from a stale or already-deducted server stock",()=>{
  const caps=pendingSaleCaps([{operation:"sale",payload:{deviceId:"d",payload:{items:[{productId:"p",sku:"SKU",qty:3,stockAfterSale:7}]}}}],"d");
@@ -34,4 +34,17 @@ it("maintains conservative availability across 1000 offline sale, stale read, re
   v=reconcileStockRead(v,{p:after,[skuStockKey("SKU")]:after},{},scope);expect(availableStock(p,v,scope)).toBe(after);
   v=reconcileStockRead(v,{p:start+1,[skuStockKey("SKU")]:start+1},{},scope);expect(availableStock(p,v,scope)).toBe(start+1);
  }
+});
+it("keeps the last stock reduction through offline restart until a full read succeeds",()=>{
+ const values=new Map<string,string>();
+ vi.stubGlobal("localStorage",{getItem:(key:string)=>values.get(key),setItem:(key:string,value:string)=>values.set(key,value)});
+ try{
+  cacheScopedStock({...emptyStockView(scope),stock:{p:9},caps:{p:0}});
+  const offline=readScopedStock(scope);
+  expect(availableStock(p,offline,scope)).toBe(0);
+  expect(readScopedStock("shop/other").caps).toEqual({});
+  const restocked=reconcileStockRead(offline,{p:11},{},scope);
+  cacheScopedStock(restocked);
+  expect(availableStock(p,readScopedStock(scope),scope)).toBe(11);
+ }finally{vi.unstubAllGlobals();}
 });

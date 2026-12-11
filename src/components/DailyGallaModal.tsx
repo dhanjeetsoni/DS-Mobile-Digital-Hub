@@ -2,6 +2,8 @@ import React, { useState } from "react";
 import { DollarSign, Printer, CheckCircle2, ChevronDown, ChevronUp, Smartphone, MessageCircle, Send, Check, Coffee } from "lucide-react";
 import { Database, DailyGallaClosing } from "../types";
 import { inr, round2 } from "../utils/indianCurrency";
+import {closingVariances,latestShopClosing,parseCountedMoney} from "../utils/gallaReconciliation";
+import {validMoney} from "../utils/counterValidation";
 import {buildDayBusinessReview,gallaRecordedAmounts} from "../utils/dayBusinessReview";
 import { uid, todayStr, nowTimeStr } from "../utils/fifoEngine";
 import { useAnimatedClose } from "../hooks/useAnimatedClose";
@@ -18,7 +20,6 @@ interface DailyGallaModalProps {
 }
 
 const DENOMS = [500, 200, 100, 50, 20, 10, 5, 2, 1];
-const ONLINE_METHODS = ["UPI", "Card", "Bank Transfer"];
 
 export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
   db,
@@ -31,13 +32,12 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
   // Auto-carry-forward: yesterday's cash left in the drawer is today's
   // opening balance automatically — owner/staff no longer has to
   // remember or re-type it every day.
-  const priorClosings = (db.gallaClosings || [])
-    .filter((g) => g.date < selectedDate && g.scope!=="counter")
-    .sort((a, b) => (a.date < b.date ? 1 : -1));
-  const previousClosing = priorClosings[0];
-  const autoOpeningCash = db.gallaClosings?.find(g=>g.date===selectedDate&&g.scope!=="counter")?.openingCash??previousClosing?.actualCashCounted??db.settings.openingCashDefault??0;
+  const previousClosing = latestShopClosing(db.gallaClosings,selectedDate,true);
+  const autoOpeningCash = latestShopClosing(db.gallaClosings,selectedDate)?.openingCash ??
+    previousClosing?.actualCashCounted ?? db.settings.openingCashDefault ?? 0;
 
-  const [openingCash, setOpeningCash] = useState<number>(autoOpeningCash);
+  const [openingInput, setOpeningInput] = useState(String(autoOpeningCash));
+  const openingCash = parseCountedMoney(openingInput);
   const [cashInGalla, setCashInGalla] = useState<string>("");
   const [onlinePayment, setOnlinePayment] = useState<string>("");
   const [notes, setNotes] = useState("");
@@ -85,22 +85,23 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
 
   const review=buildDayBusinessReview(db,selectedDate);
   const {cashSales,cashKhata,cashXerox,cashRepairs,cashExpenses,cashSupplierPaid,cashRefunds,cashExtraIncome,cashOtherIn,cashOtherOut,totalCashIn,totalCashOut,expectedOnline,unallocatedIn,unallocatedOut,chequeIn,chequeOut}=gallaRecordedAmounts(review);
-  const expectedCashInGalla=round2(openingCash+totalCashIn-totalCashOut);
+  const expectedCashInGalla=round2((openingCash ?? 0)+totalCashIn-totalCashOut);
   const exceptions=[...review.issues];
   if(!completeLedger)exceptions.unshift("Staff view may omit owner-only transactions; owner must reconcile this counter count.");
   if(chequeIn||chequeOut)exceptions.push("Cheque movements are separate from cash and online receipts.");
   if(unallocatedIn||unallocatedOut)exceptions.push("Unallocated receipts "+inr(unallocatedIn)+" / payments "+inr(unallocatedOut)+". Verify payment modes.");
-  const actualCashCounted = showNoteCount
-    ? DENOMS.reduce((a, d) => a + d * (denomsCount[d] || 0), 0)
-    : Number(cashInGalla) || 0;
-  const onlineReceived = Number(onlinePayment) || 0;
 
-  const cashDiff = round2(actualCashCounted - expectedCashInGalla);
-  const onlineDiff = round2(onlineReceived - expectedOnline);
-  const validCounts=(showNoteCount||cashInGalla.trim()!==""&&Number.isFinite(Number(cashInGalla))&&Number(cashInGalla)>=0)&&onlinePayment.trim()!==""&&Number.isFinite(Number(onlinePayment))&&Number(onlinePayment)>=0&&Number.isFinite(openingCash)&&openingCash>=0;
+  const noteTotal = DENOMS.reduce((total,denom) => total + denom * denomsCount[denom], 0);
+  const validNotes = DENOMS.every(denom=>Number.isSafeInteger(denomsCount[denom])&&denomsCount[denom]>=0)&&validMoney(noteTotal);
+  const actualCashCounted = showNoteCount ? (validNotes ? noteTotal : null) : parseCountedMoney(cashInGalla);
+  const onlineReceived = parseCountedMoney(onlinePayment);
+  const {cashDiff,onlineDiff,exceptions:variances} = closingVariances(actualCashCounted,expectedCashInGalla,onlineReceived,expectedOnline);
+  exceptions.push(...variances);
+  const validCounts = openingCash!==null && actualCashCounted!==null && onlineReceived!==null;
 
   const handleSaveClosing = () => {
-    if(!validCounts||(exceptions.length>0&&(!acknowledged||!notes.trim())))return;
+    if (openingCash===null || actualCashCounted===null || onlineReceived===null ||
+        cashDiff===null || onlineDiff===null || (exceptions.length>0&&(!acknowledged||!notes.trim()))) return;
     const existing = (db.gallaClosings || []).find((g) => g.date === selectedDate && (completeLedger?g.scope!=="counter":g.scope==="counter"));
     if (existing) {
       const confirmReplace = window.confirm(
@@ -213,7 +214,7 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
                 Auto-calculated from today's sales — nothing to type here
               </div>
               <div className="grid cols-2" style={{ gap: "4px 20px" }}>
-                <div className="kv" style={{ fontSize: "13px" }}><span>Opening Balance (yesterday's cash carried forward)</span><b>{inr(openingCash)}</b></div>
+                <div className="kv" style={{ fontSize: "13px" }}><span>Opening Balance (yesterday's cash carried forward)</span><b>{inr(openingCash??0)}</b></div>
                 <div className="kv" style={{ fontSize: "13px" }}><span>Today's Cash Sales/Collections Added</span><b style={{ color: "var(--green)" }}>+{inr(totalCashIn)}</b></div>
                 <div className="kv" style={{ fontSize: "13px" }}><span>Today's Cash Expenses/Payments Subtracted</span><b style={{ color: "var(--red)" }}>-{inr(totalCashOut)}</b></div>
                 <div className="kv" style={{ fontSize: "13px" }}><span>= Expected Closing Balance</span><b style={{ color: "var(--navy)" }}>{inr(expectedCashInGalla)}</b></div>
@@ -245,7 +246,7 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
               {!previousClosing && (
                 <div className="field" style={{ marginTop: "8px", maxWidth: "220px" }}>
                   <label style={{ fontSize: "11px" }}>First time? Set today's opening balance manually</label>
-                  <input type="number" min="0" value={openingCash} onChange={(e) => setOpeningCash(Number(e.target.value))} />
+                  <input type="number" min="0" step="0.01" aria-label="Opening cash" value={openingInput} onChange={(e) => setOpeningInput(e.target.value)} />
                 </div>
               )}
             </div>
@@ -256,12 +257,15 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
                 <input
                   type="number"
                   min="0"
+                  step="0.01"
+                  aria-label="Counted cash"
                   placeholder="e.g. 8500"
                   value={cashInGalla}
+                  disabled={showNoteCount}
                   onChange={(e) => setCashInGalla(e.target.value)}
                   style={{ fontSize: "18px", fontWeight: 700, padding: "12px" }}
                 />
-                {cashInGalla !== "" && (
+                {cashDiff !== null && openingCash!==null && (
                   <div className="kv" style={{ marginTop: "6px", fontSize: "12.5px" }}>
                     <span>vs Expected {inr(expectedCashInGalla)}:</span>{diffBadge(cashDiff)}
                   </div>
@@ -284,7 +288,7 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
                           type="number" min="0" step="1"
                           value={denomsCount[d] || ""}
                           placeholder="0"
-                          onChange={(e) => setDenomsCount({ ...denomsCount, [d]: Math.max(0, parseInt(e.target.value) || 0) })}
+                          onChange={(e) => setDenomsCount({ ...denomsCount, [d]: e.target.value === "" ? 0 : Number(e.target.value) })}
                           style={{ width: "50px", padding: "3px", fontSize: "12px", textAlign: "center" }}
                         />
                       </div>
@@ -301,6 +305,8 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
                 <input
                   type="number"
                   min="0"
+                  step="0.01"
+                  aria-label="Actual online receipts"
                   placeholder={`System detected ${inr(expectedOnline)}`}
                   value={onlinePayment}
                   onChange={(e) => setOnlinePayment(e.target.value)}
@@ -314,7 +320,7 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
                 >
                   Copy expected online amount (verify against actual receipts)
                 </button>
-                {onlinePayment !== "" && (
+                {onlineDiff !== null && (
                   <div className="kv" style={{ marginTop: "10px", fontSize: "12.5px" }}>
                     <span>vs Expected {inr(expectedOnline)}:</span>{diffBadge(onlineDiff)}
                   </div>
@@ -322,10 +328,11 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
               </div>
             </div>
 
+            {!validCounts&&<p className="hint">Enter opening cash, counted cash and actual online receipts in rupees with up to two decimals. Note counts must be whole numbers.</p>}
             {exceptions.length>0&&<div className="notice"><b>Reconciliation exceptions</b>{exceptions.map(x=><p key={x}>{x}</p>)}<label><input type="checkbox" checked={acknowledged} onChange={e=>setAcknowledged(e.target.checked)}/> Save counted amounts with these exceptions; owner review required.</label></div>}
             <div className="field full" style={{ marginTop: "14px" }}>
               <label>Remarks / Notes {exceptions.length?"(required for exceptions)":"(optional)"}</label>
-              <input placeholder="e.g. Verified by Ramesh at 9:30 PM" value={notes} onChange={(e) => setNotes(e.target.value)} />
+              <input aria-label="Closing notes" placeholder="e.g. Verified by Ramesh at 9:30 PM" value={notes} onChange={(e) => setNotes(e.target.value)} />
             </div>
           </div>
         )}

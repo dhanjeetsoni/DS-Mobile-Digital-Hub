@@ -8,6 +8,8 @@
 // added the same way in future.
 import { Database, Sale, XeroxEntry, RepairJob } from "../types";
 import { round2 } from "./indianCurrency";
+import { validDay } from "./businessPeriod";
+import { repairMoneyValid } from "./repairProgress";
 
 // ---- Product / POS sales ----
 export function saleCost(s: Sale): number {
@@ -34,13 +36,17 @@ export function xeroxProfit(x: XeroxEntry): number {
 export function jobCost(j: RepairJob): number {
   return (j.partsCostTotal || 0) + (Number(j.otherCost) || 0);
 }
-export function jobCharge(j: RepairJob): number {
-  // What the shop actually billed for this job. finalCharge (set at
-  // delivery) overrides the earlier estimate when present.
-  return Number(j.finalCharge ?? j.estCost) || 0;
+export function jobCharge(j: RepairJob): number | null {
+  if (j.status !== "Delivered" || !j.deliveredDate || !validDay(j.deliveredDate) ||
+      !validDay(j.receivedDate) || j.deliveredDate < j.receivedDate ||
+      j.finalCharge == null || !repairMoneyValid(j.finalCharge) ||
+      !repairMoneyValid(j.advance) || j.finalCharge < j.advance) return null;
+  return j.finalCharge;
 }
-export function jobProfit(j: RepairJob): number {
-  return round2(jobCharge(j) - jobCost(j));
+
+export function jobProfit(j: RepairJob): number | null {
+  const charge = jobCharge(j);
+  return charge === null ? null : round2(charge - jobCost(j));
 }
 
 export interface DaySourceTotals {
@@ -59,10 +65,7 @@ export interface DaySourceTotals {
   totalProfit: number;
 }
 
-// Builds one combined profit row per calendar date across sales, xerox
-// entries and repair jobs (jobs are counted on their receivedDate — the day
-// the money/ticket actually landed at the counter). Handy for both a single
-// day's card (filter to one date) and a trend chart (pass the whole map).
+// Recognize the final repair charge and its costs on the delivery date.
 export function combineDailyTotals(
   db: Pick<Database, "sales" | "xeroxEntries" | "jobs">,
   dates: string[]
@@ -110,9 +113,9 @@ export function combineDailyTotals(
   });
 
   (db.jobs || []).forEach((j) => {
-    if (!dateSet.has(j.receivedDate)) return;
-    const row = ensure(j.receivedDate);
     const charge = jobCharge(j);
+    if (charge === null || !j.deliveredDate || !dateSet.has(j.deliveredDate)) return;
+    const row = ensure(j.deliveredDate);
     const cost = jobCost(j);
     row.jobRevenue += charge;
     row.jobCost += cost;

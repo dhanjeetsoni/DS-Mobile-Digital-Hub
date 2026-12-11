@@ -200,7 +200,7 @@ export const ShopExpensesView: React.FC<ShopExpensesViewProps> = ({
                       <span className="badge ok">{e.method}</span>
                     </td>
                     <td><b style={{ color: "var(--red)" }}>{inr(e.amount)}</b></td>
-                    <td>
+                    <td>{e.payrollId?<span className="hint">Recorded in payroll</span>:<>
                       <button type="button" className="btn sm" onClick={()=>repeatExpense(e)}>Repeat</button>
                       {!e.recurringSourceId&&<select aria-label={"Repeat schedule for "+e.description} value={e.recurringFrequency||""} onChange={ev=>{const frequency=ev.target.value;e.recurringFrequency=frequency==="weekly"||frequency==="monthly"?frequency:undefined;onUpdate();}}><option value="">No schedule</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option></select>}
                       <button
@@ -208,7 +208,7 @@ export const ShopExpensesView: React.FC<ShopExpensesViewProps> = ({
                         onClick={() => handleDeleteExpense(e.id)}
                       >
                         <Trash2 size={12} /> Delete
-                      </button>
+                      </button></>}
                     </td>
                   </tr>
                 ))}

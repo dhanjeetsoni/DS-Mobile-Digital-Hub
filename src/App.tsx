@@ -5007,7 +5007,7 @@ export default function App() {
                   try {
                     const payload =
                       isCloudConfigured && cloudProfile?.store_id
-                        ? await fetchFullBackup(cloudProfile.store_id, db)
+                        ? await fetchFullBackup(cloudProfile.store_id)
                         : {format:"dsmdh-local-v1",exportedAt:new Date().toISOString(),blobState:db};
                     if(!window.confirm("This file contains private business information. Save it securely. Continue?"))return;
                     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });

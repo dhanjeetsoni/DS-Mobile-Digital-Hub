@@ -2,6 +2,7 @@ import {checkoutAcknowledgement,requireReceiptReference} from "../utils/saleConf
 import { supabase, getCurrentProfile } from "./supabaseClient";
 import type { Database,Sale,SaleItem } from "../types";
 import {collectCatalogRows,stockMapFromRows} from "../utils/liveCatalogPagination";
+import {verifyCheckpoint} from "../utils/encryptedBackup";
 import { sqliteEnqueue, sqliteList, sqliteRemove, sqliteReplace,sqliteTransaction } from "./localSqlite";
 import {sameState} from "./syncMerge";
 import {createSyncWake,emitSyncEvent,QUEUE_WAKE,QUEUE_CHANGED} from "./syncWake";
@@ -365,10 +366,10 @@ export async function setProductReviewStatus(storeId: string, productId: string,
  * alongside the blob (which still holds settings/whatever hasn't been
  * migrated) so a downloaded backup is actually complete.
  */
-export async function fetchFullBackup(storeId:string,_blobState:Database):Promise<Record<string,unknown>>{
-  const {data,error}=await supabase.rpc("export_shop_checkpoint");
-  if(error)throw error;
-  if(!data?.payload||data.storeId!==storeId||!data.sha256)throw new Error("Verified shop backup unavailable");
+export async function fetchFullBackup(storeId:string):Promise<Record<string,unknown>>{
+  const {data,error}=await supabase.rpc("export_shop_checkpoint_for_recovery");
+  if(error||data?.format!=="dsmdh-business-v2")throw Error("Verified shop backup unavailable.");
+  await verifyCheckpoint(data,storeId);
   return data;
 }
 

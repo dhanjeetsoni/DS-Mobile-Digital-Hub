@@ -23,7 +23,7 @@ on:
       version:
         description: "Version label for this manual build (e.g. 1.0.0-test)"
         required: false
-        default: "0.0.1-test"
+        default: "1.2.0-test"
 
 # Superseded main-branch builds need not consume two native runners.
 concurrency:
@@ -31,8 +31,10 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type == 'branch' && github.event_name == 'push' }}
 
 env:
-  UPGRADE_BASELINE_RUN: ${{ vars.UPGRADE_BASELINE_RUN || '48252330195' }}
-  UPGRADE_BASELINE_SHA: ${{ vars.UPGRADE_BASELINE_SHA || 'b0490eb2742e38412baf36f7fb7182e61d440d98' }}
+  # This run produced the shipped 1.1.0 APK and EXE.
+  UPGRADE_BASELINE_RUN: ${{ vars.UPGRADE_BASELINE_RUN || '48231916284' }}
+  UPGRADE_BASELINE_SHA: ${{ vars.UPGRADE_BASELINE_SHA || '3890b4b2f3df628b9fd39049ba5929f933cda81f' }}
+  CI_VERSION_BASE: ${{ vars.CI_VERSION_BASE || '1.2.0' }}
 
 jobs:
   validate:
@@ -131,7 +133,7 @@ jobs:
           elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
             version="${GITHUB_REF_NAME#v}"
           else
-            version="1.0.0-ci.$GITHUB_RUN_NUMBER"
+            version="$CI_VERSION_BASE-ci.$GITHUB_RUN_NUMBER"
           fi
           if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "Invalid version label"; exit 1
@@ -283,7 +285,7 @@ jobs:
           elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
             version="${GITHUB_REF_NAME#v}"
           else
-            version="1.0.0-ci.$GITHUB_RUN_NUMBER"
+            version="$CI_VERSION_BASE-ci.$GITHUB_RUN_NUMBER"
           fi
           if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "Invalid version label"; exit 1

@@ -15,3 +15,30 @@ describe("daily business review",()=>{
 
 it("reconciles cash repair advance, online delivery and loan movements using the same engine",()=>{const r=buildDayBusinessReview(make({jobs:[{receivedDate:date,status:"Delivered",advance:50,advancePaymentMethod:"Cash",deliveredDate:date,finalCharge:300,partsCostTotal:80,deliveryPaymentMethod:"UPI"}] as any,lenderTransactions:[{date,type:"Additional Principal Taken",amount:500,method:"Cash"},{date,type:"Principal Repayment",amount:40,method:"Cash"}] as any}),date);const g=gallaRecordedAmounts(r);expect(g.cashRepairs).toBe(50);expect(g.cashOtherIn).toBe(500);expect(g.cashOtherOut).toBe(40);expect(g.expectedOnline).toBe(250);expect(g.totalCashIn).toBe(550);expect(r.expectedCash).toBe(610);});
 it("does not count store credit as a money refund; period includes both dates",()=>{const r=buildDayBusinessReview(make({sales:[{...sale,date:"2026-12-08"},sale] as any,returns:[{date,subtotalRefund:100,settlementAmount:100,refundMethod:"Store Credit",items:[]}] as any}),"2026-12-08",date);expect(r.turnover).toBe(1900);expect(r.totalOut).toBe(0);expect(r.sales.length).toBe(2);});
+
+it("excludes an unverified repair estimate from turnover, collection and daily profit", async () => {
+ const {combineDailyTotals} = await import("./profitEngine");
+ const earlier = "2026-12-08";
+ const base = {receivedDate:earlier, deliveredDate:date, status:"Delivered", estCost:900, advance:25, advancePaymentMethod:"Cash", deliveryPaymentMethod:"UPI", partsCostTotal:40};
+ const db=make({jobs:[{...base,id:"unconfirmed"},{...base,id:"confirmed",finalCharge:125}] as Database["jobs"]});
+ const report=buildDayBusinessReview(db,earlier,date);
+ expect(report.repairRevenue).toBe(125);
+ expect(report.inflow.cash).toBe(50);
+ expect(report.inflow.online).toBe(100);
+ expect(report.issues.join(" ")).toContain("unconfirmed");
+ const [intake,delivery]=combineDailyTotals(db,[earlier,date]);
+ expect(intake.jobRevenue).toBe(0);
+ expect(delivery.jobRevenue).toBe(125);
+ expect(delivery.jobProfit).toBe(85);
+});
+
+it("counts the actual SIM payment separately from plan value, commission and revenue",()=>{
+ const db=make({simActivations:[
+  {id:"s1",actNo:"SIM-1",date,frcAmount:299,targetCommission:120,collection:{amount:279.75,method:"Cash"}},
+  {id:"s2",actNo:"SIM-2",date,frcAmount:399,targetCommission:100}
+ ] as Database["simActivations"]});
+ const report=buildDayBusinessReview(db,date);
+ expect(report.inflow.cash).toBe(279.75);
+ expect(gallaRecordedAmounts(report).cashOtherIn).toBe(279.75);
+ expect(report.netProfit).toBe(0);
+});

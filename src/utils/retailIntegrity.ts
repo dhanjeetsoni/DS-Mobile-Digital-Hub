@@ -1,3 +1,4 @@
+import {validMoney} from "./counterValidation";
 import type {Database,Sale,Product,CartItem} from "../types";
 import {round2} from "./indianCurrency";
 export const activeSale=(s:Sale)=>s.status!=="Cancelled";
@@ -10,7 +11,7 @@ export function saleReceipts(s:Sale){
  return {cash:s.payment==="Cash"?paid:0,online:isOnlinePayment(s.payment)?paid:0};
 }
 export function paymentAllocationValid(total:number,amounts:number[]){
- return Number.isFinite(total)&&total>=0&&amounts.every(n=>Number.isFinite(n)&&n>=0)&&Math.round(total*100)===amounts.reduce((a,n)=>a+Math.round(n*100),0);
+ return validMoney(total)&&amounts.every(validMoney)&&Math.round(total*100)===amounts.reduce((a,n)=>a+Math.round(n*100),0);
 }
 export type JournalRow={source:string;date:string;account:string;debit:number;credit:number};
 export function previewSalesJournal(sales:Sale[]){

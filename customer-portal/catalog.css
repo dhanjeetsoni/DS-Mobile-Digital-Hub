@@ -5,3 +5,11 @@ header{background-image:radial-gradient(ellipse at 85% 15%,#3285ed99,transparent
 @media(hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference){article{transition:transform 180ms ease,box-shadow 180ms ease}article:hover{transform:perspective(1000px) translateY(-3px) rotateX(1.5deg);box-shadow:0 12px 24px #15365b20}}
 @media(max-width:360px){.wrap{padding-inline:8px}.toolbar{gap:8px}.body{padding:9px}.photo{height:118px}.price{font-size:15px}nav{gap:6px}}
 @media(prefers-reduced-motion:reduce){article,.photo img{transition:none!important;transform:none!important}}
+
+#compare { margin:16px 0; padding:16px; border:1px solid #a0bdea; border-radius:16px; background:#fff }
+.compare-heading { display:flex; gap:10px; align-items:center; justify-content:space-between; flex-wrap:wrap }
+#choices { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,175px),1fr)); gap:10px; margin-top:12px }
+.choice { background:#eef5ff; padding:14px; border-radius:12px; overflow-wrap:anywhere }
+.pick { width:100%; margin-top:12px; padding-inline:4px }
+.pick[aria-pressed=true] { background:#12614c; color:white }
+.choice button,#clear { background:white; color:#174b95; border:1px solid #bcd2f1 }

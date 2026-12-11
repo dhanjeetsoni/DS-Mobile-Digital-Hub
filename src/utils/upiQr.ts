@@ -18,9 +18,13 @@ export interface UpiPaymentParams {
 /**
  * Builds the standard NPCI UPI Intent URL.
  */
+export function validUpiId(value:string):boolean {
+ const v=value.trim();
+ return v.length<=128&&/^[a-z0-9._-]+@[a-z0-9.-]+$/i.test(v)&&v.toLowerCase()!=="shop@upi";
+}
 export function buildUpiUri(params: UpiPaymentParams): string {
   const { upiId, payeeName, amount, invoiceNo, note } = params;
-  if (!upiId || !upiId.includes("@")) return "";
+  if (!upiId || !validUpiId(upiId)||!Number.isFinite(amount)||amount<0||!Number.isSafeInteger(Math.round(amount*100))||Math.abs(amount*100-Math.round(amount*100))>0.00001) return "";
 
   const cleanVpa = upiId.trim();
   const cleanName = encodeURIComponent((payeeName || "Shop").trim());
@@ -28,7 +32,7 @@ export function buildUpiUri(params: UpiPaymentParams): string {
   const txnNote = encodeURIComponent(note || (invoiceNo ? `Bill ${invoiceNo}` : "Payment"));
   const txnRef = invoiceNo ? `&tr=${encodeURIComponent(invoiceNo)}` : "";
 
-  return `upi://pay?pa=${cleanVpa}&pn=${cleanName}&am=${cleanAmt}&tn=${txnNote}&cu=INR${txnRef}`;
+  return `upi://pay?pa=${encodeURIComponent(cleanVpa)}&pn=${cleanName}&am=${cleanAmt}&tn=${txnNote}&cu=INR${txnRef}`;
 }
 
 /**

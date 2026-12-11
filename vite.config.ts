@@ -1,14 +1,34 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import {readFileSync} from 'node:fs';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig,type Plugin} from 'vite';
+
+const purchaseReaderNotices:Plugin={
+  name:'purchase-reader-notices',
+  generateBundle() {
+    const notices=[
+      ['PDF.js','pdfjs-dist/LICENSE'],
+      ['Tesseract.js','tesseract.js/LICENSE.md'],
+      ['Tesseract.js core and English tessdata','tesseract.js-core/LICENSE'],
+      ['Tesseract.js worker dependencies','tesseract.js/dist/worker.min.js.LICENSE.txt'],
+    ];
+    this.emitFile({type:'asset',fileName:'licenses/purchase-reader.txt',source:notices.map(([name,file])=>
+      name+'\n\n'+readFileSync(path.resolve(__dirname,'node_modules',file),'utf8')).join('\n\n')});
+  },
+};
 
 export default defineConfig(() => {
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), purchaseReaderNotices],
+    worker: {format:'es'},
     build: {
       rollupOptions: {
         output: {
+          // The local OCR worker looks up this language model by its fixed name.
+          assetFileNames: asset => asset.names.includes("eng.traineddata.gz")
+            ? "assets/purchase-ocr/[name][extname]"
+            : "assets/[name]-[hash][extname]",
           // Keep stable vendors separate from the eagerly bundled route screens.
           // Earlier versions used lazy screen chunks; this produced a first-tap loading flash.
           // 

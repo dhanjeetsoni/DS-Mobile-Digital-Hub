@@ -1,5 +1,8 @@
 import React, { useState, useMemo } from "react";
 import { Product, Sale } from "../types";
+import {downloadCsv} from "../utils/csvExport";
+import {todayStr} from "../utils/fifoEngine";
+import {validDay} from "../utils/businessPeriod";
 import { AlertTriangle, TrendingDown, Clock, Search, Filter, ArrowUpDown, Tag, DollarSign, Download, Sparkles } from "lucide-react";
 
 interface DeadStockHeatmapViewProps {
@@ -11,10 +14,10 @@ interface DeadStockHeatmapViewProps {
 
 interface AnalyzedStockItem {
   product: Product;
-  daysUnsold: number;
+  daysUnsold: number | null;
   lastSaleDate: string | null;
-  status: "dead" | "slow" | "healthy";
-  capitalLocked: number;
+  status: "dead" | "slow" | "healthy" | "unknown";
+  capitalLocked: number | null;
   potentialRevenue: number;
 }
 
@@ -25,7 +28,7 @@ export const DeadStockHeatmapView: React.FC<DeadStockHeatmapViewProps> = ({
   showToast,
 }) => {
   const [filterCategory, setFilterCategory] = useState("all");
-  const [filterStatus, setFilterStatus] = useState<"all" | "dead" | "slow" | "healthy">("all");
+  const [filterStatus, setFilterStatus] = useState<"all" | "dead" | "slow" | "healthy" | "unknown">("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [sortBy, setSortBy] = useState<"days" | "capital" | "stock">("days");
 
@@ -33,8 +36,10 @@ export const DeadStockHeatmapView: React.FC<DeadStockHeatmapViewProps> = ({
   const lastSaleMap = useMemo(() => {
     const map = new Map<string, number>();
     sales.forEach((s) => {
-      const saleTime = new Date(s.date).getTime();
+      if(s.status==="Cancelled"||!validDay(s.date)||s.date>todayStr())return;
+      const saleTime = Date.parse(s.date);
       s.items.forEach((it) => {
+        if(it.isGift||it.isService||!Number.isFinite(it.qty)||it.qty<=0)return;
         const current = map.get(it.productId) || 0;
         if (saleTime > current) {
           map.set(it.productId, saleTime);
@@ -45,28 +50,29 @@ export const DeadStockHeatmapView: React.FC<DeadStockHeatmapViewProps> = ({
   }, [sales]);
 
   const analyzedItems: AnalyzedStockItem[] = useMemo(() => {
-    const now = Date.now();
-    const activeProducts = products.filter((p) => (p.stock || 0) > 0);
+    const now=Date.parse(todayStr());
+    const activeProducts = products.filter(p=>p.reviewStatus!=="pending_review"&&Number.isFinite(p.stock)&&p.stock>0);
 
     return activeProducts.map((p) => {
-      const lastSaleTs = lastSaleMap.get(p.id) || (p.createdAt ? new Date(p.createdAt).getTime() : now - 45 * 86400000);
-      const diffDays = Math.max(0, Math.floor((now - lastSaleTs) / 86400000));
+      const created=p.createdAt?.slice(0,10)||"";
+      const lastSaleTs=lastSaleMap.get(p.id)??(validDay(created)&&Date.parse(created)<=now?Date.parse(created):null);
+      const diffDays=lastSaleTs===null?null:Math.max(0,Math.floor((now-lastSaleTs)/86400000));
 
-      let status: "dead" | "slow" | "healthy" = "healthy";
-      if (diffDays >= 60) {
+      let status: "dead" | "slow" | "healthy" | "unknown" = diffDays===null?"unknown":"healthy";
+      if (diffDays!==null&&diffDays >= 60) {
         status = "dead";
-      } else if (diffDays >= 30) {
+      } else if (diffDays!==null&&diffDays >= 30) {
         status = "slow";
       }
 
-      const cost = p.purchasePrice || p.price * 0.7;
-      const capitalLocked = (p.stock || 0) * cost;
-      const potentialRevenue = (p.stock || 0) * p.price;
+      const cost=!p.pendingCost&&p.purchasePrice!=null&&Number.isFinite(p.purchasePrice)&&p.purchasePrice>=0?p.purchasePrice:null;
+      const capitalLocked=cost===null?null:p.stock*cost;
+      const potentialRevenue=p.stock*(Number.isFinite(p.sellingPrice)?p.sellingPrice:0);
 
       return {
         product: p,
         daysUnsold: diffDays,
-        lastSaleDate: lastSaleMap.has(p.id) ? new Date(lastSaleTs).toLocaleDateString("en-IN") : "No recorded sale",
+        lastSaleDate: lastSaleMap.has(p.id) ? new Date(lastSaleTs!).toLocaleDateString("en-IN",{timeZone:"UTC"}) : "No recorded sale",
         status,
         capitalLocked,
         potentialRevenue,
@@ -80,9 +86,9 @@ export const DeadStockHeatmapView: React.FC<DeadStockHeatmapViewProps> = ({
     const slowItems = analyzedItems.filter((i) => i.status === "slow");
     const healthyItems = analyzedItems.filter((i) => i.status === "healthy");
 
-    const deadCapital = deadItems.reduce((s, i) => s + i.capitalLocked, 0);
-    const slowCapital = slowItems.reduce((s, i) => s + i.capitalLocked, 0);
-    const totalCapital = analyzedItems.reduce((s, i) => s + i.capitalLocked, 0);
+    const deadCapital = deadItems.reduce((s, i) => s + (i.capitalLocked??0), 0);
+    const slowCapital = slowItems.reduce((s, i) => s + (i.capitalLocked??0), 0);
+    const totalCapital = analyzedItems.reduce((s, i) => s + (i.capitalLocked??0), 0);
 
     return {
       deadCount: deadItems.length,
@@ -120,38 +126,13 @@ export const DeadStockHeatmapView: React.FC<DeadStockHeatmapViewProps> = ({
         return true;
       })
       .sort((a, b) => {
-        if (sortBy === "days") return b.daysUnsold - a.daysUnsold;
-        if (sortBy === "capital") return b.capitalLocked - a.capitalLocked;
+        if (sortBy === "days") return (b.daysUnsold??-1) - (a.daysUnsold??-1);
+        if (sortBy === "capital") return (b.capitalLocked??-1) - (a.capitalLocked??-1);
         return (b.product.stock || 0) - (a.product.stock || 0);
       });
   }, [analyzedItems, filterStatus, filterCategory, searchQuery, sortBy]);
 
-  const handleExportCsv = () => {
-    const rows = [
-      ["Product Name", "Brand", "Category", "Stock", "Days Unsold", "Status", "Cost (₹)", "Capital Locked (₹)", "Selling Price (₹)"],
-      ...filtered.map((i) => [
-        `"${i.product.name.replace(/"/g, '""')}"`,
-        `"${i.product.brand || ""}"`,
-        `"${i.product.category}"`,
-        i.product.stock,
-        i.daysUnsold,
-        i.status.toUpperCase(),
-        i.product.purchasePrice || 0,
-        Math.round(i.capitalLocked),
-        i.product.price,
-      ]),
-    ];
-    const csvContent = "data:text/csv;charset=utf-8," + rows.map((e) => e.join(",")).join("\n");
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `Dead_Stock_Heatmap_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    showToast("Dead Stock report CSV downloaded!", "green");
-  };
-
+  const handleExportCsv=()=>{downloadCsv("Dead_Stock_Heatmap_"+todayStr(),["Product","Brand","Category","Stock","Days since last billed/created","Status","Recorded unit cost","Known cost estimate","Selling price"],filtered.map(i=>[i.product.name,i.product.brand||"",i.product.category,i.product.stock,i.daysUnsold??"",i.status,i.capitalLocked===null?"Needs verification":i.product.purchasePrice!,i.capitalLocked??"",i.product.sellingPrice]));showToast("Dead stock review CSV exported","green");};
   return (
     <div style={{ padding: "16px 20px", maxWidth: "1200px", margin: "0 auto" }}>
       {/* Header */}
@@ -171,6 +152,7 @@ export const DeadStockHeatmapView: React.FC<DeadStockHeatmapViewProps> = ({
         </button>
       </div>
 
+      <p className="hint">Current purchase-price estimate, not FIFO stock valuation. {analyzedItems.filter(i=>i.capitalLocked===null).length} products without verified cost; {analyzedItems.filter(i=>i.daysUnsold===null).length} without usable activity date. No guessed prices.</p>
       {/* KPI Heatmap Cards */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "12px", marginBottom: "18px" }}>
         <div
@@ -196,7 +178,7 @@ export const DeadStockHeatmapView: React.FC<DeadStockHeatmapViewProps> = ({
             ₹{Math.round(summary.deadCapital).toLocaleString("en-IN")}
           </div>
           <div style={{ fontSize: "11px", color: "var(--ink-soft)", marginTop: "2px" }}>
-            Trapped purchase capital. Recommended: 30%–50% clearance sale.
+            Known cost estimate. Check margin floor before any clearance.
           </div>
         </div>
 
@@ -247,10 +229,10 @@ export const DeadStockHeatmapView: React.FC<DeadStockHeatmapViewProps> = ({
             </span>
           </div>
           <div style={{ fontSize: "22px", fontWeight: 900, color: "#059669", marginTop: "6px" }}>
-            Fast Movers
+            Recently active
           </div>
           <div style={{ fontSize: "11px", color: "var(--ink-soft)", marginTop: "2px" }}>
-            Healthy FIFO velocity with active customer demand.
+            Recent billing or product creation; not measured FIFO velocity.
           </div>
         </div>
       </div>
@@ -395,16 +377,16 @@ export const DeadStockHeatmapView: React.FC<DeadStockHeatmapViewProps> = ({
                           color: isDead ? "#991b1b" : isSlow ? "#92400e" : "#065f46",
                         }}
                       >
-                        {item.daysUnsold} din
+                        {item.daysUnsold===null?"Unknown":item.daysUnsold+" din"}
                       </span>
                     </td>
 
                     <td style={{ padding: "10px 14px" }}>
                       <div style={{ fontWeight: 800, color: isDead ? "#dc2626" : "var(--ink)" }}>
-                        ₹{Math.round(item.capitalLocked).toLocaleString("en-IN")}
+                        {item.capitalLocked===null?"Needs verification":"₹"+Math.round(item.capitalLocked).toLocaleString("en-IN")}
                       </div>
                       <div style={{ fontSize: "11px", color: "var(--ink-soft)" }}>
-                        ₹{item.product.purchasePrice || Math.round(item.product.price * 0.7)}/pc cost
+                        {item.capitalLocked===null?"Cost missing":"₹"+item.product.purchasePrice+"/pc recorded cost"}
                       </div>
                     </td>
 
@@ -418,7 +400,7 @@ export const DeadStockHeatmapView: React.FC<DeadStockHeatmapViewProps> = ({
                           <Tag size={11} /> Clearance Discount
                         </button>
                       ) : (
-                        <span style={{ fontSize: "11px", color: "var(--ink-soft)" }}>Selling ₹{item.product.price}</span>
+                        <span style={{ fontSize: "11px", color: "var(--ink-soft)" }}>Selling ₹{item.product.sellingPrice}</span>
                       )}
                     </td>
                   </tr>

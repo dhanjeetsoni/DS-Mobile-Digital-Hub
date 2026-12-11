@@ -96,7 +96,7 @@ export interface IMEIUnit {
   ramStorage?: string;
   batteryHealth?: string;
   condition?: "Brand New" | "Flawless" | "Good" | "Fair" | "Needs Repair";
-  status: "In Stock" | "Sold" | "Returned" | "Under Repair";
+  status: "In Stock" | "Sold" | "Returned" | "Under Repair" | "Installed in repair";
   soldInvoiceNo?: string;
   soldDate?: string;
   costPrice?: number;
@@ -463,7 +463,9 @@ export interface RepairSpareDeducted {
   productId: string;
   name: string;
   qty: number;
-  costPrice: number;
+  sku?: string;
+  imei?: string;
+  costPrice?: number;
   sellingRate: number;
 }
 
@@ -488,6 +490,7 @@ export interface RepairJob {
   advancePaymentMethod?: string;
   finalCharge?: number;
   sparePartsDeducted?: RepairSpareDeducted[];
+  stockReceiptVersion?: 1;
   partsCostTotal?: number;
   // Owner-only, optional. Any extra real cost paid to actually complete this
   // job that ISN'T an inventory spare part — e.g. an FRP/unlock tool credit,
@@ -516,6 +519,7 @@ export interface SIMActivation {
   type: "New SIM" | "MNP (Port)";
   frcPlan: string; // e.g. ₹299 / ₹239
   frcAmount: number;
+  collection?: { amount: number; method: string };
   targetCommission: number;
   distributorName: string;
   commissionStatus: "Pending from DLR" | "Received" | "Deducted / Settled";
@@ -648,6 +652,7 @@ export interface CybercafeService {
 
 export interface Expense {
   id: string;
+  payrollId?:string;
   recurringFrequency?:"weekly"|"monthly";
   recurringSourceId?:string;
   recurringDueDate?:string;
@@ -713,6 +718,9 @@ export interface Database {
 
 export interface StaffAttendanceRecord {
   id: string;
+  staffId?: string;
+  voidedAt?: string;
+  voidReason?: string;
   staffName: string;
   date: string;
   inTime: string;
@@ -721,6 +729,7 @@ export interface StaffAttendanceRecord {
   counterRole?: "Main Counter / Billing" | "Repair & Service" | "Accessories Desk" | "Cyber & Xerox";
   gallaOpeningVerified?: number;
   gallaClosingHandover?: number;
+  staffHandoverNote?: string;
   notes?: string;
   verifiedByOwner?: boolean;
 }
@@ -746,7 +755,9 @@ export interface RestockPurchaseOrder {
   supplierPhone?: string;
   items: RestockPurchaseOrderItem[];
   totalEstimatedCost: number;
-  status: "Draft" | "Sent via WhatsApp" | "Received & Added to Stock" | "Cancelled";
+  status: "Draft" | "Sent via WhatsApp" | "Received & Added to Stock" | "Cancelled" | "Partially received";
+  receiptRefs?: string[];
+  receiptPurchaseIds?: string[];
   notes?: string;
   createdAt: string;
 }

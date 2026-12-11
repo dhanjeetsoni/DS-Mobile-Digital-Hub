@@ -8,12 +8,28 @@ function unb64(value:unknown,max:number):Uint8Array<ArrayBuffer>{if(typeof value
 async function key(password:string,salt:Uint8Array<ArrayBuffer>){if(!globalThis.crypto?.subtle)throw Error("Secure cryptography is unavailable on this device.");const material=await crypto.subtle.importKey("raw",enc.encode(password),"PBKDF2",false,["deriveKey"]);return crypto.subtle.deriveKey({name:"PBKDF2",hash:"SHA-256",salt,iterations:ITERATIONS},material,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);}
 export function validBackupPassword(password:string){return password.length>=14&&password.length<=256;}
 export function validateCheckpoint(v:any,storeId?:string):void{
- if(!v||typeof v!=="object"||v.format!=="dsmdh-business-v1"||typeof v.storeId!=="string"||!v.storeId||storeId&&v.storeId!==storeId||typeof v.backupId!=="string"||typeof v.exportedAt!=="string"||!Number.isFinite(Date.parse(v.exportedAt))||!(/^[a-f0-9]{64}$/i.test(v.sha256))||!v.payload||typeof v.payload!=="object"||Array.isArray(v.payload)||!v.counts||typeof v.counts!=="object")throw Error("Invalid or unrelated server checkpoint");
- for(const name of ["store_state","sales","sale_items","products","accounting_events"]){if(!Array.isArray(v.payload[name])||v.counts[name]!==v.payload[name].length)throw Error("Checkpoint missing required records: "+name);}
- for(const name of Object.keys(v.counts)){if(!Array.isArray(v.payload[name])||v.counts[name]!==v.payload[name].length)throw Error("Checkpoint count mismatch: "+name);}
+ if(!v||typeof v!=="object"||!["dsmdh-business-v1","dsmdh-business-v2"].includes(v.format)||typeof v.storeId!=="string"||!v.storeId||storeId&&v.storeId!==storeId||typeof v.backupId!=="string"||typeof v.exportedAt!=="string"||!Number.isFinite(Date.parse(v.exportedAt))||typeof v.sha256!=="string"||!(/^[a-f0-9]{64}$/i.test(v.sha256))||!v.counts||typeof v.counts!=="object"||Array.isArray(v.counts))throw Error("Invalid or unrelated server checkpoint");
+ const payload=v.format==="dsmdh-business-v2"?readExactPayload(v):v.payload;
+ if(!payload||typeof payload!=="object"||Array.isArray(payload))throw Error("Invalid checkpoint payload");
+ for(const name of ["store_state","sales","sale_items","products","accounting_events"]){if(!Array.isArray(payload[name])||v.counts[name]!==payload[name].length)throw Error("Checkpoint missing required records: "+name);}
+ for(const name of Object.keys(v.counts)){if(!Array.isArray(payload[name])||v.counts[name]!==payload[name].length)throw Error("Checkpoint count mismatch: "+name);}
+}
+function readExactPayload(v:{payloadText?:unknown;formatVersion?:unknown}){
+ if(typeof v.payloadText!=="string"||v.payloadText.length>LIMIT||typeof v.formatVersion!=="number"||!Number.isSafeInteger(v.formatVersion)||v.formatVersion<1)throw Error("Invalid exact checkpoint payload");
+ return JSON.parse(v.payloadText);
+}
+export async function verifyCheckpoint(v:any,storeId?:string):Promise<void>{
+ validateCheckpoint(v,storeId);
+ if(v.format==="dsmdh-business-v2"){
+  const bytes=enc.encode(v.payloadText);
+  if(bytes.length>LIMIT)throw Error("Checkpoint exceeds 50 MiB; use operator export.");
+  const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",bytes));
+  const hex=Array.from(digest,n=>n.toString(16).padStart(2,"0")).join("");
+  if(hex!==v.sha256.toLowerCase())throw Error("Checkpoint database checksum mismatch.");
+ }
 }
 export async function encryptCheckpoint(checkpoint:unknown,password:string):Promise<string>{
- validateCheckpoint(checkpoint);if(!validBackupPassword(password))throw Error("Use a passphrase of 14 to 256 characters.");
+ if(!validBackupPassword(password))throw Error("Use a passphrase of 14 to 256 characters.");await verifyCheckpoint(checkpoint);
  const bytes=enc.encode(JSON.stringify(checkpoint));if(bytes.length>LIMIT)throw Error("Checkpoint exceeds 50 MiB; use operator export.");
  const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12));const k=await key(password,salt);
  const cipher=await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:aad,tagLength:128},k,bytes);
@@ -25,5 +41,5 @@ export async function decryptCheckpoint(file:string,password:string):Promise<Rec
  const salt=unb64(v.salt,16),iv=unb64(v.iv,12),data=unb64(v.data,LIMIT+16);if(salt.length!==16||iv.length!==12||data.length<16)throw Error("Invalid encrypted backup");
  const k=await key(password,salt);
  let bytes:ArrayBuffer;try{bytes=await crypto.subtle.decrypt({name:"AES-GCM",iv,additionalData:aad,tagLength:128},k,data);}catch{throw Error("Wrong passphrase or damaged backup.");}
- const checkpoint=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));validateCheckpoint(checkpoint);return checkpoint;
+ const checkpoint=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));await verifyCheckpoint(checkpoint);return checkpoint;
 }

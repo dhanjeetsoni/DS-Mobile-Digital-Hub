@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Radio, Plus, CheckCircle2, DollarSign, RefreshCw, Smartphone, TrendingUp, AlertCircle } from "lucide-react";
 import { Database, SIMActivation, LapuWalletRecord } from "../types";
+import { COUNTER_PAYMENT_METHODS, isCounterPaymentMethod, validMoney } from "../utils/counterValidation";
 import { inr } from "../utils/indianCurrency";
 import { uid, todayStr } from "../utils/fifoEngine";
 
@@ -24,6 +25,8 @@ export const SimTrackerView: React.FC<SimTrackerViewProps> = ({ db, onUpdate, to
     type: "New SIM" as const,
     frcPlan: "₹299 (1.5GB/Day)",
     frcAmount: 299,
+    collected: "",
+    collectionMethod: "",
     targetCommission: 120,
     distributorName: "Jio Telelink Agency",
     commissionStatus: "Pending from DLR" as const,
@@ -54,6 +57,13 @@ export const SimTrackerView: React.FC<SimTrackerViewProps> = ({ db, onUpdate, to
       return;
     }
 
+    const collected = Number(simForm.collected || 0);
+    if (![collected,simForm.frcAmount,simForm.targetCommission].every(n=>validMoney(n)&&n<=1_000_000_000)
+        || (collected>0&&!isCounterPaymentMethod(simForm.collectionMethod))) {
+      toast("Enter valid rupee amounts and select the actual payment method.", "red");
+      return;
+    }
+
     const actNo = `SIM-${String(db.simSeq || 1).padStart(5, "0")}`;
     db.simSeq = (db.simSeq || 1) + 1;
 
@@ -67,8 +77,9 @@ export const SimTrackerView: React.FC<SimTrackerViewProps> = ({ db, onUpdate, to
       operator: simForm.operator,
       type: simForm.type,
       frcPlan: simForm.frcPlan,
-      frcAmount: Number(simForm.frcAmount) || 0,
-      targetCommission: Number(simForm.targetCommission) || 0,
+      frcAmount: simForm.frcAmount,
+      collection: collected>0 ? {amount:collected,method:simForm.collectionMethod} : undefined,
+      targetCommission: simForm.targetCommission,
       distributorName: simForm.distributorName.trim(),
       commissionStatus: simForm.commissionStatus,
       notes: simForm.notes.trim(),
@@ -85,6 +96,8 @@ export const SimTrackerView: React.FC<SimTrackerViewProps> = ({ db, onUpdate, to
       type: "New SIM",
       frcPlan: "₹299 (1.5GB/Day)",
       frcAmount: 299,
+      collected: "",
+      collectionMethod: "",
       targetCommission: 120,
       distributorName: "Jio Telelink Agency",
       commissionStatus: "Pending from DLR",
@@ -326,7 +339,7 @@ export const SimTrackerView: React.FC<SimTrackerViewProps> = ({ db, onUpdate, to
                             </span>
                           </td>
                           <td>{s.type}</td>
-                          <td>{s.frcPlan}</td>
+                          <td>{s.frcPlan}{s.collection && <div className="hint">{inr(s.collection.amount)} collected · {s.collection.method}</div>}</td>
                           <td style={{ fontWeight: 700, color: "var(--green)" }}>
                             {inr(s.targetCommission)}
                           </td>
@@ -474,6 +487,21 @@ export const SimTrackerView: React.FC<SimTrackerViewProps> = ({ db, onUpdate, to
                     placeholder="e.g. ₹299 (1.5GB/Day) or ₹239"
                   />
                 </div>
+                <label className="field">Plan value (₹)
+                  <input type="number" step="0.01" min="0" value={simForm.frcAmount}
+                    onChange={event=>setSimForm({...simForm,frcAmount:Number(event.target.value)})}/>
+                </label>
+                <label className="field">Amount collected (₹)
+                  <input type="number" step="0.01" min="0" value={simForm.collected} placeholder="Leave blank if unpaid"
+                    onChange={event=>setSimForm({...simForm,collected:event.target.value})}/>
+                </label>
+                {Number(simForm.collected)>0 && <label className="field">Payment received by
+                  <select required value={simForm.collectionMethod}
+                    onChange={event=>setSimForm({...simForm,collectionMethod:event.target.value})}>
+                    <option value="">Choose payment method</option>
+                    {COUNTER_PAYMENT_METHODS.map(method=><option key={method}>{method}</option>)}
+                  </select>
+                </label>}
                 <div className="field">
                   <label>Target Commission Expected (₹) <span className="req">*</span></label>
                   <input

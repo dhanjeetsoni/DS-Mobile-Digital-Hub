@@ -2,65 +2,36 @@ import React, { useMemo, useState } from "react";
 import { TrendingUp, Layers, Wrench, ShoppingCart } from "lucide-react";
 import { Database } from "../types";
 import { inr, round2 } from "../utils/indianCurrency";
-import { saleCost, xeroxCost, jobCost, jobCharge, combineDailyTotals, lastNDates } from "../utils/profitEngine";
+import { saleCost } from "../utils/profitEngine";
+import {buildDayBusinessReview} from "../utils/dayBusinessReview";
+import {profitRange,type ProfitRange} from "../utils/reportPeriods";
+import {shiftDay} from "../utils/businessPeriod";
+import {todayStr} from "../utils/fifoEngine";
 import { MiniLineChart, MiniShareBars } from "./MiniCharts";
 
 interface ProfitLossDashboardViewProps {
   db: Database;
 }
 
-type RangeKey = "7d" | "30d" | "thisMonth" | "all";
-
-function withinRange(dateStr: string, range: RangeKey): boolean {
-  const d = new Date(dateStr);
-  const now = new Date();
-  if (range === "all") return true;
-  if (range === "thisMonth") return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
-  const days = range === "7d" ? 7 : 30;
-  const cutoff = new Date(now);
-  cutoff.setDate(cutoff.getDate() - days);
-  return d >= cutoff;
-}
+type RangeKey=ProfitRange;
 
 export const ProfitLossDashboardView: React.FC<ProfitLossDashboardViewProps> = ({ db }) => {
   const [range, setRange] = useState<RangeKey>("30d");
 
   const stats = useMemo(() => {
-    const sales = db.sales.filter((s) => withinRange(s.date, range));
-    const revenue = sales.reduce((a, s) => a + s.total, 0);
-    const cogs = sales.reduce((a, s) => a + saleCost(s), 0);
-    const grossProfit = round2(revenue - cogs);
-
-    const returns = db.returns.filter((r) => withinRange(r.date, range));
-    const refunds = returns.reduce((a, r) => a + r.subtotalRefund, 0);
-
-    // Cybercafe / Xerox / Digital Hub quick services (owner-only cost).
-    const xeroxEntries = (db.xeroxEntries || []).filter((x) => withinRange(x.date, range));
-    const xeroxRevenue = xeroxEntries.reduce((a, x) => a + x.totalAmount, 0);
-    const xeroxCostTotal = xeroxEntries.reduce((a, x) => a + xeroxCost(x), 0);
-    const xeroxProfitTotal = round2(xeroxRevenue - xeroxCostTotal);
-
-    // Repair / Mobile Unlock jobs — includes FRP bypass, pattern/PIN remove,
-    // software flash etc, counted on the day they were received (when the
-    // money/ticket actually landed at the counter).
-    const jobs = (db.jobs || []).filter((j) => withinRange(j.receivedDate, range));
-    const jobRevenue = jobs.reduce((a, j) => a + jobCharge(j), 0);
-    const jobCostTotal = jobs.reduce((a, j) => a + jobCost(j), 0);
-    const jobProfitTotal = round2(jobRevenue - jobCostTotal);
-
-    const shopExpenses = (db.expenses?.shop || []).filter((e) => withinRange(e.date, range)).reduce((a, e) => a + e.amount, 0);
-    const netRevenue = round2(revenue - refunds + xeroxRevenue + jobRevenue);
-    const combinedGrossProfit = round2(grossProfit + xeroxProfitTotal + jobProfitTotal);
-    const netProfit = round2(combinedGrossProfit - refunds - shopExpenses);
-    const margin = netRevenue > 0 ? round2((netProfit / netRevenue) * 100) : 0;
-
+    const period=profitRange(db,range,todayStr()), review=buildDayBusinessReview(db,period.from,period.to);
+    const sales=review.sales, revenue=review.netSales, cogs=review.cost, grossProfit=round2(revenue-cogs-review.tax-review.financeFee);
+    const refunds=review.returnValue,xeroxEntries=review.xerox,xeroxRevenue=review.serviceRevenue,xeroxCostTotal=review.serviceCost,xeroxProfitTotal=round2(xeroxRevenue-xeroxCostTotal);
+    const jobs=review.delivered,jobRevenue=review.repairRevenue,jobCostTotal=review.repairCost,jobProfitTotal=round2(jobRevenue-jobCostTotal);
+    const shopExpenses=review.expense,netRevenue=review.turnover,combinedGrossProfit=review.grossProfit,netProfit=review.netProfit;
+    const margin=netRevenue>0?round2(netProfit/netRevenue*100):0;
     const byCategory: { [cat: string]: { revenue: number; cost: number } } = {};
     sales.forEach((s) => {
       s.items.forEach((i) => {
         const cat = i.category || "General";
         if (!byCategory[cat]) byCategory[cat] = { revenue: 0, cost: 0 };
         byCategory[cat].revenue += i.price * i.qty;
-        byCategory[cat].cost += i.cost || i.purchasePrice * i.qty || 0;
+        byCategory[cat].cost += Number.isFinite(i.cost)?i.cost:(i.purchasePrice||0)*i.qty;
       });
     });
     const categoryRows = Object.entries(byCategory)
@@ -75,6 +46,7 @@ export const ProfitLossDashboardView: React.FC<ProfitLossDashboardViewProps> = (
     ];
 
     return {
+      issues:review.issues,
       revenue,
       cogs,
       grossProfit,
@@ -103,12 +75,7 @@ export const ProfitLossDashboardView: React.FC<ProfitLossDashboardViewProps> = (
   // the owner can see the shape of the business regardless of which summary
   // range is selected above.
   const trend = useMemo(() => {
-    const dates = lastNDates(30);
-    const rows = combineDailyTotals(db, dates);
-    return rows.map((r) => ({
-      label: r.date.slice(5), // MM-DD
-      value: r.totalProfit,
-    }));
+    const today=todayStr();return Array.from({length:30},(_,i)=>{const date=shiftDay(today,i-29);const row=buildDayBusinessReview(db,date);return {label:date.slice(5),value:row.netProfit};});
   }, [db]);
 
   const rangeOptions: { key: RangeKey; label: string }[] = [
@@ -135,6 +102,7 @@ export const ProfitLossDashboardView: React.FC<ProfitLossDashboardViewProps> = (
         </div>
       </div>
 
+      <p className="hint">Operational estimate from the same engine as Daily Review. {stats.issues.length} reconciliation exceptions; not a statutory profit statement.</p>{stats.issues.slice(0,8).map(x=><p className="hint" key={x}>{x}</p>)}
       <div className="grid cols-4" style={{ gap: "12px", marginBottom: "16px" }}>
         <div className="card accent">
           <h3>Total Revenue (all sources)</h3>
@@ -147,9 +115,9 @@ export const ProfitLossDashboardView: React.FC<ProfitLossDashboardViewProps> = (
           <div className="foot">Combined gross profit: {inr(stats.combinedGrossProfit)}</div>
         </div>
         <div className="card">
-          <h3>Refunds &amp; expenses</h3>
+          <h3>Returns &amp; expenses (reference)</h3>
           <div className="big red">{inr(round2(stats.refunds + stats.shopExpenses))}</div>
-          <div className="foot">Returns {inr(stats.refunds)} + Expenses {inr(stats.shopExpenses)}</div>
+          <div className="foot">Returns {inr(stats.refunds)} already deducted from net turnover; expenses {inr(stats.shopExpenses)}</div>
         </div>
         <div className="card">
           <h3>Net profit — sab milaake (Owner)</h3>
@@ -163,7 +131,7 @@ export const ProfitLossDashboardView: React.FC<ProfitLossDashboardViewProps> = (
         <div className="card">
           <h3><ShoppingCart size={13} style={{ verticalAlign: "-2px", marginRight: "4px" }} />Product Sales Profit</h3>
           <div className="big" style={{ color: stats.grossProfit >= 0 ? "var(--green)" : "var(--red)" }}>{inr(stats.grossProfit)}</div>
-          <div className="foot">Revenue {inr(stats.revenue)} − Cost {inr(stats.cogs)}</div>
+          <div className="foot">Net POS {inr(stats.revenue)} less recorded cost, tax and finance fee</div>
         </div>
         <div className="card">
           <h3><Layers size={13} style={{ verticalAlign: "-2px", marginRight: "4px" }} />Cybercafe / Xerox Profit</h3>
@@ -187,7 +155,7 @@ export const ProfitLossDashboardView: React.FC<ProfitLossDashboardViewProps> = (
 
         <div className="section" style={{ margin: 0 }}>
           <div className="section-head">
-            <h2>Last 30 Days — Daily Profit Trend</h2>
+            <h2>Last 30 Days — Estimated Net Profit</h2>
           </div>
           <MiniLineChart data={trend} />
         </div>
@@ -195,7 +163,7 @@ export const ProfitLossDashboardView: React.FC<ProfitLossDashboardViewProps> = (
 
       <div className="section">
         <div className="section-head">
-          <h2>Revenue &amp; profit by product category</h2>
+          <h2>Product category · billed value and line margin before tax, discounts and returns</h2>
         </div>
         {stats.categoryRows.length === 0 ? (
           <div className="empty">No product sales in this period.</div>

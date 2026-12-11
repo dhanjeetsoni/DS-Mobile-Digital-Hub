@@ -22,7 +22,26 @@ export const AiKeyPoolPanel: React.FC = () => {
   const [savingSlot, setSavingSlot] = useState<number | null>(null);
   const [toast, setToast] = useState("");
   const [testBusy,setTestBusy]=useState(false),[testResult,setTestResult]=useState("");
-  const testProvider=async(mode:"text"|"ocr"="text")=>{if(testBusy||!isCloudConfigured||!window.confirm("Run one synthetic "+mode+" test? It uses configured provider quota and no customer or business data."))return;setTestBusy(true);setTestResult("");try{const {data,error}=await supabase.auth.getSession();if(error||!data.session?.access_token)throw Error("Owner cloud login required.");const response=await fetch(SUPABASE_URL.replace(/\/$/,"")+"/functions/v1/ai-gateway/provider-self-test",{method:"POST",headers:{Authorization:"Bearer "+data.session.access_token,"Content-Type":"application/json"},body:JSON.stringify({mode})});const result=await response.json();if(!response.ok||result.success!==true||result.verified!==mode)throw Error(result.error||"Provider test failed");setTestResult("Actual synthetic "+mode+" response verified in "+Math.round(Number(result.elapsedMs))+" ms. Real photos and voice require separate acceptance.");await refresh();}catch(e){setTestResult(e instanceof Error?e.message:"AI test unavailable.");}finally{setTestBusy(false);}};
+  const testProvider=async(mode:"text"|"ocr"|"purchase-pdf"="text")=>{
+    if(testBusy||!isCloudConfigured||!window.confirm("Run one synthetic provider test? It uses configured quota and only generated test data."))return;
+    setTestBusy(true);
+    setTestResult("");
+    try {
+      const {data,error}=await supabase.auth.getSession();
+      if(error||!data.session?.access_token)throw Error("Owner cloud login required.");
+      const response=await fetch(SUPABASE_URL.replace(/\/$/,"")+"/functions/v1/ai-gateway/provider-self-test",{
+        method:"POST",
+        headers:{Authorization:"Bearer "+data.session.access_token,"Content-Type":"application/json"},
+        body:JSON.stringify({mode}),
+      });
+      const result=await response.json();
+      if(!response.ok||result.success!==true||result.verified!==mode)throw Error(result.error||"Provider test failed");
+      const label=mode==="purchase-pdf"?"Invoice PDF":mode==="ocr"?"OCR label":"AI text";
+      setTestResult(label+" verified against generated test data in "+Math.round(Number(result.elapsedMs))+" ms.");
+      await refresh();
+    } catch(e) {setTestResult(e instanceof Error?e.message:"AI test unavailable.");}
+    finally {setTestBusy(false);}
+  };
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -138,7 +157,14 @@ export const AiKeyPoolPanel: React.FC = () => {
         Failover attempts eligible keys; provider capability, quota and outages can still interrupt features.
       </p>
 
-      <div className="card" style={{marginBottom:12}}><h3>Live provider connectivity</h3><p className="hint">Synthetic text and real vision/OCR requests using a generated label with known brand/model and no IMEI. No customer data.</p><button type="button" className="btn sm" disabled={testBusy||!isCloudConfigured} onClick={()=>void testProvider("text")}>{testBusy?"Testing configured provider…":"Test AI text provider"}</button> <button type="button" className="btn sm" disabled={testBusy||!isCloudConfigured} onClick={()=>void testProvider("ocr")}>Test actual OCR provider</button>{testResult&&<p role="status" className="hint">{testResult}</p>}</div>
+      <div className="card" style={{marginBottom:12}}>
+        <h3>Live provider connectivity</h3>
+        <p className="hint">Tests use generated text, a sample label, or a sample supplier PDF.</p>
+        <button type="button" className="btn sm" disabled={testBusy||!isCloudConfigured} onClick={()=>void testProvider("text")}>{testBusy?"Testing configured provider…":"Test AI text provider"}</button>{" "}
+        <button type="button" className="btn sm" disabled={testBusy||!isCloudConfigured} onClick={()=>void testProvider("ocr")}>Test OCR label</button>{" "}
+        <button type="button" className="btn sm" disabled={testBusy||!isCloudConfigured} onClick={()=>void testProvider("purchase-pdf")}>Test invoice PDF OCR</button>
+        {testResult&&<p role="status" className="hint">{testResult}</p>}
+      </div>
       {loadError && (
         <div className="notice" style={{ marginBottom: 12 }}>
           {loadError}

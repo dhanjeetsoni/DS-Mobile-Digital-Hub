@@ -10,12 +10,12 @@ const navSource=readFileSync("src/components/Sidebar.tsx","utf8");
 const modules=[...navSource.matchAll(/\{\s*key:\s*"([^"]+)",\s*label:\s*"([^"]+)"/g)].map(m=>m[1]);
 mkdirSync("visual-review/platforms",{recursive:true});
 const stockProbe={id:"ci-stock-local",sku:"CI-STOCK-SYNC",name:"CI Stock Sync Probe",brand:"CI",category:"Chargers & Cables",stock:10,minStock:1,purchasePrice:5,sellingPrice:20,pendingCost:false,photo:"",compatibleModels:[],units:[],warrantyEnabled:false,warrantyMonths:0,requireCustomerDetails:false,createdAt:"2026-01-01",updatedAt:"2026-01-01"};
-const state={products:[stockProbe],settings:{shopName:"CI Synthetic Shop",setupWizardDismissed:true}};
+const state={products:[stockProbe],stockBatches:[{id:"ci-lot",productId:stockProbe.id,qty:10,remainingQty:10,purchasePrice:5,date:"2026-01-01",createdAt:"2026-01-01T00:00:00Z"}],settings:{shopName:"CI Synthetic Shop",setupWizardDismissed:true}};
 const stockServerId="44444444-4444-4444-8444-444444444444";
 const token=role=>["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",Buffer.from(JSON.stringify({sub:ids[role],aud:"authenticated",role:"authenticated",exp:Math.floor(Date.now()/1000)+3600})).toString("base64url"),"ci-only-signature"].join(".");
 const user=role=>({id:ids[role],aud:"authenticated",role:"authenticated",email:role+"@staff.dsmdh.internal",app_metadata:{provider:"email",providers:["email"]},user_metadata:{},created_at:"2026-01-01T00:00:00Z"});
 const profile=(role,enabled=true)=>({id:ids[role],email:user(role).email,full_name:"CI "+role,staff_name:"CI "+role,staff_login_id:role,store_id:shop,role,access_enabled:enabled,access_mode:"no_restriction",access_expires_at:null,access_granted_at:null,visibility_from:null,force_logout_at:null});
-const policy={policy:{allowed_sections:["sell","products","photoFinder","lowstock","salesToday"],daily_start:null,daily_end:null}};
+const policy={policy:{allowed_sections:["sell","products","photoFinder","lowstock","salesToday","staffAttendance"],daily_start:null,daily_end:null}};
 // Check actual rendered element geometry, not just document scrollWidth (which
 // misses clipped children inside overflow containers). Tables and intentional
 // horizontal scrollers are excluded, but modal form controls never are.
@@ -57,8 +57,10 @@ try{
    for(const role of ["staff","manager"]){
     const mobile=variant==="mobile";
     const ctx=await browser.newContext({viewport:mobile?{width:390,height:844}:{width:1440,height:900},isMobile:mobile,hasTouch:mobile,serviceWorkers:"block"});
-    let signInCount=0,hasPin=false,disabled=false,serverStock=10,stockReadFailed=false,stockReadCount=0;const unexpected=[],errors=[],rpcCalls=[];let billPosts=0,billSaves=0,archiveUploads=0;let archiveBytes=null;let archiveHash="";const billId="55555555-5555-4555-8555-555555555555";let bill={id:billId,hash:"a".repeat(64),revision:1,status:"needs_verification",payload:{supplier:"CI supplier",invoiceRef:"CI-IMPORT-1",invoiceDate:"2026-12-08",billTotal:100,payment:"",reviewed:false,lines:[{id:"ci-line",name:"CI Imported Cable",brand:"CI",category:"Cable",quantity:2,printedRate:50,gstPercent:0,landedCost:null,sellingPrice:null,confidentialPrice:null,mrp:null,existingId:"",serialized:false,photo:"",photoVerified:false,verified:false}]}};
+    let signInCount=0,hasPin=false,disabled=false,serverStock=10,stockReadFailed=false,stockReadCount=0;const unexpected=[],errors=[],rpcCalls=[];let billPosts=0,billSaves=0,archiveUploads=0,cloudInvoiceScans=0,splitPosts=0,rejectSplit=true;let archiveMime="image/png";let archiveBytes=null;let archiveHash="";const billId="55555555-5555-4555-8555-555555555555";let bill={id:billId,hash:"a".repeat(64),revision:1,status:"needs_verification",payload:{supplier:"CI supplier",invoiceRef:"CI-IMPORT-1",invoiceDate:"2026-12-08",billTotal:100,payment:"",reviewed:false,lines:[{id:"ci-line",name:"CI Imported Cable",brand:"CI",category:"Cable",quantity:2,printedRate:50,gstPercent:0,landedCost:null,sellingPrice:null,confidentialPrice:null,mrp:null,existingId:"",serialized:false,photo:"",photoVerified:false,verified:false}]}};
+    let portalReferences=[];
     const p=await ctx.newPage();p.on("pageerror",e=>errors.push(e.message));
+    const scopedState=role==="staff"?{...state,products:state.products.map(({purchasePrice,...product})=>product),stockBatches:state.stockBatches.map(({purchasePrice,...batch})=>batch)}:state;
     // Fail-safe isolation: every non-local request is intercepted, no real database,
     // credential, provider, device registration or external notification can be touched.
     const fixtureRoute=async route=>{
@@ -77,15 +79,47 @@ try{
      if(u.pathname==="/auth/v1/user")return json(user(role));
      if(u.pathname==="/auth/v1/logout")return route.fulfill({status:204,headers});
      if(u.pathname==="/rest/v1/profiles")return json([profile(role,!disabled)]);
-     if(u.pathname==="/rest/v1/store_state")return json([{state,version:1,store_id:shop}]);
+     if(u.pathname==="/rest/v1/store_state")return json([{state:scopedState,version:1,store_id:shop}]);
      if(u.pathname.startsWith("/rest/v1/rpc/")){
       const name=u.pathname.split("/").pop();rpcCalls.push(name);
       if(name==="current_account_allowed"||name==="register_staff_session")return json(!disabled);
       if(name==="get_my_staff_access_policy")return json(policy);
+      if(name==="read_staff_work_records")return json({leave:[],payroll:[]});
       if(name==="get_own_pin_status")return json({hasPin,revision:hasPin?"fixture-r1":"fixture-r0",lockedUntil:null});
       if(name==="change_my_pin"){const b=req.postDataJSON();if(role!=="manager"||b?.p_new_pin!=="5826"||hasPin)return json({ok:false});hasPin=true;return json({ok:true,revision:"fixture-r1"});}
       if(name==="verify_own_pin")return json({ok:req.postDataJSON()?.p_pin==="5826",revision:"fixture-r1"});
-      if(name==="load_scoped_store_state")return json({state,version:1,storeId:shop});
+      if(name==="gst_portal_reference_register"){
+       if(role!=="manager")return json({message:"Owner only"},403);
+       const body=req.postDataJSON();
+       assert.equal(body.p_invoice,"QA-SPLIT-0001");
+       if (body.p_void_reason) {
+        portalReferences=portalReferences.map(entry=>entry.reference===body.p_reference?{...entry,voidedAt:"2026-12-10T06:30:00Z",voidReason:body.p_void_reason}:entry);
+       } else if (body.p_kind) {
+        assert.equal(body.p_kind,"e_way_bill");
+        assert.equal(body.p_reference,"100000000012");
+        assert.equal(body.p_acknowledgement,null);
+        portalReferences=[...portalReferences,{kind:body.p_kind,reference:body.p_reference,date:body.p_date,acknowledgement:null,voidedAt:null}];
+       }
+       return json({invoice:body.p_invoice,date:"2026-12-08",status:"Partial",total:49.75,references:portalReferences});
+      }
+      if(name==="reserve_invoice_number")return json("QA-SPLIT-0001");
+      if(name==="resolve_product_for_sale"){
+       const body=req.postDataJSON();
+       assert.equal(body.p_local_id,stockProbe.id);
+       assert.equal(body.p_cost_price,role==="staff"?0:stockProbe.purchasePrice);
+       return json(stockServerId);
+      }
+      if(name==="atomic_complete_split_sale"){
+       const body=req.postDataJSON();
+       assert.deepEqual(body.p_split_payments,{cash:10.25,upi:20.05,card:9.45,credit:10});
+       assert.equal(body.p_amount_paid,39.75);assert.equal(body.p_due_amount,10);
+       assert.equal(body.p_items[0].unit_price,49.75);assert.equal(body.p_items[0].product_id,stockServerId);
+       assert.equal(body.p_whatsapp_consent,false);
+       splitPosts++;
+       if(rejectSplit)return json({code:"P0001",message:"QA server rejected this sale"},400);
+       return json("77777777-7777-4777-8777-777777777777");
+      }
+      if(name==="load_scoped_store_state")return json({state:scopedState,version:1,storeId:shop});
       if(name==="touch_staff_last_active"||name==="touch_staff_offline_download")return json(null);
       if(name.includes("purchase_bill_review")){
        if(role!=="manager")return json({message:"Owner only"},403);
@@ -109,12 +143,13 @@ try{
       if(role!=="manager")return json({message:"Owner only"},403);
       if(!archiveBytes||!u.pathname.endsWith("/"+shop+"/"+billId+"/"+archiveHash))return json({message:"Original missing"},404);
       if(req.method()==="POST"){archiveUploads++;return json({Key:"purchase-bill-originals/"+shop+"/"+billId+"/"+archiveHash});}
-      if(req.method()==="GET"&&archiveUploads>0)return route.fulfill({status:200,headers:{...headers,"content-type":"image/png"},body:archiveBytes});
+      if(req.method()==="GET"&&archiveUploads>0)return route.fulfill({status:200,headers:{...headers,"content-type":archiveMime},body:archiveBytes});
       return json({message:"Original missing"},404);
      }
      if(u.pathname==="/functions/v1/ai-gateway/ocr-purchase-invoice"&&role==="manager"){
-      assert.equal(req.postDataJSON()?.image?.startsWith("data:image/png;base64,"),true);
-      return json({success:true,data:{supplier:"CI archive supplier",invoiceRef:"CI-ARCHIVE-2",invoiceDate:"2026-12-08",total:100,lines:[{name:"CI Screenshot Product",brand:"CI",category:"Cable",quantity:2,unitPrice:50,gstPercent:0,photoBox:{x:0.1,y:0.1,width:0.4,height:0.4}}]}});
+      cloudInvoiceScans++;
+      assert.equal(req.postDataJSON()?.image,"data:"+archiveMime+";base64,"+archiveBytes.toString("base64"));
+      return json({success:true,data:{supplier:"CI archive supplier",invoiceRef:archiveMime==="application/pdf"?"CI-PDF-3":"CI-ARCHIVE-2",invoiceDate:"2026-12-08",total:100,lines:[{name:"CI Screenshot Product",brand:"CI",category:"Cable",quantity:2,unitPrice:50,gstPercent:0,photoBox:{x:0.1,y:0.1,width:0.4,height:0.4}}]}});
      }
      if(u.pathname.startsWith("/functions/v1/"))return json({error:"External providers disabled in fixture"},503);
      unexpected.push(req.method()+" "+u.pathname);return json({error:"Unexpected fixture request"},503);
@@ -218,12 +253,84 @@ try{
      await line.waitFor({state:"detached"});
      results.push({platform,role,feature:"service cart with paise, increment/decrement and removal",status:"functional"});
      console.log("PASS actual platform service cart "+platform+"/"+role);
+     if(!mobile||shell==="mobile"){
+      await stockCard.getByRole("button",{name:"Add to Bill",exact:true}).click();
+      const productLine=p.locator(".cart-line").filter({hasText:stockProbe.name});
+      await productLine.getByRole("spinbutton",{name:"Unit price for "+stockProbe.name}).fill("49.75");
+      await p.locator("#pos-cart-section select").first().selectOption("Split Payment (Multi-Mode)");
+      for (const [name,value] of [["Cash amount","10.25"],["UPI amount","20.05"],["Card amount","9.44"],["Credit amount","10"]]) {
+       await p.getByRole("spinbutton",{name}).fill(value);
+      }
+      const checkout=p.getByRole("button",{name:/Complete Checkout & Print Bill/});
+      await checkout.click();
+      await p.getByText("Split payments must be non-negative and exactly match the bill total.",{exact:true}).waitFor();
+      assert.equal(await p.getByRole("heading",{name:"Customer Details for Invoice"}).count(),0);
+      assert.equal(splitPosts,0);
+      await p.getByRole("spinbutton",{name:"Card amount"}).fill("9.45");
+      await checkout.click();
+      await p.getByPlaceholder("Customer name",{exact:true}).fill("QA test customer");
+      await p.getByPlaceholder(/10-digit mobile/).fill("9000000000");
+      const submitInvoice=p.getByRole("button",{name:"Generate & Print Invoice"});
+      await submitInvoice.click();
+      await p.getByText(/QA server rejected this sale/).waitFor();
+      assert.equal(splitPosts,1);
+      assert.equal(await submitInvoice.count(),1,"A rejected checkout closed the editable invoice");
+      rejectSplit=false;
+      await submitInvoice.click();
+      await p.getByRole("button",{name:"Close invoice",exact:true}).waitFor();
+      assert.equal(splitPosts,2);
+      assert.equal(await p.getByText("QA-SPLIT-0001",{exact:true}).count()>0,true);
+      const invoice=p.locator("#print-area");
+      await invoice.getByText("UPI",{exact:true}).waitFor();
+      assert.match(await invoice.innerText(),/20\.05/);
+      assert.match(await invoice.innerText(),/9\.45/);
+      await p.evaluate(()=>{window.print=()=>{window.__qaPrintCount=(window.__qaPrintCount||0)+1;};});
+      const print=p.getByRole("button",{name:"Print Document",exact:true});
+      await print.click();
+      await print.click();
+      assert.equal(await p.evaluate(()=>window.__qaPrintCount),2);
+      assert.equal(splitPosts,2,"Reprinting posted a second sale");
+      await p.getByRole("button",{name:"Close invoice",exact:true}).click();
+      await productLine.waitFor({state:"detached"});
+      results.push({platform,role,feature:"split stock checkout with scoped FIFO, server rejection and official receipt",status:"functional"});
+      await p.keyboard.press("F9");
+      const galla=p.locator(".modal").filter({has:p.getByRole("heading",{name:/Daily Galla Closing —/})});
+      await galla.waitFor();
+      const saveClosing=galla.getByRole("button",{name:/Lock & Save Today's Galla Closing/});
+      const counts=galla.getByRole("spinbutton",{name:"Counted cash",exact:true});
+      const online=galla.getByRole("spinbutton",{name:"Actual online receipts",exact:true});
+      await counts.fill("10.251");
+      await online.fill("29.50");
+      assert.equal(await saveClosing.isDisabled(),true);
+      await counts.fill("10.26");
+      await galla.getByText(/Counted cash differs from expected cash/).waitFor();
+      assert.equal(await saveClosing.isDisabled(),true);
+      await galla.getByRole("checkbox",{name:/Save counted amounts with these exceptions/}).check();
+      assert.equal(await saveClosing.isDisabled(),true);
+      await galla.getByRole("textbox",{name:"Closing notes",exact:true}).fill("QA one paise cash variance");
+      assert.equal(await saveClosing.isEnabled(),true);
+      await saveClosing.click();
+      await galla.getByRole("button",{name:"Done",exact:true}).waitFor();
+      await galla.getByRole("button",{name:"Done",exact:true}).click();
+      results.push({platform,role,feature:"split receipt printing, galla paise validation and variance sign-off",status:"functional"});
+
+     }
+
 
      if(role==="staff"){
       await p.waitForFunction(()=>document.querySelector("#page")?.getAttribute("data-current-page")!=="loanTracker");
       if(mobile){
        const nav=p.getByRole("navigation",{name:"Primary navigation"});
        assert.deepEqual(await nav.getByRole("button").allTextContents(),["Sell","Add Stock","Stock","Alerts","Sales"]);
+       if(shell==="mobile"){
+        await p.getByRole("button",{name:"Open global tool search"}).click();
+        await p.getByRole("textbox",{name:"Find a tool"}).fill("Staff Attendance");
+        await p.locator('[data-command-key="staffAttendance"]').click();
+        await p.locator('#page[data-current-page="staffAttendance"]').waitFor();
+        await p.getByRole("heading",{name:"Leave and payroll",exact:true}).waitFor();
+        assert.equal(await p.getByRole("button",{name:"Save payroll draft"}).count(),0);
+        results.push({platform,role,feature:"granted staff attendance with fixed primary tabs",status:"functional"});
+       }
        for(const [label,key] of [["Sell","sell"],["Stock","products"],["Alerts","lowstock"],["Sales","salesToday"]]){
         await nav.getByRole("button",{name:label,exact:true}).click();await p.locator('#page[data-current-page="'+key+'"]').waitFor();
         if(key==="salesToday"){
@@ -315,8 +422,8 @@ try{
       // Actual image input and crop, with mocked OCR and private object API.
       const png=await p.evaluate(()=>{const c=document.createElement("canvas");c.width=120;c.height=120;const x=c.getContext("2d");x.fillStyle="#ffffff";x.fillRect(0,0,120,120);x.fillStyle="#003377";x.fillRect(12,12,48,48);return c.toDataURL("image/png").split(",")[1];});
       archiveBytes=Buffer.from(png,"base64");archiveHash=createHash("sha256").update(archiveBytes).digest("hex");
-      await review.getByLabel(/I am authorized to send this invoice image/).check();
-      await review.getByLabel("Upload purchase bill screenshot",{exact:true}).setInputFiles({name:"ci-original.png",mimeType:"image/png",buffer:archiveBytes});
+      await review.getByLabel(/I am authorized to send this invoice to/).check();
+      await review.getByLabel("Upload supplier invoice file",{exact:true}).setInputFiles({name:"ci-original.png",mimeType:"image/png",buffer:archiveBytes});
       await review.getByText("Original saved privately in cloud",{exact:true}).waitFor({timeout:30000});
       assert.equal(archiveUploads,1);assert.equal(bill.hash,archiveHash);assert.equal(bill.status,"needs_verification");assert.equal(bill.payload.lines[0].sellingPrice,null);assert.equal(bill.payload.lines[0].landedCost,null);assert.match(bill.payload.lines[0].photo,/^data:image\/jpeg;base64,/);assert.equal(billPosts,1);
       await review.getByRole("button",{name:"Close bill verification"}).click();await review.waitFor({state:"detached"});
@@ -325,6 +432,40 @@ try{
       await review.getByText("Original saved privately in cloud",{exact:true}).waitFor({timeout:30000});
       assert.equal(await review.getByRole("button",{name:"Verify & post purchase"}).isDisabled(),true);
       await review.getByRole("button",{name:"Close bill verification"}).click();await review.waitFor({state:"detached"});
+      const pdfPage=await ctx.newPage();
+      await pdfPage.setContent("<p>Supplier invoice page one</p><p style='break-before:page'>Invoice lines page two</p>");
+      archiveBytes=await pdfPage.pdf();await pdfPage.close();
+      archiveHash=createHash("sha256").update(archiveBytes).digest("hex");archiveMime="application/pdf";
+      await p.getByRole("button",{name:"Import purchase bill",exact:true}).click();
+      await review.getByLabel(/I am authorized to send this invoice to/).check();
+      await review.getByLabel("Upload supplier invoice file").setInputFiles({name:"supplier.pdf",mimeType:archiveMime,buffer:archiveBytes});
+      await review.getByText("Original saved privately in cloud",{exact:true}).waitFor();
+      assert.equal(archiveUploads,2);assert.equal(bill.hash,archiveHash);
+      assert.equal(bill.payload.invoiceRef,"CI-PDF-3");assert.equal(bill.payload.lines[0].photo,"");
+      assert.equal(billPosts,1);assert.equal(await review.getByRole("button",{name:"Verify & post purchase"}).isDisabled(),true);
+      await review.getByRole("button",{name:"Close bill verification"}).click();
+      await p.getByRole("button",{name:"Import purchase bill",exact:true}).click();
+      await review.getByRole("button",{name:/CI archive supplier.*CI-PDF-3/}).click();
+      await review.getByText("Original saved privately in cloud",{exact:true}).waitFor();
+      const downloadEvent=p.waitForEvent("download");
+      await review.getByRole("button",{name:"Download original"}).click();
+      const download=await downloadEvent;
+      assert.match(download.suggestedFilename(),/\.pdf$/);
+      assert.equal(createHash("sha256").update(readFileSync(await download.path())).digest("hex"),archiveHash);
+      await review.getByRole("button",{name:"Close bill verification"}).click();await review.waitFor({state:"detached"});
+      archiveBytes=readFileSync("scripts/fixtures/purchase-digital.pdf");
+      archiveHash=createHash("sha256").update(archiveBytes).digest("hex");
+      await p.getByRole("button",{name:"Import purchase bill",exact:true}).click();
+      await review.getByLabel("Read supplier PDF on this device",{exact:true}).setInputFiles({name:"device-supplier.pdf",mimeType:archiveMime,buffer:archiveBytes});
+      await review.getByText(/PDF read on this device · 6 items found/).waitFor({timeout:30000});
+      assert.equal(archiveUploads,3);assert.equal(cloudInvoiceScans,2);
+      assert.equal(bill.payload.invoiceRef,"INV-2026-0142");assert.equal(bill.payload.billTotal,17348.36);
+      assert.equal(bill.payload.lines.length,6);assert.equal(bill.payload.lines[0].printedRate,285);
+      assert.equal(bill.payload.lines[0].landedCost,null);assert.equal(billPosts,1);
+      assert.equal(await review.getByRole("button",{name:"Verify & post purchase"}).isDisabled(),true);
+      await review.getByRole("button",{name:"Close bill verification"}).click();await review.waitFor({state:"detached"});
+      results.push({platform,role,feature:"offline-pdf-reader-private-unverified-draft",status:"functional"});
+      results.push({platform,role,feature:"pdf-bill-ocr-archive-reopen-download",status:"functional"});
       results.push({platform,role,feature:"bill-image-upload-ocr-crop-private-archive-reopen",status:"functional"});
       console.log("PASS original screenshot input, OCR candidate crop, unverified prices and private archive reopen (mocked cloud)");
       results.push({platform,role,feature:"owner-purchase-review-save-and-post",status:"functional"});
@@ -338,6 +479,29 @@ try{
        await p.getByRole("textbox",{name:"Find a tool"}).fill(key);
        await p.locator('[data-command-key="'+key+'"]').click();
        await p.locator('#page[data-current-page="'+key+'"]').waitFor();
+       if(key==="dailyreview"&&(!mobile||shell==="mobile")){
+        await p.getByText("GST workbench · Owner review",{exact:true}).click();
+        await p.getByLabel("Confirmed invoice number",{exact:true}).fill("QA-SPLIT-0001");
+        await p.getByRole("button",{name:"Find invoice",exact:true}).click();
+        const registry=p.locator("section").filter({has:p.getByRole("heading",{name:"E-invoice and e-way bill references",exact:true})});
+        await registry.getByRole("combobox",{name:"Document type",exact:true}).selectOption("e_way_bill");
+        await registry.getByRole("textbox",{name:"E-way bill number",exact:true}).fill("100000000012");
+        await registry.getByLabel("Date issued on portal",{exact:true}).fill("2026-12-09");
+        const save=registry.getByRole("button",{name:"Save reference",exact:true});
+        assert.equal(await save.isDisabled(),true);
+        await registry.getByRole("checkbox",{name:"I matched the official document to this invoice.",exact:true}).check();
+        await save.click();
+        await registry.getByText("100000000012",{exact:true}).waitFor();
+        assert.equal(portalReferences.length,1);
+        await registry.getByRole("button",{name:"Withdraw recorded reference",exact:true}).click();
+        await registry.getByRole("textbox",{name:"Reason for withdrawal",exact:true}).fill("Wrong portal document");
+        await registry.getByRole("button",{name:"Confirm withdrawal",exact:true}).click();
+        await registry.getByText(/Withdrawn from register/).waitFor();
+        assert.equal(portalReferences[0].voidReason,"Wrong portal document");
+        if(mobile)await checkMobileLayout(p,"owner-portal-reference-register");
+        await p.getByText("GST workbench · Owner review",{exact:true}).click();
+        results.push({platform,role,feature:"record and withdraw official document references",status:"functional"});
+       }
        const geom=await p.evaluate(()=>({w:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,text:document.querySelector("#page").innerText.trim().length}));
        assert(geom.text>0&&geom.scroll<=geom.w+1,"Broken platform route "+platform+"/"+key+" "+JSON.stringify(geom));
        if(mobile)await checkMobileLayout(p,"manager-"+key);

@@ -1,6 +1,8 @@
+import {checkoutAcknowledgement,requireReceiptReference} from "../utils/saleConfirmation";
 import { supabase, getCurrentProfile } from "./supabaseClient";
-import type { Database } from "../types";
+import type { Database,Sale,SaleItem } from "../types";
 import {collectCatalogRows,stockMapFromRows} from "../utils/liveCatalogPagination";
+import {verifyCheckpoint} from "../utils/encryptedBackup";
 import { sqliteEnqueue, sqliteList, sqliteRemove, sqliteReplace,sqliteTransaction } from "./localSqlite";
 import {sameState} from "./syncMerge";
 import {createSyncWake,emitSyncEvent,QUEUE_WAKE,QUEUE_CHANGED} from "./syncWake";
@@ -364,10 +366,10 @@ export async function setProductReviewStatus(storeId: string, productId: string,
  * alongside the blob (which still holds settings/whatever hasn't been
  * migrated) so a downloaded backup is actually complete.
  */
-export async function fetchFullBackup(storeId:string,_blobState:Database):Promise<Record<string,unknown>>{
-  const {data,error}=await supabase.rpc("export_shop_checkpoint");
-  if(error)throw error;
-  if(!data?.payload||data.storeId!==storeId||!data.sha256)throw new Error("Verified shop backup unavailable");
+export async function fetchFullBackup(storeId:string):Promise<Record<string,unknown>>{
+  const {data,error}=await supabase.rpc("export_shop_checkpoint_for_recovery");
+  if(error||data?.format!=="dsmdh-business-v2")throw Error("Verified shop backup unavailable.");
+  await verifyCheckpoint(data,storeId);
   return data;
 }
 
@@ -430,6 +432,24 @@ async function readOfflineQueueScope(): Promise<{ storeId: string; profileId: st
   } catch { return null; }
 }
 
+// This operation is bound to the already verified caller's account before
+// awaiting disk I/O, rather than resolving a potentially changed login later.
+export async function enqueueScopedCheckout(scope:{profileId:string;storeId:string},operation:"sale"|"customer",payload:unknown,operationId:string){
+ const {profileId,storeId}=scope;
+ if(!profileId||!storeId||!operationId)throw Error("Verified checkout account required.");
+ await sqliteEnqueue(operation,operation==="sale"?"sales":"customers",{operationId,deviceId,payload,scope:{profileId,storeId}},operationId);
+ emitSyncEvent(QUEUE_CHANGED);
+ emitSyncEvent(QUEUE_WAKE);
+}
+export async function enqueueScopedCustomerPayment(scope:{profileId:string;storeId:string},payment:{customerId:string;customerName:string;customerPhone:string;amount:number;method:string;note:string},operationId:string){
+ if(!scope.profileId||!scope.storeId||!operationId)throw Error("Verified account required for payment.");
+ await sqliteEnqueue("customer","customer_payments",{operationId,deviceId,payload:{kind:"payment",payment},scope:{storeId:scope.storeId,profileId:scope.profileId}},operationId);
+}
+export async function enqueueScopedSupplierPayment(scope:{profileId:string;storeId:string},payment:{supplierId:string;supplierName:string;amount:number;method:string;invoiceRef?:string;notes?:string},operationId:string){
+ if(!scope.profileId||!scope.storeId||!operationId)throw Error("Verified account required for payment.");
+ await sqliteEnqueue("supplier","supplier_transactions",{operationId,deviceId,payload:{kind:"payment",payment},scope:{storeId:scope.storeId,profileId:scope.profileId}},operationId);
+}
+export function wakeScopedPaymentQueue(){emitSyncEvent(QUEUE_CHANGED);emitSyncEvent(QUEUE_WAKE);}
 export async function queueOfflineOperation(
   operation: SyncOperation | string,
   entity: string,
@@ -485,6 +505,59 @@ async function removeMatchingLocal(operationId:string,scope:QueueScope){
   try{const e=JSON.parse(String(local[3]));if(e.scope?.storeId===scope.store_id&&e.scope?.profileId===scope.id&&e.deviceId===deviceId&&e.operationId===operationId){await sqliteRemove(operationId);emitSyncEvent(QUEUE_CHANGED);}}catch(e){console.warn("Local queue cleanup deferred",e);}
 }
 
+type CheckoutLine = Pick<SaleItem,"productId"|"qty"|"price"|"name"|"category"|"warrantyEnabled"|"warrantyMonths"|"warrantyStart"|"warrantyEnd"|"selectedImeis"|"isGift"|"isService"|"customQuote"|"purchasePrice"> & {
+  sku?:string | null;
+  brand?:string | null;
+  minStock?:number;
+  costPrice?:number | null;
+  stockAtSale?:number;
+};
+
+// The split-sale idempotency check compares the entire line payload. Use the
+// same defaults when the counter first sends it and when the queue retries it.
+export async function resolveCheckoutLine(storeId: string, item: CheckoutLine) {
+  if (item.isService === true) return {
+    product_id:null, is_service:true, service_name:item.name, service_category:item.category,
+    service_note:item.customQuote ?? null, quantity:item.qty, unit_price:item.price,
+  };
+
+  const resolution = await supabase.rpc("resolve_product_for_sale", {
+    p_store_id:storeId, p_local_id:String(item.productId), p_sku:item.sku ?? null,
+    p_model:item.name ?? null, p_brand:item.brand ?? null, p_category:item.category ?? null,
+    p_cost_price:item.costPrice ?? item.purchasePrice ?? 0, p_selling_price:item.price,
+    p_stock_qty:item.stockAtSale ?? 0, p_min_stock:item.minStock ?? 0,
+  });
+  return {
+    product_id:checkoutAcknowledgement(resolution), quantity:item.qty, unit_price:item.price,
+    selected_imeis:Array.isArray(item.selectedImeis) ? item.selectedImeis : [],
+    is_gift:item.isGift ?? false, warranty_enabled:item.warrantyEnabled,
+    warranty_months:item.warrantyMonths, warranty_start:item.warrantyStart ?? null,
+    warranty_end:item.warrantyEnd ?? null,
+  };
+}
+
+type SaleRequest = {
+  p_store_id:string; p_invoice_no:string; p_customer_name:string|null; p_customer_phone:string|null;
+  p_payment_method:string; p_discount:number; p_tax:number; p_idempotency_key:string; p_items:unknown[];
+};
+type PaymentReceipt = {
+  paid:number; due:number; financeLoan:number|null; financeNet:number|null;
+  consent:boolean; split?:Sale["splitPayments"];
+};
+
+// The initial submission and a replay use the same payment contract.
+export function submitSale(request:SaleRequest,payment:PaymentReceipt|null){
+  if(!payment)return supabase.rpc("atomic_complete_sale",request);
+  const args={...request,p_amount_paid:payment.paid,p_due_amount:payment.due};
+  if(payment.split)return supabase.rpc("atomic_complete_split_sale",{
+    ...args,p_payment_method:"Split Payment",p_split_payments:payment.split,p_whatsapp_consent:payment.consent
+  });
+  return supabase.rpc(payment.consent?"atomic_complete_sale_v3":"atomic_complete_sale_v2",{
+    ...args,p_finance_loan_amount:payment.financeLoan,p_finance_net_receivable:payment.financeNet,
+    ...(payment.consent?{p_whatsapp_consent:true}:{})
+  });
+}
+
 async function processOperation(row: any, storeId: string) {
   const type = String(row.operation_type || row.operation || "");
   const payload: any = row.payload || {};
@@ -505,33 +578,13 @@ async function processOperation(row: any, storeId: string) {
         p_idempotency_key: row.operation_id,
       });
       if (reserveError) throw reserveError;
-      invoiceNo = String(reserved);
+      invoiceNo = requireReceiptReference(reserved);
     }
 
-    // Locally-created products only ever have a client id (e.g. "p_<uuid>"),
-    // never a row in public.products — resolve (find-or-create) the real
-    // product id before replaying the sale, or it fails permanently with an
-    // invalid-uuid error (see resolve_product_for_sale()).
-    const resolvedItems = await Promise.all((sale.items || []).map(async (item: any) => {
-      if(item.isService===true)return {product_id:null,is_service:true,service_name:item.name,service_category:item.category,service_note:item.customQuote??null,quantity:item.qty,unit_price:item.price};
-      const { data: realId, error: resolveError } = await supabase.rpc("resolve_product_for_sale", {
-        p_store_id: storeId,
-        p_local_id: String(item.productId),
-        p_sku: item.sku ?? null,
-        p_model: item.name ?? null,
-        p_brand: item.brand ?? null,
-        p_category: item.category ?? null,
-        p_cost_price: item.costPrice ?? item.purchasePrice ?? 0,
-        p_selling_price: item.price,
-        p_stock_qty: item.stockAtSale ?? 0,
-        p_min_stock: item.minStock ?? 0,
-      });
-      if (resolveError) throw resolveError;
-      return { product_id: realId, quantity: item.qty, unit_price: item.price, ...(Array.isArray(item.selectedImeis)?{selected_imeis:item.selectedImeis}:{}), is_gift: item.isGift ?? false, warranty_enabled: item.warrantyEnabled ?? false, warranty_months: item.warrantyMonths ?? null, warranty_start: item.warrantyStart ?? null, warranty_end: item.warrantyEnd ?? null };
-    }));
+    const resolvedItems = await Promise.all((sale.items || []).map((item: CheckoutLine) => resolveCheckoutLine(storeId,item)));
 
     const hasPaymentDetails = typeof sale.amountPaid === "number" && Number.isFinite(sale.amountPaid) && typeof sale.dueAmount === "number" && Number.isFinite(sale.dueAmount);
-    const { data: saleId, error } = await supabase.rpc(hasPaymentDetails ? sale.whatsappConsent===true?"atomic_complete_sale_v3":"atomic_complete_sale_v2" : "atomic_complete_sale", {
+    const { data: saleId, error } = await submitSale({
       p_store_id: storeId,
       p_invoice_no: invoiceNo,
       p_customer_name: sale.customer?.name || null,
@@ -541,9 +594,12 @@ async function processOperation(row: any, storeId: string) {
       p_tax: Number(sale.taxAmount || 0),
       p_idempotency_key: row.operation_id,
       p_items: resolvedItems,
-      ...(hasPaymentDetails ? { p_amount_paid: sale.amountPaid, p_due_amount: sale.dueAmount, p_finance_loan_amount: sale.financeLoanAmount ?? null, p_finance_net_receivable: sale.financeNetReceivable ?? null, ...(sale.whatsappConsent===true?{p_whatsapp_consent:true}:{}) } : {}),
-    });
+    },hasPaymentDetails ? {
+      paid:sale.amountPaid,due:sale.dueAmount,financeLoan:sale.financeLoanAmount??null,
+      financeNet:sale.financeNetReceivable??null,consent:sale.whatsappConsent===true,split:sale.splitPayments
+    }:null);
     if (error) throw error;
+    requireReceiptReference(saleId);
     if(sale.whatsappConsent===true&&hasPaymentDetails)void supabase.functions.invoke("whatsapp-invoice-worker",{body:{trigger:"offline-replay"}}).catch(()=>{});
     return { serverId: saleId, invoiceNo };
   }

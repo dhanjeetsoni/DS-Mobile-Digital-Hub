@@ -61,9 +61,12 @@ pub fn run() {
         use tauri::Manager;
         builder = builder
             .plugin(
-                tauri::plugin::Builder::new("counter-printer")
+                tauri::plugin::Builder::<_, ()>::new("counter-printer")
                     .setup(|app, api| {
-                        let handle = api.register_android_plugin("app.jaiambey.printer", "CounterPrinterPlugin")?;
+                        let handle = api.register_android_plugin(
+                            "app.jaiambey.printer",
+                            "CounterPrinterPlugin",
+                        )?;
                         app.manage(CounterPrinter(handle));
                         Ok(())
                     })

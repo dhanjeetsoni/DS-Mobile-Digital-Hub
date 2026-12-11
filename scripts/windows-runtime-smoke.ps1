@@ -83,7 +83,15 @@ try{
   $previousHash=(Get-FileHash -LiteralPath $previousExe -Algorithm SHA256).Hash
   $proc=Start-Process $previousExe -PassThru
   Wait-Native "Owner Confidential Area" "previous-selection"
-  Stop-Process -Id $proc.Id -Force
+  $appData=Join-Path $env:LOCALAPPDATA "com.dsmobile.digitalhub"
+  $profile=Join-Path $appData "EBWebView\Default"
+  $registrations=Join-Path $profile "Service Worker\Database"
+  $legacyWorker=!(Test-Path (Join-Path $appData "embedded-service-worker-v1"))
+  if($legacyWorker){
+   for($i=0;$i -lt 10 -and !(Test-Path $registrations);$i++){Start-Sleep -Seconds 1}
+   if(!(Test-Path $registrations)){throw "Previous install did not create a service worker registration database"}
+  }
+  if(!$proc.CloseMainWindow()){throw "Could not close the previous Windows app"}
   if(!$proc.WaitForExit(15000)){throw "Previous Windows app did not exit"}
   $proc=$null
  }
@@ -96,6 +104,9 @@ try{
  }
  $proc=Start-Process $exe -PassThru
  Wait-Native "Owner Confidential Area.*Login \(ID / Password\)|Login \(ID / Password\).*Owner Confidential Area" "selection"
+ if($upgrade -and $legacyWorker -and !(Test-Path "$registrations.before-embedded-v1")){
+  throw "The upgraded app did not migrate the old WebView2 registration database"
+ }
  Invoke-NativeButton "^Login \(ID / Password\)"
  Wait-Native "Android Access Area.*Login ID.*Password" "credentials"
  Invoke-NativeButton "^Login$"

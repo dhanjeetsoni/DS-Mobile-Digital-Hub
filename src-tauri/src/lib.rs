@@ -3,6 +3,31 @@
 // through the tauri::mobile_entry_point macro; the Windows desktop binary
 // (main.rs) calls the same run() function directly. Keeping the app setup
 // in one place means the Windows and Android builds never drift apart.
+#[cfg(target_os = "windows")]
+fn migrate_embedded_worker(identifier: &str) -> std::io::Result<()> {
+    use std::{fs, path::PathBuf};
+
+    let Some(local_data) = std::env::var_os("LOCALAPPDATA") else {
+        return Ok(());
+    };
+    let app_data = PathBuf::from(local_data).join(identifier);
+    let marker = app_data.join("embedded-service-worker-v1");
+    if marker.is_file() {
+        return Ok(());
+    }
+
+    // The old worker intercepted the embedded page before it could load the
+    // new assets. Quarantine only its registrations before opening WebView2.
+    let worker = app_data.join("EBWebView").join("Default").join("Service Worker");
+    let registrations = worker.join("Database");
+    let previous = worker.join("Database.before-embedded-v1");
+    if registrations.is_dir() && !previous.exists() {
+        fs::rename(registrations, previous)?;
+    }
+    fs::create_dir_all(app_data)?;
+    fs::write(marker, b"1\n")
+}
+
 #[cfg(target_os = "android")]
 struct CounterPrinter(tauri::plugin::PluginHandle<tauri::Wry>);
 
@@ -75,7 +100,12 @@ pub fn run() {
             .invoke_handler(tauri::generate_handler![print_android_receipt]);
     }
 
+    let context = tauri::generate_context!();
+    #[cfg(target_os = "windows")]
+    if let Err(error) = migrate_embedded_worker(&context.config().identifier) {
+        eprintln!("Could not migrate embedded WebView2 service worker registrations: {error}");
+    }
     builder
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running DS Mobile & Digital Hub");
 }

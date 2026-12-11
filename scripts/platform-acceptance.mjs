@@ -10,7 +10,7 @@ const navSource=readFileSync("src/components/Sidebar.tsx","utf8");
 const modules=[...navSource.matchAll(/\{\s*key:\s*"([^"]+)",\s*label:\s*"([^"]+)"/g)].map(m=>m[1]);
 mkdirSync("visual-review/platforms",{recursive:true});
 const stockProbe={id:"ci-stock-local",sku:"CI-STOCK-SYNC",name:"CI Stock Sync Probe",brand:"CI",category:"Chargers & Cables",stock:10,minStock:1,purchasePrice:5,sellingPrice:20,pendingCost:false,photo:"",compatibleModels:[],units:[],warrantyEnabled:false,warrantyMonths:0,requireCustomerDetails:false,createdAt:"2026-01-01",updatedAt:"2026-01-01"};
-const state={products:[stockProbe],settings:{shopName:"CI Synthetic Shop",setupWizardDismissed:true}};
+const state={products:[stockProbe],stockBatches:[{id:"ci-lot",productId:stockProbe.id,qty:10,remainingQty:10,purchasePrice:5,date:"2026-01-01",createdAt:"2026-01-01T00:00:00Z"}],settings:{shopName:"CI Synthetic Shop",setupWizardDismissed:true}};
 const stockServerId="44444444-4444-4444-8444-444444444444";
 const token=role=>["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",Buffer.from(JSON.stringify({sub:ids[role],aud:"authenticated",role:"authenticated",exp:Math.floor(Date.now()/1000)+3600})).toString("base64url"),"ci-only-signature"].join(".");
 const user=role=>({id:ids[role],aud:"authenticated",role:"authenticated",email:role+"@staff.dsmdh.internal",app_metadata:{provider:"email",providers:["email"]},user_metadata:{},created_at:"2026-01-01T00:00:00Z"});
@@ -60,6 +60,7 @@ try{
     let signInCount=0,hasPin=false,disabled=false,serverStock=10,stockReadFailed=false,stockReadCount=0;const unexpected=[],errors=[],rpcCalls=[];let billPosts=0,billSaves=0,archiveUploads=0,splitPosts=0,rejectSplit=true;let archiveMime="image/png";let archiveBytes=null;let archiveHash="";const billId="55555555-5555-4555-8555-555555555555";let bill={id:billId,hash:"a".repeat(64),revision:1,status:"needs_verification",payload:{supplier:"CI supplier",invoiceRef:"CI-IMPORT-1",invoiceDate:"2026-12-08",billTotal:100,payment:"",reviewed:false,lines:[{id:"ci-line",name:"CI Imported Cable",brand:"CI",category:"Cable",quantity:2,printedRate:50,gstPercent:0,landedCost:null,sellingPrice:null,confidentialPrice:null,mrp:null,existingId:"",serialized:false,photo:"",photoVerified:false,verified:false}]}};
     let portalReferences=[];
     const p=await ctx.newPage();p.on("pageerror",e=>errors.push(e.message));
+    const scopedState=role==="staff"?{...state,products:state.products.map(({purchasePrice,...product})=>product),stockBatches:state.stockBatches.map(({purchasePrice,...batch})=>batch)}:state;
     // Fail-safe isolation: every non-local request is intercepted, no real database,
     // credential, provider, device registration or external notification can be touched.
     const fixtureRoute=async route=>{
@@ -78,7 +79,7 @@ try{
      if(u.pathname==="/auth/v1/user")return json(user(role));
      if(u.pathname==="/auth/v1/logout")return route.fulfill({status:204,headers});
      if(u.pathname==="/rest/v1/profiles")return json([profile(role,!disabled)]);
-     if(u.pathname==="/rest/v1/store_state")return json([{state,version:1,store_id:shop}]);
+     if(u.pathname==="/rest/v1/store_state")return json([{state:scopedState,version:1,store_id:shop}]);
      if(u.pathname.startsWith("/rest/v1/rpc/")){
       const name=u.pathname.split("/").pop();rpcCalls.push(name);
       if(name==="current_account_allowed"||name==="register_staff_session")return json(!disabled);
@@ -101,17 +102,23 @@ try{
        return json({invoice:body.p_invoice,date:"2026-12-08",status:"Partial",total:49.75,references:portalReferences});
       }
       if(name==="reserve_invoice_number")return json("QA-SPLIT-0001");
+      if(name==="resolve_product_for_sale"){
+       const body=req.postDataJSON();
+       assert.equal(body.p_local_id,stockProbe.id);
+       assert.equal(body.p_cost_price,role==="staff"?0:stockProbe.purchasePrice);
+       return json(stockServerId);
+      }
       if(name==="atomic_complete_split_sale"){
        const body=req.postDataJSON();
        assert.deepEqual(body.p_split_payments,{cash:10.25,upi:20.05,card:9.45,credit:10});
        assert.equal(body.p_amount_paid,39.75);assert.equal(body.p_due_amount,10);
-       assert.equal(body.p_items[0].unit_price,49.75);assert.equal(body.p_items[0].is_service,true);
+       assert.equal(body.p_items[0].unit_price,49.75);assert.equal(body.p_items[0].product_id,stockServerId);
        assert.equal(body.p_whatsapp_consent,false);
        splitPosts++;
        if(rejectSplit)return json({code:"P0001",message:"QA server rejected this sale"},400);
        return json("77777777-7777-4777-8777-777777777777");
       }
-      if(name==="load_scoped_store_state")return json({state,version:1,storeId:shop});
+      if(name==="load_scoped_store_state")return json({state:scopedState,version:1,storeId:shop});
       if(name==="touch_staff_last_active"||name==="touch_staff_offline_download")return json(null);
       if(name.includes("purchase_bill_review")){
        if(role!=="manager")return json({message:"Owner only"},403);
@@ -245,11 +252,9 @@ try{
      results.push({platform,role,feature:"service cart with paise, increment/decrement and removal",status:"functional"});
      console.log("PASS actual platform service cart "+platform+"/"+role);
      if(!mobile||shell==="mobile"){
-      await p.getByRole("button",{name:"+ Custom Service",exact:true}).click();
-      await service.getByRole("textbox",{name:/Service \/ Job Title/}).fill("CI platform service");
-      await service.getByLabel("Customer Charge (₹) *",{exact:true}).fill("49.75");
-      await service.getByRole("button",{name:/Add to Cart/}).click();
-      await line.waitFor();
+      await stockCard.getByRole("button",{name:"Add to Bill",exact:true}).click();
+      const productLine=p.locator(".cart-line").filter({hasText:stockProbe.name});
+      await productLine.getByRole("spinbutton",{name:"Unit price for "+stockProbe.name}).fill("49.75");
       await p.locator("#pos-cart-section select").first().selectOption("Split Payment (Multi-Mode)");
       for (const [name,value] of [["Cash amount","10.25"],["UPI amount","20.05"],["Card amount","9.44"],["Credit amount","10"]]) {
        await p.getByRole("spinbutton",{name}).fill(value);
@@ -284,8 +289,8 @@ try{
       assert.equal(await p.evaluate(()=>window.__qaPrintCount),2);
       assert.equal(splitPosts,2,"Reprinting posted a second sale");
       await p.getByRole("button",{name:"Close invoice",exact:true}).click();
-      await line.waitFor({state:"detached"});
-      results.push({platform,role,feature:"split POS with paise, server rejection and official receipt",status:"functional"});
+      await productLine.waitFor({state:"detached"});
+      results.push({platform,role,feature:"split stock checkout with scoped FIFO, server rejection and official receipt",status:"functional"});
       await p.keyboard.press("F9");
       const galla=p.locator(".modal").filter({has:p.getByRole("heading",{name:/Daily Galla Closing —/})});
       await galla.waitFor();

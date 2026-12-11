@@ -16,7 +16,7 @@ import {
   MobileFinanceDetails,
 } from "./types";
 import { inr, round2, numberToWordsIndian, computeSaleTotals, computeDiscountPercent } from "./utils/indianCurrency";
-import { uid, todayStr, nowTimeStr, genSku, backfillMissingSkus, addStockBatch, consumeFIFO, fifoCostTotal, getAvailableStock } from "./utils/fifoEngine";
+import { uid, todayStr, nowTimeStr, genSku, backfillMissingSkus, addStockBatch, consumeFIFO, consumeFifoStock, fifoCostTotal, getAvailableStock } from "./utils/fifoEngine";
 import { createNaturalMatcher } from "./utils/naturalSearch";
 import { recentCounterProducts } from "./utils/quickCounter";
 import {favoriteRows} from "./utils/scopedFavorites";
@@ -2360,14 +2360,19 @@ export default function App() {
     try {
       saleItems = cart.map((item) => {
       const prod = workingDb.products.find((p) => p.id === item.productId);
-      let consumed: any[] = [];
+      const quantitiesOnly = !!prod && cloudProfile?.role === "staff";
+      let consumed: ReturnType<typeof consumeFIFO> = [];
       let costTotal = (item.purchasePrice || 0) * item.qty;
       let avgCost = item.purchasePrice || 0;
 
       if (prod) {
-        consumed = consumeFIFO(workingDb, prod.id, item.qty);
-        costTotal = fifoCostTotal(consumed);
-        avgCost = item.qty > 0 ? round2(costTotal / item.qty) : 0;
+        if (quantitiesOnly) {
+          consumeFifoStock(workingDb, prod.id, item.qty);
+        } else {
+          consumed = consumeFIFO(workingDb, prod.id, item.qty);
+          costTotal = fifoCostTotal(consumed);
+          avgCost = round2(costTotal / item.qty);
+        }
         prod.stock -= item.qty;
 
         // Mark assigned IMEIs as sold
@@ -2405,9 +2410,7 @@ export default function App() {
         category: item.category,
         qty: item.qty,
         price: item.price,
-        purchasePrice: avgCost,
-        cost: costTotal,
-        batchConsumption: consumed,
+        ...(!quantitiesOnly ? { purchasePrice: avgCost, cost: costTotal, batchConsumption: consumed } : {}),
         warrantyEnabled: item.warrantyEnabled,
         warrantyMonths: item.warrantyMonths,
         warrantyStart,
@@ -2427,7 +2430,7 @@ export default function App() {
         sku: prod?.sku ?? null,
         brand: prod?.brand ?? null,
         minStock: prod?.minStock ?? 0,
-        costPrice: prod?.purchasePrice ?? avgCost,
+        costPrice: quantitiesOnly ? undefined : prod?.purchasePrice ?? avgCost,
         stockAtSale: prod ? prod.stock + item.qty : item.qty,
         stockAfterSale:prod?saleCaps[prod.id]:undefined,
       };

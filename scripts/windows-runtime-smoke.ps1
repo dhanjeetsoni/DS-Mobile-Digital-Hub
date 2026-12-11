@@ -100,7 +100,23 @@ await new Promise(resolve=>setTimeout(resolve,7000));
 console.log(JSON.stringify({afterBypass:await inspect()}));
 socket.close();
 '@
- $js | node --input-type=module - 2>&1 | Set-Content (Join-Path $OutputDirectory "boot-diagnostics.txt")
+ $file=Join-Path $OutputDirectory "boot-diagnostics.txt"
+ $oldPreference=$ErrorActionPreference
+ $ErrorActionPreference="Continue"
+ try{$js | node --input-type=module - 2>&1 | Out-String | Set-Content $file}finally{$ErrorActionPreference=$oldPreference}
+}
+function Trace-ServiceWorkerRecovery {
+ $profile=Join-Path $env:LOCALAPPDATA "com.dsmobile.digitalhub"
+ $records=Join-Path $OutputDirectory "service-worker-recovery.txt"
+ Get-ChildItem $profile -Directory -Recurse -ErrorAction SilentlyContinue | Where-Object {$_.Name -in @('Service Worker','Database','CacheStorage','IndexedDB','Local Storage')} | Select-Object -ExpandProperty FullName | Set-Content $records
+ $database=@(Get-ChildItem $profile -Directory -Recurse -Filter "Database" -ErrorAction SilentlyContinue | Where-Object {$_.Parent.Name -eq 'Service Worker'})
+ if($database.Count -ne 1){"Expected one service worker database, found $($database.Count)" | Add-Content $records; return}
+ if(!$script:proc.CloseMainWindow() -or !$script:proc.WaitForExit(15000)){"Could not close upgrade application" | Add-Content $records; return}
+ Start-Sleep -Seconds 3
+ Rename-Item -LiteralPath $database[0].FullName -NewName "Database.qa-preserved"
+ $script:proc=Start-Process $script:exe -PassThru
+ try{Wait-Native "Owner Confidential Area" "after-service-worker-recovery"; "Login appeared with only service worker registrations quarantined" | Add-Content $records}
+ catch{"Login still failed after isolating service worker registrations" | Add-Content $records}
 }
 try{
  if($PreviousArtifactRoot){
@@ -126,7 +142,12 @@ try{
   $upgrade=$true
  }
  $proc=Start-Process $exe -PassThru
- try{Wait-Native "Owner Confidential Area.*Login \(ID / Password\)|Login \(ID / Password\).*Owner Confidential Area" "selection"}catch{Capture-WebViewStartup;throw}
+ try{Wait-Native "Owner Confidential Area.*Login \(ID / Password\)|Login \(ID / Password\).*Owner Confidential Area" "selection"}catch{
+  $upgradeError=$_
+  Capture-WebViewStartup
+  if($previous){Trace-ServiceWorkerRecovery}
+  throw $upgradeError
+ }
  Invoke-NativeButton "^Login \(ID / Password\)"
  Wait-Native "Android Access Area.*Login ID.*Password" "credentials"
  Invoke-NativeButton "^Login$"

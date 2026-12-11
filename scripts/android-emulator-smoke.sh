@@ -24,6 +24,9 @@ source scripts/android-device-ready.sh
 android_device_ready "$out"
 
 baseline="${4:-}"
+package_field() {
+  adb shell dumpsys package "$package" | tr -d '\r' | sed -nE "s/^[[:space:]]*$1=(.*)$/\\1/p" | head -n1
+}
 if [ -n "$baseline" ]; then
   old="$(find "$baseline" -type f -name '*universal*.apk' | sort | head -n1)"
   test -n "$old"
@@ -31,16 +34,25 @@ if [ -n "$baseline" ]; then
   grep -q Success "$out/baseline-install.txt"
   oldcode="$(adb shell dumpsys package "$package" | sed -nE 's/^[[:space:]]*versionCode=([0-9]+).*/\1/p' | head -n1)"
   [[ "$oldcode" =~ ^[0-9]+$ ]]
+  first_install="$(package_field firstInstallTime)"
+  test -n "$first_install"
+  prior_activity="$(adb shell cmd package resolve-activity --brief "$package" | tr -d '\r' | tail -n1)"
+  [[ "$prior_activity" == "$package/"* ]]
+  adb shell am start -W -n "$prior_activity" | tee "$out/baseline-launch.txt"
+  grep -q 'Status: ok' "$out/baseline-launch.txt"
+  adb shell am force-stop "$package"
 fi
 adb install -r "$apk" | tee "$out/install.txt"
 grep -q 'Success' "$out/install.txt"
 if [ -n "$baseline" ]; then
   newcode="$(adb shell dumpsys package "$package" | sed -nE 's/^[[:space:]]*versionCode=([0-9]+).*/\1/p' | head -n1)"
   [[ "$newcode" =~ ^[0-9]+$ ]] && test "$newcode" -gt "$oldcode"
-  printf '{"samePackageUpgrade":true,"previousVersionCode":%s,"newVersionCode":%s,"scope":"OS install over signed prior APK; not OTA provider verification"}\n' "$oldcode" "$newcode" > "$out/upgrade-verification.json"
+  test "$(package_field firstInstallTime)" = "$first_install"
+  printf '{"samePackageUpgrade":true,"previousVersionCode":%s,"newVersionCode":%s,"firstInstallTimeRetained":true,"startedPreviousApp":true}\n' "$oldcode" "$newcode" > "$out/upgrade-verification.json"
+else
+  adb shell pm clear "$package" | tee "$out/clear.txt"
+  grep -q 'Success' "$out/clear.txt"
 fi
-adb shell pm clear "$package" | tee "$out/clear.txt"
-grep -q 'Success' "$out/clear.txt"
 adb logcat -c
 activity="$(adb shell cmd package resolve-activity --brief "$package" | tr -d '\r' | tail -n1)"
 if [[ "$activity" != "$package/"* ]]; then echo "Launcher activity not resolved: $activity"; exit 1; fi

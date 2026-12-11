@@ -1,25 +1,39 @@
-param([Parameter(Mandatory=$true)][string]$ArtifactRoot,[Parameter(Mandatory=$true)][string]$OutputDirectory)
+param(
+ [Parameter(Mandatory=$true)][string]$ArtifactRoot,
+ [Parameter(Mandatory=$true)][string]$OutputDirectory,
+ [string]$PreviousArtifactRoot,
+ [string]$PreviousSource
+)
 $ErrorActionPreference="Stop"
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
-$installer=@(Get-ChildItem $ArtifactRoot -Recurse -Filter "*setup.exe" -File)
-if($installer.Count -ne 1){throw "Exactly one NSIS installer required"}
-$report=@(Get-ChildItem $ArtifactRoot -Recurse -Filter "windows-verification.json" -File)
-if($report.Count -ne 1){throw "Build report unavailable"}
-$entries=ConvertFrom-Json -InputObject (Get-Content $report[0].FullName -Raw)
-$expected=@(foreach($entry in $entries){if($entry.file -eq $installer[0].Name){$entry}})
-if($expected.Count -ne 1){throw "Build report does not identify exactly one matching installer"}
-$actualHash=(Get-FileHash -LiteralPath $installer[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-if($actualHash -ne [string]$expected[0].sha256){throw "Installer SHA-256 mismatch: $actualHash versus $($expected[0].sha256)"}
-$install=Start-Process -FilePath $installer[0].FullName -ArgumentList "/S" -Wait -PassThru
-if($install.ExitCode -ne 0){throw "Silent installation failed: $($install.ExitCode)"}
-$roots=@("$env:ProgramFiles\DS Mobile & Digital Hub","${env:ProgramFiles(x86)}\DS Mobile & Digital Hub","$env:LOCALAPPDATA\DS Mobile & Digital Hub")
-$exe=@(foreach($root in $roots){if(Test-Path $root){Get-ChildItem $root -Recurse -File -Filter "ds_mobile_digital_hub.exe"}})
-if($exe.Count -ne 1){throw "Installed application executable not found"}
+function Get-VerifiedInstaller([string]$Root){
+ $installer=@(Get-ChildItem $Root -Recurse -Filter "*setup.exe" -File)
+ if($installer.Count -ne 1){throw "Exactly one NSIS installer required"}
+ $report=@(Get-ChildItem $Root -Recurse -Filter "windows-verification.json" -File)
+ if($report.Count -ne 1){throw "Build report unavailable"}
+ $entries=ConvertFrom-Json -InputObject (Get-Content $report[0].FullName -Raw)
+ $expected=@(foreach($entry in $entries){if($entry.file -eq $installer[0].Name){$entry}})
+ if($expected.Count -ne 1){throw "Build report does not identify exactly one matching installer"}
+ $actualHash=(Get-FileHash -LiteralPath $installer[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+ if($actualHash -ne [string]$expected[0].sha256){throw "Installer SHA-256 mismatch"}
+ return @{file=$installer[0].FullName;report=$expected[0]}
+}
+function Install-WindowsApp([string]$Installer){
+ $install=Start-Process -FilePath $Installer -ArgumentList "/S" -Wait -PassThru
+ if($install.ExitCode -ne 0){throw "Silent installation failed: $($install.ExitCode)"}
+ $roots=@("$env:ProgramFiles\DS Mobile & Digital Hub","${env:ProgramFiles(x86)}\DS Mobile & Digital Hub","$env:LOCALAPPDATA\DS Mobile & Digital Hub")
+ $apps=@(foreach($root in $roots){if(Test-Path $root){Get-ChildItem $root -Recurse -File -Filter "ds_mobile_digital_hub.exe"}})
+ if($apps.Count -ne 1){throw "Exactly one installed application executable required"}
+ return $apps[0].FullName
+}
+$candidate=Get-VerifiedInstaller $ArtifactRoot
+$previous=$null
+$upgrade=$false
+$proc=$null
 # Enable native accessibility exposure for this isolated acceptance runner.
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--force-renderer-accessibility"
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
-$proc=Start-Process $exe[0].FullName -PassThru
 function Get-NativeNodes {
  $proc.Refresh()
  if($proc.HasExited){throw "Installed application exited"}
@@ -62,6 +76,25 @@ function Invoke-NativeButton([string]$Pattern){
  throw "Native button readiness timed out: $Pattern"
 }
 try{
+ if($PreviousArtifactRoot){
+  $previous=Get-VerifiedInstaller $PreviousArtifactRoot
+  if(!$PreviousSource -or $previous.report.source -ne $PreviousSource){throw "Previous Windows source mismatch"}
+  $previousExe=Install-WindowsApp $previous.file
+  $previousHash=(Get-FileHash -LiteralPath $previousExe -Algorithm SHA256).Hash
+  $proc=Start-Process $previousExe -PassThru
+  Wait-Native "Owner Confidential Area" "previous-selection"
+  Stop-Process -Id $proc.Id -Force
+  if(!$proc.WaitForExit(15000)){throw "Previous Windows app did not exit"}
+  $proc=$null
+ }
+ $exe=Install-WindowsApp $candidate.file
+ if($previous){
+  if($exe -ne $previousExe -or (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -eq $previousHash){
+   throw "Upgrade must replace the old executable in its installed location"
+  }
+  $upgrade=$true
+ }
+ $proc=Start-Process $exe -PassThru
  Wait-Native "Owner Confidential Area.*Login \(ID / Password\)|Login \(ID / Password\).*Owner Confidential Area" "selection"
  Invoke-NativeButton "^Login \(ID / Password\)"
  Wait-Native "Android Access Area.*Login ID.*Password" "credentials"
@@ -72,6 +105,6 @@ try{
  Invoke-NativeButton "^Owner Confidential Area"
  Wait-Native "Create a private device PIN|Enter Owner Device PIN|Authorized personnel only" "owner-pin"
  # No production credentials, no real transactions. Check owner PIN gate and return.
- @{installed=$true;loginScreenVerified=$true;emptyCredentialRejectionVerified=$true;backNavigationVerified=$true;ownerPinGateVerified=$true;source=$expected[0].source;version=$expected[0].version;scope="Hosted Windows runner, no real account or hardware"} | ConvertTo-Json | Set-Content (Join-Path $OutputDirectory "windows-runtime.json")
+ @{installed=$true;loginScreenVerified=$true;emptyCredentialRejectionVerified=$true;backNavigationVerified=$true;ownerPinGateVerified=$true;source=$candidate.report.source;version=$candidate.report.version;inPlaceUpgradeVerified=$upgrade;previousVersion=$previous.report.version;scope="Hosted Windows runner with verified installer artifacts"} | ConvertTo-Json | Set-Content (Join-Path $OutputDirectory "windows-runtime.json")
  Write-Host "PASS installed Windows app login selection, credential validation, back navigation and owner PIN gate"
-}finally{if(!$proc.HasExited){Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue}}
+}finally{if($proc -and !$proc.HasExited){Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue}}

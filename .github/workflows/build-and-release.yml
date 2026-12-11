@@ -30,6 +30,10 @@ concurrency:
   group: native-${{ github.ref }}
   cancel-in-progress: ${{ github.ref_type == 'branch' && github.event_name == 'push' }}
 
+env:
+  UPGRADE_BASELINE_RUN: ${{ vars.UPGRADE_BASELINE_RUN || '48252330195' }}
+  UPGRADE_BASELINE_SHA: ${{ vars.UPGRADE_BASELINE_SHA || 'b0490eb2742e38412baf36f7fb7182e61d440d98' }}
+
 jobs:
   validate:
     outputs:
@@ -38,6 +42,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v6
         with:
@@ -45,6 +50,13 @@ jobs:
       - name: Record validated source
         id: source
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Verify and fetch previous release source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$UPGRADE_BASELINE_RUN" =~ ^[0-9]+$ && "$UPGRADE_BASELINE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$UPGRADE_BASELINE_RUN" | jq -e --arg sha "$UPGRADE_BASELINE_SHA" '.head_sha == $sha and .conclusion == "success"'
+          git fetch --no-tags --depth=1 origin "$UPGRADE_BASELINE_SHA"
       - uses: actions/setup-node@v6
         with:
           node-version: 22
@@ -78,6 +90,8 @@ jobs:
           done
           npx playwright install --with-deps chromium
       - run: node scripts/browser-smoke.mjs
+      - name: Replay previous-version stock and offline bill
+        run: node scripts/upgrade-offline-smoke.mjs "$UPGRADE_BASELINE_SHA"
       - uses: actions/upload-artifact@v6
         if: always()
         with:
@@ -460,15 +474,22 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v7
         with:
           name: windows-installer
+          path: previous-windows
+          run-id: ${{ env.UPGRADE_BASELINE_RUN }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v7
+        with:
+          name: windows-installer
           path: windows-artifact
-      - name: Install and verify rendered login
+      - name: Upgrade installed Windows app and verify rendered login
         shell: powershell
-        run: ./scripts/windows-runtime-smoke.ps1 -ArtifactRoot windows-artifact -OutputDirectory windows-runtime-review
+        run: ./scripts/windows-runtime-smoke.ps1 -ArtifactRoot windows-artifact -OutputDirectory windows-runtime-review -PreviousArtifactRoot previous-windows -PreviousSource $env:UPGRADE_BASELINE_SHA
       - uses: actions/upload-artifact@v6
         if: always()
         with:
@@ -489,18 +510,11 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v6
-      - name: Validate previous signed unified APK provenance for this release candidate
-        if: github.ref_name == 'hardening/production-reliability-role-builds-20261209' && matrix.variant == 'mobile'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/48252330195" | jq -e '.head_sha == "b0490eb2742e38412baf36f7fb7182e61d440d98" and .conclusion == "success"'
       - uses: actions/download-artifact@v7
-        if: github.ref_name == 'hardening/production-reliability-role-builds-20261209' && matrix.variant == 'mobile'
         with:
           name: mobile-android-apk
           path: previous-apk
-          run-id: 48252330195
+          run-id: ${{ env.UPGRADE_BASELINE_RUN }}
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@v7
         with:
@@ -511,7 +525,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Install APK and verify the rendered login screen
+      - name: Upgrade the signed APK and verify the rendered login screen
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 34
@@ -519,7 +533,7 @@ jobs:
           target: google_apis
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: bash scripts/android-emulator-smoke.sh emulator-apk android-runtime-review "${{ matrix.variant }}" "${{ github.ref_name == 'hardening/production-reliability-role-builds-20261209' && matrix.variant == 'mobile' && 'previous-apk' || '' }}"
+          script: bash scripts/android-emulator-smoke.sh emulator-apk android-runtime-review "${{ matrix.variant }}" previous-apk
       - uses: actions/upload-artifact@v6
         if: always()
         with:

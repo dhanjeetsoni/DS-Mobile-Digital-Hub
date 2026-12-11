@@ -18,4 +18,4 @@ adb shell wm size "$((width*2))x1688"
 apk="$(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*debug*.apk' | sort | head -n1)"
 test -n "$apk"
 adb install -r "$apk"
-node scripts/native-android-acceptance.mjs
+node scripts/native-android-acceptance.mjs "$width"

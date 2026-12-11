@@ -57,7 +57,7 @@ try{
    for(const role of ["staff","manager"]){
     const mobile=variant==="mobile";
     const ctx=await browser.newContext({viewport:mobile?{width:390,height:844}:{width:1440,height:900},isMobile:mobile,hasTouch:mobile,serviceWorkers:"block"});
-    let signInCount=0,hasPin=false,disabled=false,serverStock=10,stockReadFailed=false,stockReadCount=0;const unexpected=[],errors=[],rpcCalls=[];let billPosts=0,billSaves=0,archiveUploads=0,splitPosts=0,rejectSplit=true;let archiveMime="image/png";let archiveBytes=null;let archiveHash="";const billId="55555555-5555-4555-8555-555555555555";let bill={id:billId,hash:"a".repeat(64),revision:1,status:"needs_verification",payload:{supplier:"CI supplier",invoiceRef:"CI-IMPORT-1",invoiceDate:"2026-12-08",billTotal:100,payment:"",reviewed:false,lines:[{id:"ci-line",name:"CI Imported Cable",brand:"CI",category:"Cable",quantity:2,printedRate:50,gstPercent:0,landedCost:null,sellingPrice:null,confidentialPrice:null,mrp:null,existingId:"",serialized:false,photo:"",photoVerified:false,verified:false}]}};
+    let signInCount=0,hasPin=false,disabled=false,serverStock=10,stockReadFailed=false,stockReadCount=0;const unexpected=[],errors=[],rpcCalls=[];let billPosts=0,billSaves=0,archiveUploads=0,cloudInvoiceScans=0,splitPosts=0,rejectSplit=true;let archiveMime="image/png";let archiveBytes=null;let archiveHash="";const billId="55555555-5555-4555-8555-555555555555";let bill={id:billId,hash:"a".repeat(64),revision:1,status:"needs_verification",payload:{supplier:"CI supplier",invoiceRef:"CI-IMPORT-1",invoiceDate:"2026-12-08",billTotal:100,payment:"",reviewed:false,lines:[{id:"ci-line",name:"CI Imported Cable",brand:"CI",category:"Cable",quantity:2,printedRate:50,gstPercent:0,landedCost:null,sellingPrice:null,confidentialPrice:null,mrp:null,existingId:"",serialized:false,photo:"",photoVerified:false,verified:false}]}};
     let portalReferences=[];
     const p=await ctx.newPage();p.on("pageerror",e=>errors.push(e.message));
     const scopedState=role==="staff"?{...state,products:state.products.map(({purchasePrice,...product})=>product),stockBatches:state.stockBatches.map(({purchasePrice,...batch})=>batch)}:state;
@@ -147,6 +147,7 @@ try{
       return json({message:"Original missing"},404);
      }
      if(u.pathname==="/functions/v1/ai-gateway/ocr-purchase-invoice"&&role==="manager"){
+      cloudInvoiceScans++;
       assert.equal(req.postDataJSON()?.image,"data:"+archiveMime+";base64,"+archiveBytes.toString("base64"));
       return json({success:true,data:{supplier:"CI archive supplier",invoiceRef:archiveMime==="application/pdf"?"CI-PDF-3":"CI-ARCHIVE-2",invoiceDate:"2026-12-08",total:100,lines:[{name:"CI Screenshot Product",brand:"CI",category:"Cable",quantity:2,unitPrice:50,gstPercent:0,photoBox:{x:0.1,y:0.1,width:0.4,height:0.4}}]}});
      }
@@ -452,6 +453,18 @@ try{
       assert.match(download.suggestedFilename(),/\.pdf$/);
       assert.equal(createHash("sha256").update(readFileSync(await download.path())).digest("hex"),archiveHash);
       await review.getByRole("button",{name:"Close bill verification"}).click();await review.waitFor({state:"detached"});
+      archiveBytes=readFileSync("scripts/fixtures/purchase-digital.pdf");
+      archiveHash=createHash("sha256").update(archiveBytes).digest("hex");
+      await p.getByRole("button",{name:"Import purchase bill",exact:true}).click();
+      await review.getByLabel("Read supplier PDF on this device",{exact:true}).setInputFiles({name:"device-supplier.pdf",mimeType:archiveMime,buffer:archiveBytes});
+      await review.getByText(/PDF read on this device · 6 items found/).waitFor({timeout:30000});
+      assert.equal(archiveUploads,3);assert.equal(cloudInvoiceScans,2);
+      assert.equal(bill.payload.invoiceRef,"INV-2026-0142");assert.equal(bill.payload.billTotal,17348.36);
+      assert.equal(bill.payload.lines.length,6);assert.equal(bill.payload.lines[0].printedRate,285);
+      assert.equal(bill.payload.lines[0].landedCost,null);assert.equal(billPosts,1);
+      assert.equal(await review.getByRole("button",{name:"Verify & post purchase"}).isDisabled(),true);
+      await review.getByRole("button",{name:"Close bill verification"}).click();await review.waitFor({state:"detached"});
+      results.push({platform,role,feature:"offline-pdf-reader-private-unverified-draft",status:"functional"});
       results.push({platform,role,feature:"pdf-bill-ocr-archive-reopen-download",status:"functional"});
       results.push({platform,role,feature:"bill-image-upload-ocr-crop-private-archive-reopen",status:"functional"});
       console.log("PASS original screenshot input, OCR candidate crop, unverified prices and private archive reopen (mocked cloud)");

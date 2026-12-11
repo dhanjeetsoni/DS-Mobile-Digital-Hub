@@ -9,6 +9,10 @@ export default defineConfig(() => {
     build: {
       rollupOptions: {
         output: {
+          // The local OCR worker looks up this language model by its fixed name.
+          assetFileNames: asset => asset.names.includes("eng.traineddata.gz")
+            ? "assets/purchase-ocr/[name][extname]"
+            : "assets/[name]-[hash][extname]",
           // Keep stable vendors separate from the eagerly bundled route screens.
           // Earlier versions used lazy screen chunks; this produced a first-tap loading flash.
           // 

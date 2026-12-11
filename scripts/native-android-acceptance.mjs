@@ -320,6 +320,19 @@ for(const role of ["staff","manager"]){
        await p.getByRole("textbox",{name:"Find a tool"}).fill(key);
        await p.locator('[data-command-key="'+key+'"]').click();
        await p.locator('#page[data-current-page="'+key+'"]').waitFor();
+       if(key==="purchases" && process.argv[2]==="390") {
+        await p.getByRole("button",{name:/New Stock Inward \/ Purchase Bill/}).click();
+        const purchase=p.locator(".overlay .modal").filter({hasText:"Purchase invoice scanner"});
+        const file=purchase.getByLabel("Read PDF on this device",{exact:true});
+        for(const [kind,minimum] of [["digital",6],["scanned",4]]) {
+         await file.setInputFiles({name:`purchase-${kind}.pdf`,mimeType:"application/pdf",buffer:readFileSync(`scripts/fixtures/purchase-${kind}.pdf`)});
+         await purchase.getByText(/Larkfield Stationers/).first().waitFor({timeout:100000});
+         assert((await purchase.getByRole("button",{name:"Copy reviewed line to form"}).count())>=minimum);
+        }
+        await purchase.locator(".modal-head button").click();
+        await purchase.waitFor({state:"detached"});
+        console.log("PASS Android WebView read both digital and raster invoices with embedded assets");
+       }
        const geom=await p.evaluate(()=>({w:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,text:document.querySelector("#page").innerText.trim().length}));
        assert(geom.text>0&&geom.scroll<=geom.w+1,"Broken platform route "+platform+"/"+key+" "+JSON.stringify(geom));
        if(mobile){

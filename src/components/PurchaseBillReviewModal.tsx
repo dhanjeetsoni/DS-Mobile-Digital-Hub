@@ -3,8 +3,8 @@ import React,{useEffect,useMemo,useRef,useState} from "react";
 import {todayStr} from "../utils/fifoEngine";
 import type {Product,Database} from "../types";
 import {supabase} from "../services/supabaseClient";
-import {scanPurchaseInvoice} from "../utils/aiOcr";
-import {normalizePurchaseInvoiceDraft,type PhotoBox} from "../utils/purchaseInvoiceDraft";
+import {readPurchaseInvoiceDraft} from "../utils/readPurchaseInvoiceDraft";
+import type {PhotoBox} from "../utils/purchaseInvoiceDraft";
 import {inr} from "../utils/indianCurrency";
 import {archiveOriginalBill,loadOriginalBill,removeDraftOriginalBill} from "../utils/purchaseBillArchive";
 import {BILL_PAYMENTS,blankLine,emptyReview,reviewFromOcr,reviewTotal,purchasePreflight,readBillOriginal,readInvoiceImage,cropProductImage,isSafeProductPhoto,serializedCategory,type BillReviewLine,type BillReviewPayload,type BillReviewRecord,type BillReviewSummary,type BillPayment} from "../utils/purchaseBillReview";
@@ -32,9 +32,13 @@ export function PurchaseBillReviewModal({connected,storeId,products,purchases,on
  const restoreOriginal=async(d:BillReviewRecord)=>{try{const original=await loadOriginalBill(storeId,d);if(active.current){setSource(original.data);sourceFile.current=null;setArchiveStatus("saved");}}catch(e){if(active.current){setArchiveStatus("none");setMessage(errText(e));}}};
  const open=(id:string)=>{if(!allowedToLeave())return;void run(async()=>{const d=record(await rpc<BillReviewRecord>("get_purchase_bill_review",{p_id:id}));if(!active.current)return;setSource("");sourceFile.current=null;setArchiveStatus("none");setRecord(d);await restoreOriginal(d);});};
  const persistOriginal=async(d:BillReviewRecord,file:File)=>{try{await archiveOriginalBill(storeId,d,file);if(active.current){setArchiveStatus("saved");sourceFile.current=null;}return true;}catch(e){if(active.current){setArchiveStatus("local");sourceFile.current=file;}return false;}};
- const scan=(file:File,manual=false)=>{if((!manual&&!consent)||!allowedToLeave())return;void run(async()=>{
-  const {hash,data,mime}=await readBillOriginal(file);
-  let draft=emptyReview(),ocrMessage=manual?"Manual review draft saved. No image sent to AI.":"";if(!manual)try{const result=normalizePurchaseInvoiceDraft(await scanPurchaseInvoice(data));draft=reviewFromOcr(result,()=>crypto.randomUUID());
+ const scan=(file:File,mode:"cloud"|"device"|"manual"="cloud")=>{if((mode==="cloud"&&!consent)||!allowedToLeave())return;void run(async()=>{
+  const original=await readBillOriginal(file);
+  const {hash,data,mime}=original;
+  if(mode==="device"&&mime!=="application/pdf")throw Error("Choose a supplier PDF for device reading.");
+  let draft=emptyReview(),ocrMessage=mode==="manual"?"Manual review draft saved.":"";
+  if(mode!=="manual")try{const {draft:result,source}=await readPurchaseInvoiceDraft(file,original,mode);draft=reviewFromOcr(result,()=>crypto.randomUUID());
+   if(source==="device")ocrMessage=`PDF read on this device · ${result.lines.length} item${result.lines.length===1?"":"s"} found. Check the original and fill any missing fields before posting.`;
    for(let i=0;i<result.lines.length;i++){const box=result.lines[i].photoBox;if(box && mime!=="application/pdf")try{draft.lines[i].photo=await cropProductImage(data,box);}catch{/* Unusable OCR crop stays empty. */}}
   }catch(e){ocrMessage="OCR not available; a manual review draft was saved. "+errText(e);}
   if(!draft.lines.length)draft.lines=[blankLine(crypto.randomUUID())];
@@ -56,13 +60,15 @@ export function PurchaseBillReviewModal({connected,storeId,products,purchases,on
  const posted=current?.status==="posted",totalPages=Math.max(1,Math.ceil((payload?.lines.length||0)/10));
  return <div className="overlay show jam-bill-overlay"><section className="modal wide jam-bill-review" role="dialog" aria-modal="true" aria-label="Purchase bill verification"><div className="modal-head"><h3>Purchase bill import · Owner only</h3><button type="button" aria-label="Close bill verification" disabled={busy} onClick={close}>×</button></div>
  {!connected?<p role="status">Sign in as the shop owner or Full Access manager to use the cloud verification queue.</p>:<>
- <div className="jam-review-banner"><strong>Needs verification → Verified purchase → Live stock</strong><p>Upload a supplier bill photo or PDF up to 4 MB. PDF scanning uses a configured Gemini key. AI reads only candidate data. Nothing enters stock, purchases or khata until you approve the complete bill.</p></div>
+ <div className="jam-review-banner"><strong>Needs verification → Verified purchase → Live stock</strong><p>Upload a supplier bill photo or PDF up to 4 MB. Review all extracted fields before posting.</p></div>
  <fieldset disabled={busy} className="jam-review-fields">
+ <label className="field">Read PDF on this device<input aria-label="Read supplier PDF on this device" type="file" accept="application/pdf" onChange={e=>{const file=e.target.files?.[0];e.target.value="";if(file)scan(file,"device");}}/></label>
+ <p className="hint">Reads text and English scans locally. The original is archived privately with your draft.</p>
  <label className="jam-check"><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/> I am authorized to send this invoice to the configured AI provider.</label>
  <div className="jam-field-pair"><label className="field">Upload bill / PDF<input aria-label="Upload supplier invoice file" type="file" accept={purchaseFileTypes} disabled={!consent} onChange={e=>{const file=e.target.files?.[0];e.target.value="";if(file)scan(file);}}/></label><label className="field">Capture bill photo<input aria-label="Capture purchase bill photo" type="file" capture="environment" accept="image/jpeg,image/png,image/webp" disabled={!consent} onChange={e=>{const file=e.target.files?.[0];e.target.value="";if(file)scan(file);}}/></label></div>
  <details><summary>Enter bill manually without AI</summary>
  <p className="hint">Save the original in the private cloud archive and enter each item yourself. No OCR request will be made.</p>
- <label className="field">Original for manual entry<input type="file" accept={purchaseFileTypes} onChange={e=>{const f=e.target.files?.[0];e.target.value="";if(f)scan(f,true);}}/></label></details>
+ <label className="field">Original for manual entry<input type="file" accept={purchaseFileTypes} onChange={e=>{const f=e.target.files?.[0];e.target.value="";if(f)scan(f,"manual");}}/></label></details>
  <div className="section-head"><h3>Cloud verification queue · {rows.filter(r=>r.status==="needs_verification").length} pending</h3><button className="btn sm" type="button" onClick={()=>void run(load)}>Refresh queue</button></div>
  <div className="jam-review-queue">{rows.length?rows.map(r=><button key={r.id} type="button" className="jam-queue-item" onClick={()=>open(r.id)}><span><strong>{r.supplier||"Supplier unreadable"} · {r.invoiceRef||"Bill unreadable"}</strong><small>{r.invoiceDate||"Date pending"} · {r.lineCount} items · {r.total===null?"Total pending":inr(r.total)}</small></span><span className={"badge "+(r.status==="posted"?"ok":"amber")}>{r.status==="posted"?"Posted":"Needs verification"}</span></button>):<p className="hint">No bill drafts found.</p>}</div>
  {payload&&current&&<><div className="section-head"><h3>{posted?"Posted purchase":"Verify supplier bill"}</h3><span className="hint">Revision {current.revision}{dirty?" · unsaved edits":""}</span></div>

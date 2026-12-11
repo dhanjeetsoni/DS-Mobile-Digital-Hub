@@ -1,4 +1,5 @@
 export interface Settings {
+  glassPrices?: {standard?:number;premium?:number};
   shopName: string;
   address: string;
   phone: string;

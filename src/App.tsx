@@ -4249,6 +4249,7 @@ export default function App() {
                       <button className="btn primary sm" onClick={() => setIsAddProductOpen(true)}>
                         <Sparkles size={14} /> + Add New Item (AI Photo Scan)
                       </button>
+                      {!isStaffIdentity&&<button type="button" className="btn sm" onClick={()=>requireOwner(()=>setIsQuickStockAddOpen(true))}>Fast stock add</button>}
                       <button type="button" className="btn sm jam-import-action" onClick={()=>requireOwner(()=>setIsPurchaseBillReviewOpen(true))}><FileText size={14}/> Import purchase bill</button>
                       <button className="btn sm" onClick={() => setCurrentPage("photoFinder")}>
                         <Camera size={14} /> Photo Stock Finder — Snap &amp; Sell
@@ -4919,6 +4920,8 @@ export default function App() {
             storeId={cloudProfile?.store_id}
             ownerMode={ownerMode}
             onOpenBillReview={()=>requireOwner(()=>setIsPurchaseBillReviewOpen(true))}
+            onOpenFastAdd={()=>requireOwner(()=>setIsQuickStockAddOpen(true))}
+            onSaveGlassPrices={prices=>{const current=dbRef.current;saveState({...current,settings:{...current.settings,glassPrices:prices}});showToast("Glass prices saved.","green");}}
             onUpdate={() => saveState({ ...db })}
             toast={showToast}
           />
@@ -5843,27 +5846,9 @@ export default function App() {
   // (staff's own nav is governed entirely by staffAllowedSections above,
   // unchanged by this phase).
   const isMobileOwnerLiteProActive = APP_VARIANT === "mobile" && ownerMode && !isStaffIdentity;
-  // Phase 17.3 (DS Mobile staff fixed 5-screen set): only true for a staff
-  // identity on the `mobile` build. staffAllowedSections above is
-  // deliberately NOT consulted here or by Sidebar/BottomTabBar when this is
-  // true -- §3 makes this set fixed, not something an admin policy widens
-  // or narrows on this build (staff on Windows/other Android still use
-  // staffAllowedSections exactly as before, untouched by this phase).
   const isMobileStaffFixedNavActive = APP_VARIANT === "mobile" && isStaffIdentity;
-  // Opens the Add-Product modal for either audience above. No requireOwner()
-  // wrapper for staff (they're not the owner, so that would just re-prompt
-  // the owner passcode, which staff must never see) -- the modal itself
-  // stays cost/margin-free for them via AddProductModal's hideCostFields,
-  // and the DB-level RPC enforces the same boundary independently (see
-  // Phase 17.3's migration).
   const openAddStockModal = () => {
-    if (isStaffIdentity) { setIsAddProductOpen(true); return; }
-    // Phase 19: owner's "Add Stock" on the mobile build is the new
-    // camera-first Fast Stock Add (QuickStockAddModal) -- saves as
-    // reviewStatus "pending_review", verified later on Windows in the
-    // Stock Review Queue. Windows's own "+ Add New Item" button is a
-    // separate, untouched code path that still opens the full
-    // AddProductModal directly.
+    if (isStaffIdentity) return;
     if (APP_VARIANT === "mobile") { requireOwner(() => setIsQuickStockAddOpen(true)); return; }
     requireOwner(() => setIsAddProductOpen(true));
   };
@@ -5933,7 +5918,7 @@ export default function App() {
         allowedSections={staffAllowedSections}
         mobileOwnerMode={isMobileOwnerLiteProActive ? ownerMobileMode : null}
         mobileStaffFixedNav={isMobileStaffFixedNavActive}
-        onOpenAddStock={openAddStockModal}
+        onOpenAddStock={isStaffIdentity ? undefined : openAddStockModal}
         syncIndicator={mobileSyncIndicator}
         stockReviewPendingCount={stockReviewPendingCount}
         onToggleMobileOwnerMode={() => (ownerMobileMode === "lite" ? requestSwitchToProMode() : switchToLiteMode())}
@@ -5944,7 +5929,7 @@ export default function App() {
         allowedSections={staffAllowedSections}
         mobileOwnerMode={isMobileOwnerLiteProActive ? ownerMobileMode : null}
         mobileStaffFixedNav={isMobileStaffFixedNavActive}
-        onOpenAddStock={openAddStockModal}
+        onOpenAddStock={isStaffIdentity ? undefined : openAddStockModal}
         onNavigate={(page) => {
           // Same owner-passcode gate as <Sidebar>'s onNavigate above (kept
           // duplicated rather than refactored into a shared function, to
@@ -6265,7 +6250,7 @@ export default function App() {
         />
       )}
 
-      {isAddProductOpen && (ownerMode || isMobileStaffFixedNavActive) && (
+      {isAddProductOpen && ownerMode && !isStaffIdentity && (
         <AddProductModal
           isOpen={isAddProductOpen}
           onClose={() => setIsAddProductOpen(false)}
@@ -6278,11 +6263,11 @@ export default function App() {
         />
       )}
 
-      {isQuickStockAddOpen && ownerMode && APP_VARIANT === "mobile" && (
+      {isQuickStockAddOpen && ownerMode && !isStaffIdentity && (
         <QuickStockAddModal
           isOpen={isQuickStockAddOpen}
           onClose={() => setIsQuickStockAddOpen(false)}
-          onOpenBillReview={()=>requireOwner(()=>setIsPurchaseBillReviewOpen(true))}
+          onOpenBillReview={()=>requireOwner(()=>{setIsQuickStockAddOpen(false);setIsPurchaseBillReviewOpen(true);})}
           db={db}
           storeId={cloudProfile?.store_id}
           onCreated={() => saveState({ ...db })}
@@ -6290,7 +6275,7 @@ export default function App() {
         />
       )}
 
-      {isPurchaseBillReviewOpen && ownerMode && !isStaffIdentity && <PurchaseBillReviewModal key={cloudProfile?.id||"local"} connected={!!cloudProfile?.store_id&&["owner","manager"].includes(cloudProfile?.role)} storeId={cloudProfile?.store_id||""} products={db.products} purchases={db.purchases} onClose={()=>setIsPurchaseBillReviewOpen(false)} onPosted={async()=>{const scope=cloudBaseRef.current;if(!scope)return false;const fresh=await loadCloudState();if(!fresh?.state||fresh.storeId!==scope.storeId||!scopeMatches(cloudBaseRef.current,scope))return false;await acceptRemoteState(fresh.state,fresh.version,scope.profileId,scope.storeId);return (cloudBaseRef.current?.version||0)>=fresh.version;}}/>}
+      {isPurchaseBillReviewOpen && ownerMode && !isStaffIdentity && <PurchaseBillReviewModal key={cloudProfile?.id||"local"} connected={!!cloudProfile?.store_id&&["owner","manager"].includes(cloudProfile?.role)} storeId={cloudProfile?.store_id||""} products={db.products} purchases={db.purchases} glassPrices={db.settings.glassPrices} onClose={()=>setIsPurchaseBillReviewOpen(false)} onPosted={async()=>{const scope=cloudBaseRef.current;if(!scope)return false;const fresh=await loadCloudState();if(!fresh?.state||fresh.storeId!==scope.storeId||!scopeMatches(cloudBaseRef.current,scope))return false;await acceptRemoteState(fresh.state,fresh.version,scope.profileId,scope.storeId);return (cloudBaseRef.current?.version||0)>=fresh.version;}}/>}
       <EditProductModal
         isOpen={isEditProductOpen}
         product={editingProduct}

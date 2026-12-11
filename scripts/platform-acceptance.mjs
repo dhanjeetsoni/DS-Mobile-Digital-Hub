@@ -2,6 +2,7 @@ import {chromium} from "playwright";
 import {execFileSync,spawn} from "node:child_process";
 import {mkdirSync,writeFileSync,readFileSync,rmSync} from "node:fs";
 import assert from "node:assert/strict";
+import {stockProbe,stockServerId,lastProduct,catalogProductId,catalogRows,scopedCatalog,sampleProductsCount,addLateCatalogItem,enterDemoStock,verifyDemoStockRequest,newStockName,checkGlassPresets} from "./fixtures/catalog-stress.mjs";
 import {createHash} from "node:crypto";
 const host="https://dsmdh-ci.invalid",shop="11111111-1111-4111-8111-111111111111";
 const ids={manager:"22222222-2222-4222-8222-222222222222",staff:"33333333-3333-4333-8333-333333333333"};
@@ -9,9 +10,6 @@ const results=[];
 const navSource=readFileSync("src/components/Sidebar.tsx","utf8");
 const modules=[...navSource.matchAll(/\{\s*key:\s*"([^"]+)",\s*label:\s*"([^"]+)"/g)].map(m=>m[1]);
 mkdirSync("visual-review/platforms",{recursive:true});
-const stockProbe={id:"ci-stock-local",sku:"CI-STOCK-SYNC",name:"CI Stock Sync Probe",brand:"CI",category:"Chargers & Cables",stock:10,minStock:1,purchasePrice:5,sellingPrice:20,pendingCost:false,photo:"",compatibleModels:[],units:[],warrantyEnabled:false,warrantyMonths:0,requireCustomerDetails:false,createdAt:"2026-01-01",updatedAt:"2026-01-01"};
-const state={products:[stockProbe],stockBatches:[{id:"ci-lot",productId:stockProbe.id,qty:10,remainingQty:10,purchasePrice:5,date:"2026-01-01",createdAt:"2026-01-01T00:00:00Z"}],settings:{shopName:"CI Synthetic Shop",setupWizardDismissed:true}};
-const stockServerId="44444444-4444-4444-8444-444444444444";
 const token=role=>["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",Buffer.from(JSON.stringify({sub:ids[role],aud:"authenticated",role:"authenticated",exp:Math.floor(Date.now()/1000)+3600})).toString("base64url"),"ci-only-signature"].join(".");
 const user=role=>({id:ids[role],aud:"authenticated",role:"authenticated",email:role+"@staff.dsmdh.internal",app_metadata:{provider:"email",providers:["email"]},user_metadata:{},created_at:"2026-01-01T00:00:00Z"});
 const profile=(role,enabled=true)=>({id:ids[role],email:user(role).email,full_name:"CI "+role,staff_name:"CI "+role,staff_login_id:role,store_id:shop,role,access_enabled:enabled,access_mode:"no_restriction",access_expires_at:null,access_granted_at:null,visibility_from:null,force_logout_at:null});
@@ -49,6 +47,7 @@ async function checkMobileLayout(p, feature, modal=false) {
 const browser=await chromium.launch({headless:true});
 try{
  for(const [variant,platform,port,shell] of [["full","windows",4191,""],["mobile","mobile-android",4192,"mobile"],["mobile","staff-android",4193,"staff"],["mobile","owner-android",4194,"owner"]]){
+  if(process.env.CI_PLATFORM_FILTER&&process.env.CI_PLATFORM_FILTER!==platform)continue;
   const dir="dist-ci-"+variant,url="http://127.0.0.1:"+port;
   execFileSync(process.execPath,["node_modules/vite/bin/vite.js","build","--outDir",dir],{stdio:"inherit",env:{...process.env,VITE_SUPABASE_URL:host,VITE_SUPABASE_PUBLISHABLE_KEY:"synthetic-test-public-key",VITE_APP_VARIANT:variant,VITE_APP_ANDROID_ROLE:shell,VITE_APP_PLATFORM:platform,VITE_APP_VERSION:"0.0.0-ci-only",VITE_APP_BUILD:"1"}});
   const server=spawn(process.execPath,["node_modules/vite/bin/vite.js","preview","--outDir",dir,"--host","127.0.0.1","--port",String(port),"--strictPort"],{stdio:"inherit"});
@@ -57,10 +56,11 @@ try{
    for(const role of ["staff","manager"]){
     const mobile=variant==="mobile";
     const ctx=await browser.newContext({viewport:mobile?{width:390,height:844}:{width:1440,height:900},isMobile:mobile,hasTouch:mobile,serviceWorkers:"block"});
-    let signInCount=0,hasPin=false,disabled=false,serverStock=10,stockReadFailed=false,stockReadCount=0;const unexpected=[],errors=[],rpcCalls=[];let billPosts=0,billSaves=0,archiveUploads=0,cloudInvoiceScans=0,splitPosts=0,rejectSplit=true;let archiveMime="image/png";let archiveBytes=null;let archiveHash="";const billId="55555555-5555-4555-8555-555555555555";let bill={id:billId,hash:"a".repeat(64),revision:1,status:"needs_verification",payload:{supplier:"CI supplier",invoiceRef:"CI-IMPORT-1",invoiceDate:"2026-12-08",billTotal:100,payment:"",reviewed:false,lines:[{id:"ci-line",name:"CI Imported Cable",brand:"CI",category:"Cable",quantity:2,printedRate:50,gstPercent:0,landedCost:null,sellingPrice:null,confidentialPrice:null,mrp:null,existingId:"",serialized:false,photo:"",photoVerified:false,verified:false}]}};
+    let signInCount=0,hasPin=false,disabled=false,serverStock=10,stockReadFailed=false,stockReadCount=0,lastStock=9,createdDemoStock=0,latePageReads=0;const unexpected=[],errors=[],rpcCalls=[];let billPosts=0,billSaves=0,archiveUploads=0,cloudInvoiceScans=0,splitPosts=0,rejectSplit=true;let archiveMime="image/png";let archiveBytes=null;let archiveHash="";const billId="55555555-5555-4555-8555-555555555555";let bill={id:billId,hash:"a".repeat(64),revision:1,status:"needs_verification",payload:{supplier:"CI supplier",invoiceRef:"CI-IMPORT-1",invoiceDate:"2026-12-08",billTotal:100,payment:"",reviewed:false,lines:[{id:"ci-line",name:"CI Imported Cable",brand:"CI",category:"Cable",quantity:2,printedRate:50,gstPercent:0,landedCost:null,sellingPrice:null,confidentialPrice:null,mrp:null,existingId:"",serialized:false,photo:"",photoVerified:false,verified:false}]}};
     let portalReferences=[];
+    const batchDrafts=new Map(),batchOriginals=new Map();
     const p=await ctx.newPage();p.on("pageerror",e=>errors.push(e.message));
-    const scopedState=role==="staff"?{...state,products:state.products.map(({purchasePrice,...product})=>product),stockBatches:state.stockBatches.map(({purchasePrice,...batch})=>batch)}:state;
+    const scopedState=scopedCatalog(role);
     // Fail-safe isolation: every non-local request is intercepted, no real database,
     // credential, provider, device registration or external notification can be touched.
     const fixtureRoute=async route=>{
@@ -105,26 +105,46 @@ try{
       if(name==="reserve_invoice_number")return json("QA-SPLIT-0001");
       if(name==="resolve_product_for_sale"){
        const body=req.postDataJSON();
-       assert.equal(body.p_local_id,stockProbe.id);
-       assert.equal(body.p_cost_price,role==="staff"?0:stockProbe.purchasePrice);
-       return json(stockServerId);
+       assert([stockProbe.id,lastProduct.id].includes(body.p_local_id));
+       assert.equal(body.p_cost_price,role==="staff"?0:body.p_local_id===stockProbe.id?5:2);
+       return json(catalogProductId(body.p_local_id));
       }
       if(name==="atomic_complete_split_sale"){
        const body=req.postDataJSON();
        assert.deepEqual(body.p_split_payments,{cash:10.25,upi:20.05,card:9.45,credit:10});
        assert.equal(body.p_amount_paid,39.75);assert.equal(body.p_due_amount,10);
-       assert.equal(body.p_items[0].unit_price,49.75);assert.equal(body.p_items[0].product_id,stockServerId);
+       assert.equal(body.p_items.length,2);
+       assert.equal(body.p_items.find(line=>line.product_id===stockServerId).unit_price,44.75);
+       assert.equal(body.p_items.find(line=>line.product_id===catalogProductId(lastProduct.id)).unit_price,5);
        assert.equal(body.p_whatsapp_consent,false);
        splitPosts++;
        if(rejectSplit)return json({code:"P0001",message:"QA server rejected this sale"},400);
+       lastStock--;
        return json("77777777-7777-4777-8777-777777777777");
+      }
+      if(name==="upsert_product_catalog"&&req.postDataJSON().p_name==="Tempered Glass · Vivo Y20 · Standard"){
+       assert.equal(role,"manager");
+       const body=req.postDataJSON();
+       assert.equal(body.p_review_status,"pending_review");
+       assert.equal(body.p_selling_price,99.5);
+       assert.equal(body.p_pending_cost,true);
+       return json("14444444-4444-4444-8444-222222222222");
+      }
+      if(name==="upsert_product_catalog"&&req.postDataJSON().p_name===newStockName){
+       assert.equal(role,"manager");verifyDemoStockRequest(req.postDataJSON());createdDemoStock++;
+       return json("14444444-4444-4444-8444-111111111111");
       }
       if(name==="load_scoped_store_state")return json({state:scopedState,version:1,storeId:shop});
       if(name==="touch_staff_last_active"||name==="touch_staff_offline_download")return json(null);
       if(name.includes("purchase_bill_review")){
        if(role!=="manager")return json({message:"Owner only"},403);
        const b=req.postDataJSON()||{};
-       if(name==="list_purchase_bill_reviews")return json([{id:bill.id,revision:bill.revision,status:bill.status,supplier:bill.payload.supplier,invoiceRef:bill.payload.invoiceRef,invoiceDate:bill.payload.invoiceDate,total:bill.payload.billTotal,lineCount:bill.payload.lines.length,updatedAt:"2026-12-08T00:00:00Z"}]);
+       if(name==="list_purchase_bill_reviews")return json([bill,...batchDrafts.values()].map(row=>({id:row.id,revision:row.revision,status:row.status,supplier:row.payload.supplier,invoiceRef:row.payload.invoiceRef,invoiceDate:row.payload.invoiceDate,total:row.payload.billTotal,lineCount:row.payload.lines.length,updatedAt:"2026-12-08T00:00:00Z"})));
+       if(name==="save_purchase_bill_review"&&b.p_id===null&&batchOriginals.has(b.p_hash)){
+        if(batchDrafts.has(b.p_hash))return json(batchDrafts.get(b.p_hash));
+        const draft={id:"15555555-5555-4555-8555-"+String(batchDrafts.size+1).padStart(12,"0"),hash:b.p_hash,revision:1,status:"needs_verification",payload:b.p_payload};
+        batchDrafts.set(b.p_hash,draft);return json(draft);
+       }
        if(name==="get_purchase_bill_review")return json(bill);
        if(name==="save_purchase_bill_review"){billSaves++;if(b.p_id===null){assert.equal(b.p_hash,archiveHash);bill={id:billId,hash:b.p_hash,revision:1,status:"needs_verification",payload:b.p_payload};}else{assert.equal(b.p_expected_revision,bill.revision);bill={...bill,revision:bill.revision+1,payload:b.p_payload};}return json(bill);}
        if(name==="post_purchase_bill_review"){assert.equal(b.p_revision,bill.revision);assert.equal(bill.payload.reviewed,true);assert.equal(bill.payload.lines[0].landedCost,50);assert.equal(bill.payload.lines[0].sellingPrice,80);assert.equal(bill.payload.lines[0].verified,true);billPosts++;bill={...bill,status:"posted",purchaseId:"66666666-6666-4666-8666-666666666666"};return json({purchaseId:bill.purchaseId,alreadyPosted:false});}
@@ -134,13 +154,16 @@ try{
       return json({code:"CI_UNIMPLEMENTED",message:"Synthetic backend does not implement this operation"},503);
      }
      if(u.pathname==="/rest/v1/products_staff_view"&&req.method()==="GET"){
-      if(u.searchParams.has("id")&&u.searchParams.get("id").startsWith("gt."))return json([]);
       if((u.searchParams.get("select")||"").includes("stock_qty")){stockReadCount++;if(stockReadFailed)return json({message:"CI transient stock read failure"},503);}
-      return json([{id:stockServerId,client_id:stockProbe.id,sku:stockProbe.sku,model:stockProbe.name,brand:stockProbe.brand,category:stockProbe.category,stock_qty:serverStock,min_stock:1,selling_price:20,mrp:null}]);
+      const rows=catalogRows(u.searchParams,serverStock,lastStock);
+      if(u.searchParams.get("id")?.startsWith("gt.")&&rows.some(row=>row.client_id===lastProduct.id))latePageReads++;
+      return json(rows);
      }
      if(u.pathname.startsWith("/rest/v1/")&&req.method()==="GET")return json([]);
      if(u.pathname.includes("/storage/v1/object/")&&u.pathname.includes("/purchase-bill-originals/")){
       if(role!=="manager")return json({message:"Owner only"},403);
+      const extra=batchOriginals.get(u.pathname.split("/").at(-1));
+      if(extra&&req.method()==="POST"){archiveUploads++;return json({Key:u.pathname.split("/").slice(-4).join("/")});}
       if(!archiveBytes||!u.pathname.endsWith("/"+shop+"/"+billId+"/"+archiveHash))return json({message:"Original missing"},404);
       if(req.method()==="POST"){archiveUploads++;return json({Key:"purchase-bill-originals/"+shop+"/"+billId+"/"+archiveHash});}
       if(req.method()==="GET"&&archiveUploads>0)return route.fulfill({status:200,headers:{...headers,"content-type":archiveMime},body:archiveBytes});
@@ -148,6 +171,12 @@ try{
      }
      if(u.pathname==="/functions/v1/ai-gateway/ocr-purchase-invoice"&&role==="manager"){
       cloudInvoiceScans++;
+      const image=req.postDataJSON()?.image;
+      const extra=[...batchOriginals.values()].find(f=>image==="data:"+f.mimeType+";base64,"+f.buffer.toString("base64"));
+      if(extra)return json({success:true,data:{supplier:"CI batch supplier",invoiceRef:extra.name,invoiceDate:"2026-12-08",total:90,lines:[
+       {name:"QA First Cable",brand:"CI",category:"Cable",quantity:2,unitPrice:20,gstPercent:0},
+       {name:"QA Second Cable",brand:"CI",category:"Cable",quantity:1,unitPrice:50,gstPercent:0}
+      ]}});
       assert.equal(req.postDataJSON()?.image,"data:"+archiveMime+";base64,"+archiveBytes.toString("base64"));
       return json({success:true,data:{supplier:"CI archive supplier",invoiceRef:archiveMime==="application/pdf"?"CI-PDF-3":"CI-ARCHIVE-2",invoiceDate:"2026-12-08",total:100,lines:[{name:"CI Screenshot Product",brand:"CI",category:"Cable",quantity:2,unitPrice:50,gstPercent:0,photoBox:{x:0.1,y:0.1,width:0.4,height:0.4}}]}});
      }
@@ -254,9 +283,12 @@ try{
      results.push({platform,role,feature:"service cart with paise, increment/decrement and removal",status:"functional"});
      console.log("PASS actual platform service cart "+platform+"/"+role);
      if(!mobile||shell==="mobile"){
+      assert.equal(sampleProductsCount,1000);
+      const lateLine=await addLateCatalogItem(p);
+      assert(latePageReads>0,"Did not read the final relational catalog page");
       await stockCard.getByRole("button",{name:"Add to Bill",exact:true}).click();
       const productLine=p.locator(".cart-line").filter({hasText:stockProbe.name});
-      await productLine.getByRole("spinbutton",{name:"Unit price for "+stockProbe.name}).fill("49.75");
+      await productLine.getByRole("spinbutton",{name:"Unit price for "+stockProbe.name}).fill("44.75");
       await p.locator("#pos-cart-section select").first().selectOption("Split Payment (Multi-Mode)");
       for (const [name,value] of [["Cash amount","10.25"],["UPI amount","20.05"],["Card amount","9.44"],["Credit amount","10"]]) {
        await p.getByRole("spinbutton",{name}).fill(value);
@@ -272,7 +304,7 @@ try{
       await p.getByPlaceholder(/10-digit mobile/).fill("9000000000");
       const submitInvoice=p.getByRole("button",{name:"Generate & Print Invoice"});
       await submitInvoice.click();
-      await p.getByText(/QA server rejected this sale/).waitFor();
+      await p.getByText(/QA server rejected this sale/).waitFor({timeout:8000}).catch(async e=>{console.error({rpcCalls:rpcCalls.slice(-22),visible:(await p.locator("body").innerText()).slice(-2700)});throw e;});
       assert.equal(splitPosts,1);
       assert.equal(await submitInvoice.count(),1,"A rejected checkout closed the editable invoice");
       rejectSplit=false;
@@ -292,6 +324,8 @@ try{
       assert.equal(splitPosts,2,"Reprinting posted a second sale");
       await p.getByRole("button",{name:"Close invoice",exact:true}).click();
       await productLine.waitFor({state:"detached"});
+      await lateLine.waitFor({state:"detached"});
+      results.push({platform,role,feature:"1,000-item catalog and two-line checkout",status:"functional"});
       results.push({platform,role,feature:"split stock checkout with scoped FIFO, server rejection and official receipt",status:"functional"});
       await p.keyboard.press("F9");
       const galla=p.locator(".modal").filter({has:p.getByRole("heading",{name:/Daily Galla Closing —/})});
@@ -321,7 +355,7 @@ try{
       await p.waitForFunction(()=>document.querySelector("#page")?.getAttribute("data-current-page")!=="loanTracker");
       if(mobile){
        const nav=p.getByRole("navigation",{name:"Primary navigation"});
-       assert.deepEqual(await nav.getByRole("button").allTextContents(),["Sell","Add Stock","Stock","Alerts","Sales"]);
+       assert.deepEqual(await nav.getByRole("button").allTextContents(),["Sell","Stock","Alerts","Sales"]);
        if(shell==="mobile"){
         await p.getByRole("button",{name:"Open global tool search"}).click();
         await p.getByRole("textbox",{name:"Find a tool"}).fill("Staff Attendance");
@@ -348,34 +382,20 @@ try{
         results.push({platform,role,feature:key,status:"rendered"});
         await checkMobileLayout(p,"staff-"+key);
        }
-       await nav.getByRole("button",{name:"Add Stock",exact:true}).click();
-       await p.getByText(/Add New Item|Add New Product|Add Product/).first().waitFor({timeout:10000});
-       assert.equal(await p.getByText(/Original \/ Purchase Price|Confidential Price/,{exact:false}).count(),0,"Staff stock form exposed owner price fields");
-       assert.equal(await p.getByRole("button",{name:/Import purchase bill/i}).count(),0,"Staff received purchase import access");
-       await checkMobileLayout(p,"staff-add-stock",true);
-       const details=p.locator(".ds-product-editor details.ds-optional-details");
-       assert.equal(await details.count(),1,"Optional product tools must remain available");
-       assert.equal(await details.evaluate(el=>el.open),false,"Advanced fields must start collapsed");
-       const editor=p.locator(".ds-product-editor");
-       const photoHeight=await editor.locator(".ds-product-photo-empty").evaluate(el=>el.getBoundingClientRect().height);
-       assert(photoHeight<=140,"Empty photo area too tall: "+photoHeight);
-       const collapsedHeight=await editor.evaluate(el=>el.scrollHeight);
-       await details.locator("summary").click();
-       assert.equal(await details.evaluate(el=>el.open),true);
-       assert.equal(await details.getByText("Specifications",{exact:true}).count(),1);
-       const expandedHeight=await editor.evaluate(el=>el.scrollHeight);
-       assert(expandedHeight>collapsedHeight,"Optional details did not reduce form scroll height");
-       results.push({platform,role,feature:"compact-product-entry",photoHeight,collapsedHeight,expandedHeight,status:"functional"});
-       await checkMobileLayout(p,"staff-add-stock-expanded",true);
-       await details.locator("summary").click();
-       assert.equal(await details.evaluate(el=>el.open),false);
-       await p.screenshot({path:"visual-review/platforms/android-staff-stock.png",animations:"disabled"});
+       assert.equal(await p.getByRole("button",{name:/^Add Stock$|^Add product$|Import purchase bill|Fast stock add/i}).count(),0);
+       results.push({platform,role,feature:"stock entry unavailable to Android Staff",status:"functional"});
       }else{
        const search=p.getByRole("textbox",{name:"Search tools"});
        for(const key of ["sell","products","photoFinder","lowstock","salesToday"]){
         await search.fill(key);await p.locator('[data-tool-key="'+key+'"]').click();await p.locator('#page[data-current-page="'+key+'"]').waitFor();results.push({platform,role,feature:key,status:"rendered"});
        }
        await search.fill("loanTracker");assert.equal(await p.locator('[data-tool-key="loanTracker"]').count(),0);
+       if(!mobile){
+        await search.fill("products");await p.locator('[data-tool-key="products"]').click();
+        await p.getByText("Owner manages products & prices",{exact:true}).waitFor();
+        assert.equal(await p.getByRole("button",{name:/^Add stock$|^Add product$|Import purchase bill|Fast stock add/i}).count(),0);
+        results.push({platform,role,feature:"stock entry unavailable to Windows Staff",status:"functional"});
+       }
       }
      }else{
       if(mobile){
@@ -401,6 +421,10 @@ try{
       await p.getByRole("textbox",{name:"Find a tool"}).fill("products");
       await p.locator('[data-command-key="products"]').click();
       await p.locator('#page[data-current-page="products"]').waitFor();
+      await p.getByRole("button",{name:/Add New Item/}).click();
+      await enterDemoStock(p);
+      assert.equal(createdDemoStock,1);
+      results.push({platform,role,feature:"Owner creates stock with private cost fields",status:"functional"});
       await p.getByRole("button",{name:"Import purchase bill",exact:true}).click();
       const review=p.getByRole("dialog",{name:"Purchase bill verification"});
       await review.waitFor();await review.getByRole("button",{name:/CI supplier.*CI-IMPORT-1/}).click();
@@ -464,12 +488,31 @@ try{
       assert.equal(bill.payload.lines[0].landedCost,null);assert.equal(billPosts,1);
       assert.equal(await review.getByRole("button",{name:"Verify & post purchase"}).isDisabled(),true);
       await review.getByRole("button",{name:"Close bill verification"}).click();await review.waitFor({state:"detached"});
+      const batchFiles=[
+       {name:"CI-BATCH-1.pdf",mimeType:"application/pdf",buffer:readFileSync("scripts/fixtures/purchase-scanned.pdf")},
+       {name:"CI-BATCH-2.png",mimeType:"image/png",buffer:Buffer.from(png,"base64")}
+      ];
+      for(const file of batchFiles)batchOriginals.set(createHash("sha256").update(file.buffer).digest("hex"),file);
+      await p.getByRole("button",{name:"Import purchase bill",exact:true}).click();
+      await review.getByLabel(/I am authorized to send this invoice to/).check();
+      await review.getByLabel("Upload supplier invoice file").setInputFiles([...batchFiles,batchFiles[0],{name:"invalid-bill.pdf",mimeType:"application/pdf",buffer:Buffer.from("Not a bill")}]);
+      await review.getByText("2 pending bills · 2 originals archived · 0 already posted",{exact:true}).waitFor({timeout:30000});
+      await review.getByText(/invalid-bill.pdf/).waitFor();
+      assert.equal(batchDrafts.size,2);assert.equal(archiveUploads,5);assert.equal(cloudInvoiceScans,4);
+      assert([...batchDrafts.values()].every(draft=>draft.payload.lines.length===2&&draft.payload.lines.every(item=>item.photoRequired&&item.sellingPrice===null)));
+      assert.equal(await review.getByRole("button",{name:"Verify & post purchase"}).isDisabled(),true);
+      assert.equal(billPosts,1);
+      await review.getByRole("button",{name:"Close bill verification"}).click();
+      await review.waitFor({state:"detached"});
+      results.push({platform,role,feature:"multiple supplier bills, duplicate detection and missing photos/prices held",status:"functional"});
       results.push({platform,role,feature:"offline-pdf-reader-private-unverified-draft",status:"functional"});
       results.push({platform,role,feature:"pdf-bill-ocr-archive-reopen-download",status:"functional"});
       results.push({platform,role,feature:"bill-image-upload-ocr-crop-private-archive-reopen",status:"functional"});
       console.log("PASS original screenshot input, OCR candidate crop, unverified prices and private archive reopen (mocked cloud)");
       results.push({platform,role,feature:"owner-purchase-review-save-and-post",status:"functional"});
       console.log("PASS owner purchase review UI: blank prices blocked, draft save no posting, verified posting once; mocked cloud");
+      await checkGlassPresets(p,!mobile||shell==="mobile");
+      results.push({platform,role,feature:"glass presets, local packaging OCR and pending stock",status:"functional"});
       // Actual production-variant UI navigation, not a desktop build
       // merely resized to phone width. Mock data only, no live writes.
       for(const key of modules){

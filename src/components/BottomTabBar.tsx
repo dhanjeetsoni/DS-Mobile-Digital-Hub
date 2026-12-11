@@ -27,14 +27,9 @@ interface BottomTabBarProps {
    * §4.1); `"pro"` keeps the normal tab set below, since Home/Inventory/
    * Reports are all already part of Pro's curated set (§4.2). */
   mobileOwnerMode?: "lite" | "pro" | null;
-  /** Opens the Add-Product modal — Owner Lite's "Add Stock" tab (§4.1) and
-   * staff's fixed "Add Stock / Add Product" screen (§3 item 2) both use
-   * this; see AddProductModal.tsx's hideCostFields for how the same modal
-   * stays cost/margin-free for a staff caller. */
+  /** Opens stock entry for Owner Lite. */
   onOpenAddStock?: () => void;
-  /** Phase 17.3 (DS Mobile staff fixed 5-screen set, `mobile` build only).
-   * `true` only for a staff identity on the `mobile` build — replaces the
-   * whole tab set below with the fixed 5 (§3), overriding
+  /** Show the fixed Staff tabs on the Unified Android app. This overrides
    * allowedSections/ownerOnly filtering entirely rather than combining
    * with it, since this set isn't admin-configurable on this build.
    * `false`/`undefined` everywhere else — staff on Windows/other Android
@@ -69,7 +64,6 @@ export default function BottomTabBar({
   if (mobileStaffFixedNav) {
     const fixedTabs: { key: string; label: string; icon: React.ComponentType<{ size?: number | string }>; onClick: () => void; active: boolean }[] = [
       { key: "sell", label: "Sell", icon: ShoppingCart, onClick: () => onNavigate("sell"), active: currentPage === "sell" },
-      ...(onOpenAddStock ? [{ key: "addStock", label: "Add Stock", icon: Package, onClick: onOpenAddStock, active: false }] : []),
       { key: "stock", label: "Stock", icon: Search, onClick: () => onNavigate("products"), active: currentPage === "products" },
       { key: "alerts", label: "Alerts", icon: Bell, onClick: () => onNavigate("lowstock"), active: currentPage === "lowstock" },
       { key: "sales", label: "Sales", icon: DollarSign, onClick: () => onNavigate("salesToday"), active: currentPage === "salesToday" },

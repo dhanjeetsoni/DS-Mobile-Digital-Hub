@@ -29,3 +29,9 @@
 
 /* Keep authentication usable when Android's IME reduces the visible viewport. */
 .gate-screen{overflow-y:auto;overflow-x:hidden;align-items:safe center;padding:16px;box-sizing:border-box;overscroll-behavior:contain}.gate-auth-card{max-width:420px;min-width:0;flex-shrink:0;box-sizing:border-box}.gate-card{flex-shrink:0;box-sizing:border-box}.gate-auth-card .gate-back-link{min-height:44px;align-items:center}.gate-auth-card input{max-width:100%;box-sizing:border-box}.gate-screen .gate-orb,.gate-screen::before{animation:none}.gate-screen .gate-card,.gate-screen .gate-auth-card{animation:none;transform:none}@media(max-width:600px){.gate-screen{padding:10px}.gate-auth-card{padding:18px 15px!important}.gate-auth-card .modal-actions{position:static!important}.gate-auth-card .btn.primary{min-height:44px}}
+.ds-fast-stock{width:min(460px,calc(100vw - 16px));max-height:calc(100dvh - 16px);overflow:auto;overscroll-behavior:contain}
+.jam-fast-photo{display:block;width:100%;max-height:170px;object-fit:contain;border-radius:10px;margin-bottom:8px;background:var(--card)}
+.jam-stock-stepper{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px;align-items:center}
+.jam-stock-stepper input{text-align:center}
+.jam-stock-shortcuts{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 12px}
+.jam-glass-prices{margin:12px 0}

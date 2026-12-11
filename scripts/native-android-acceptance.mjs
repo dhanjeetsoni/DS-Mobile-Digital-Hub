@@ -2,15 +2,13 @@ import {chromium} from "playwright";
 import {execFileSync,spawn} from "node:child_process";
 import {mkdirSync,writeFileSync,readFileSync,rmSync} from "node:fs";
 import assert from "node:assert/strict";
+import {stockProbe,stockServerId,lastProduct,catalogProductId,catalogRows,scopedCatalog,sampleProductsCount,addLateCatalogItem,enterDemoStock,verifyDemoStockRequest,newStockName,checkGlassPresets} from "./fixtures/catalog-stress.mjs";
 const host="https://dsmdh-ci.invalid",shop="11111111-1111-4111-8111-111111111111";
 const ids={manager:"22222222-2222-4222-8222-222222222222",staff:"33333333-3333-4333-8333-333333333333"};
 const results=[];
 const navSource=readFileSync("src/components/Sidebar.tsx","utf8");
 const modules=[...navSource.matchAll(/\{\s*key:\s*"([^"]+)",\s*label:\s*"([^"]+)"/g)].map(m=>m[1]);
 mkdirSync("visual-review/platforms",{recursive:true});
-const stockProbe={id:"ci-stock-local",sku:"CI-STOCK-SYNC",name:"CI Stock Sync Probe",brand:"CI",category:"Chargers & Cables",stock:10,minStock:1,purchasePrice:5,sellingPrice:20,pendingCost:false,photo:"",compatibleModels:[],units:[],warrantyEnabled:false,warrantyMonths:0,requireCustomerDetails:false,createdAt:"2026-01-01",updatedAt:"2026-01-01"};
-const state={products:[stockProbe],settings:{shopName:"CI Synthetic Shop",setupWizardDismissed:true}};
-const stockServerId="44444444-4444-4444-8444-444444444444";
 const token=role=>["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",Buffer.from(JSON.stringify({sub:ids[role],aud:"authenticated",role:"authenticated",exp:Math.floor(Date.now()/1000)+3600})).toString("base64url"),"ci-only-signature"].join(".");
 const user=role=>({id:ids[role],aud:"authenticated",role:"authenticated",email:role+"@staff.dsmdh.internal",app_metadata:{provider:"email",providers:["email"]},user_metadata:{},created_at:"2026-01-01T00:00:00Z"});
 const profile=(role,enabled=true)=>({id:ids[role],email:user(role).email,full_name:"CI "+role,staff_name:"CI "+role,staff_login_id:role,store_id:shop,role,access_enabled:enabled,access_mode:"no_restriction",access_expires_at:null,access_granted_at:null,visibility_from:null,force_logout_at:null});
@@ -101,7 +99,9 @@ for(const role of ["staff","manager"]){
   assert(ctx&&p,"Native WebView app page missing after startup wait");
   const url=new URL(p.url()).origin;
   assert(/^https?:\/\/(tauri\.localhost|localhost)(:\d+)?$/.test(url),"Unexpected native origin "+url);
-    let signInCount=0,hasPin=false,disabled=false,serverStock=10,stockReadFailed=false,stockReadCount=0;const unexpected=[],errors=[],rpcCalls=[];
+    const state=scopedCatalog(role);
+    let nativeSalePosts=0;
+    let signInCount=0,hasPin=false,disabled=false,serverStock=10,stockReadFailed=false,stockReadCount=0,lastStock=9,createdDemoStock=0,latePageReads=0;const unexpected=[],errors=[],rpcCalls=[];
     p.on("pageerror",e=>errors.push(e.message));
     // Fail-safe isolation: every non-local request is intercepted, no real database,
     // credential, provider, device registration or external notification can be touched.
@@ -129,6 +129,34 @@ for(const role of ["staff","manager"]){
       if(name==="get_own_pin_status")return json({hasPin,revision:hasPin?"fixture-r1":"fixture-r0",lockedUntil:null});
       if(name==="change_my_pin"){const b=req.postDataJSON();if(role!=="manager"||b?.p_new_pin!=="5826"||hasPin)return json({ok:false});hasPin=true;return json({ok:true,revision:"fixture-r1"});}
       if(name==="verify_own_pin")return json({ok:req.postDataJSON()?.p_pin==="5826",revision:"fixture-r1"});
+      if(name==="upsert_product_catalog"&&req.postDataJSON().p_name==="Tempered Glass · Vivo Y20 · Standard"){
+       assert.equal(role,"manager");
+       const body=req.postDataJSON();
+       assert.equal(body.p_review_status,"pending_review");
+       assert.equal(body.p_selling_price,99.5);
+       assert.equal(body.p_pending_cost,true);
+       return json("14444444-4444-4444-8444-222222222222");
+      }
+      if(name==="upsert_product_catalog"&&req.postDataJSON().p_name===newStockName){
+       assert.equal(role,"manager");verifyDemoStockRequest(req.postDataJSON());createdDemoStock++;
+       return json("14444444-4444-4444-8444-111111111111");
+      }
+      if(name==="reserve_invoice_number")return json("QA-NATIVE-0001");
+      if(name==="resolve_product_for_sale"){
+       const body=req.postDataJSON();
+       assert([stockProbe.id,lastProduct.id].includes(body.p_local_id));
+       assert.equal(body.p_cost_price,role==="staff"?0:body.p_local_id===stockProbe.id?5:2);
+       return json(catalogProductId(body.p_local_id));
+      }
+      if(["atomic_complete_sale","atomic_complete_sale_v2"].includes(name)){
+       const body=req.postDataJSON();
+       assert.equal(body.p_items.length,2);
+       assert.equal(body.p_items.find(line=>line.product_id===catalogProductId(lastProduct.id)).unit_price,5);
+       assert.equal(body.p_items.find(line=>line.product_id===stockServerId).unit_price,20);
+       assert.equal(body.p_amount_paid,25);
+       nativeSalePosts++;lastStock--;
+       return json("77777777-7777-4777-8777-777777777777");
+      }
       if(name==="load_scoped_store_state")return json({state,version:1,storeId:shop});
       if(name==="touch_staff_last_active"||name==="touch_staff_offline_download")return json(null);
       // Unimplemented RPCs must fail explicitly; rendered module coverage
@@ -136,9 +164,10 @@ for(const role of ["staff","manager"]){
       return json({code:"CI_UNIMPLEMENTED",message:"Synthetic backend does not implement this operation"},503);
      }
      if(u.pathname==="/rest/v1/products_staff_view"&&req.method()==="GET"){
-      if(u.searchParams.has("id")&&u.searchParams.get("id").startsWith("gt."))return json([]);
       if((u.searchParams.get("select")||"").includes("stock_qty")){stockReadCount++;if(stockReadFailed)return json({message:"CI transient stock read failure"},503);}
-      return json([{id:stockServerId,client_id:stockProbe.id,sku:stockProbe.sku,model:stockProbe.name,brand:stockProbe.brand,category:stockProbe.category,stock_qty:serverStock,min_stock:1,selling_price:20,mrp:null}]);
+      const rows=catalogRows(u.searchParams,serverStock,lastStock);
+      if(u.searchParams.get("id")?.startsWith("gt.")&&rows.some(row=>row.client_id===lastProduct.id))latePageReads++;
+      return json(rows);
      }
      if(u.pathname.startsWith("/rest/v1/")&&req.method()==="GET")return json([]);
      if(u.pathname.startsWith("/functions/v1/"))return json({error:"External providers disabled in fixture"},503);
@@ -240,11 +269,27 @@ for(const role of ["staff","manager"]){
      results.push({platform,role,feature:"service cart with paise, increment/decrement and removal",status:"functional"});
      console.log("PASS actual platform service cart "+platform+"/"+role);
 
+     assert.equal(sampleProductsCount,1000);
+     const lateLine=await addLateCatalogItem(p);
+     assert(latePageReads>0,"Did not read the final relational catalog page");
+     await stockCard.getByRole("button",{name:"Add to Bill",exact:true}).click();
+     await p.getByRole("button",{name:/Complete Checkout & Print Bill/}).click();
+     await p.getByPlaceholder("Customer name",{exact:true}).fill("QA Android customer");
+     await p.getByPlaceholder(/10-digit mobile/).fill("9000000000");
+     await p.getByRole("button",{name:"Generate & Print Invoice"}).click();
+     const closeInvoice=p.getByRole("button",{name:"Close invoice",exact:true});
+     await closeInvoice.waitFor({timeout:20000});
+     await p.getByText("QA-NATIVE-0001",{exact:true}).first().waitFor();
+     assert.equal(nativeSalePosts,1);
+     await closeInvoice.click();
+     await lateLine.waitFor({state:"detached"});
+     results.push({platform,role,feature:"1,000-item catalog and two-line native checkout",status:"functional"});
+
      if(role==="staff"){
       await p.waitForFunction(()=>document.querySelector("#page")?.getAttribute("data-current-page")!=="loanTracker");
       if(mobile){
        const nav=p.getByRole("navigation",{name:"Primary navigation"});
-       assert.deepEqual(await nav.getByRole("button").allTextContents(),["Sell","Add Stock","Stock","Alerts","Sales"]);
+       assert.deepEqual(await nav.getByRole("button").allTextContents(),["Sell","Stock","Alerts","Sales"]);
        for(const [label,key] of [["Sell","sell"],["Stock","products"],["Alerts","lowstock"],["Sales","salesToday"]]){
         await nav.getByRole("button",{name:label,exact:true}).click();await p.locator('#page[data-current-page="'+key+'"]').waitFor();
         if(key==="salesToday"){
@@ -263,27 +308,8 @@ for(const role of ["staff","manager"]){
         await checkMobileLayout(p,"staff-"+key);
         await p.screenshot({path:"visual-review/platforms/staff-"+key+".png",animations:"disabled"});
        }
-       await nav.getByRole("button",{name:"Add Stock",exact:true}).click();
-       await p.getByText(/Add New Item|Add New Product|Add Product/).first().waitFor({timeout:10000});
-       assert.equal(await p.getByText(/Original \/ Purchase Price|Confidential Price/,{exact:false}).count(),0,"Staff stock form exposed owner price fields");
-       await checkMobileLayout(p,"staff-add-stock",true);
-       const details=p.locator(".ds-product-editor details.ds-optional-details");
-       assert.equal(await details.count(),1,"Optional product tools must remain available");
-       assert.equal(await details.evaluate(el=>el.open),false,"Advanced fields must start collapsed");
-       const editor=p.locator(".ds-product-editor");
-       const photoHeight=await editor.locator(".ds-product-photo-empty").evaluate(el=>el.getBoundingClientRect().height);
-       assert(photoHeight<=140,"Empty photo area too tall: "+photoHeight);
-       const collapsedHeight=await editor.evaluate(el=>el.scrollHeight);
-       await details.locator("summary").click();
-       assert.equal(await details.evaluate(el=>el.open),true);
-       assert.equal(await details.getByText("Specifications",{exact:true}).count(),1);
-       const expandedHeight=await editor.evaluate(el=>el.scrollHeight);
-       assert(expandedHeight>collapsedHeight,"Optional details did not reduce form scroll height");
-       results.push({platform,role,feature:"compact-product-entry",photoHeight,collapsedHeight,expandedHeight,status:"functional"});
-       await checkMobileLayout(p,"staff-add-stock-expanded",true);
-       await details.locator("summary").click();
-       assert.equal(await details.evaluate(el=>el.open),false);
-       await p.screenshot({path:"visual-review/platforms/android-staff-stock.png",animations:"disabled"});
+       assert.equal(await p.getByRole("button",{name:/^Add Stock$|^Add product$|Import purchase bill|Fast stock add/i}).count(),0);
+       results.push({platform,role,feature:"stock entry unavailable to Android Staff",status:"functional"});
       }else{
        const search=p.getByRole("textbox",{name:"Search tools"});
        for(const key of ["sell","products","photoFinder","lowstock","salesToday"]){
@@ -311,6 +337,15 @@ for(const role of ["staff","manager"]){
        await p.getByRole("button",{name:"Switch to Pro",exact:true}).click();await p.getByTitle("Switch back to Lite Mode").waitFor();
        assert(rpcCalls.includes("verify_own_pin"));
       }
+      await p.getByRole("button",{name:"Open global tool search"}).click();
+      await p.getByRole("textbox",{name:"Find a tool"}).fill("products");
+      await p.locator('[data-command-key="products"]').click();
+      await p.getByRole("button",{name:/Add New Item/}).click();
+      await enterDemoStock(p);
+      assert.equal(createdDemoStock,1);
+      results.push({platform,role,feature:"Owner creates stock on Android with private cost fields",status:"functional"});
+      await checkGlassPresets(p,process.argv[2]==="390");
+      results.push({platform,role,feature:"glass presets and pending stock on native Android",status:"functional"});
       // Actual production-variant UI navigation, not a desktop build
       // merely resized to phone width. Mock data only, no live writes.
       for(const key of modules){

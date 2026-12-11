@@ -652,6 +652,7 @@ export interface CybercafeService {
 
 export interface Expense {
   id: string;
+  payrollId?:string;
   recurringFrequency?:"weekly"|"monthly";
   recurringSourceId?:string;
   recurringDueDate?:string;

@@ -28,6 +28,8 @@ Migration 20261126053417 extends the existing private checkpoint to include the 
 ## Independent encrypted export
 
 The `dsmdh-business-v2` export stores the original PostgreSQL JSON in `payloadText`. Verify `sha256` against the exact UTF-8 bytes and use that original string when importing into a disposable database. Keep the file's `formatVersion` when constructing the recovery checkpoint. Legacy encrypted exports still decrypt for inspection. Export a fresh checkpoint for checksum-verifiable recovery.
+
+Use the Supabase project backup to retain private staff leave and payroll records. Business checkpoints include the linked salary expenses. In-place business recovery rejects a checkpoint that would remove or alter an existing paid payroll expense.
 Owner Backup screen adds a fresh verified server checkpoint encrypted client-side as `.dsbackup`: AES-256-GCM, random 128-bit salt and 96-bit IV, PBKDF2-SHA256 600,000 iterations, fixed authenticated format metadata. Passphrase at least 14 characters; do not reuse login PIN. Export checks v2 accounting records and counts, decrypts once to confirm integrity before requesting download. Copy encrypted file to independent secure media/storage; verify saved copy through Verify encrypted file. No auto-upload or independent storage provider configured. Decrypt for operator recovery explicitly exports plaintext (not automatic restoration); server checksum validation and operator restore remain necessary. File does not include R2/storage bytes, auth secrets or unsynced device edits. Keep passphrase separately. Lost passphrase is unrecoverable. Existing JSON/HTML export remains available.
 
 ## Recovery format v3: IMEI reservation history

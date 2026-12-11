@@ -19,6 +19,7 @@ import {
 import { Database, StaffAttendanceRecord } from "../types";
 import { inr } from "../utils/indianCurrency";
 import { todayStr, nowTimeStr, uid } from "../utils/fifoEngine";
+import { StaffWorkRecords } from "./StaffWorkRecords";
 
 interface StaffAttendanceViewProps {
   db: Database;
@@ -97,6 +98,7 @@ export const StaffAttendanceView: React.FC<StaffAttendanceViewProps> = ({
           </div>
 
           <div style={{ display: "flex", gap: "8px" }}>
+            {storeId&&<button type="button" className="btn sm" onClick={()=>document.getElementById("staff-work-records")?.scrollIntoView({block:"start"})}>Leave and payroll</button>}
             <span style={{ fontSize: "13px", fontWeight: 800, color: "var(--brand)", background: "var(--blue-light)", padding: "6px 12px", borderRadius: "999px" }}>
               📅 Today: {today}
             </span>
@@ -339,6 +341,7 @@ export const StaffAttendanceView: React.FC<StaffAttendanceViewProps> = ({
           </div>
         )}
       </div>
+      {storeId&&<StaffWorkRecords ownerTools={ownerTools} roster={roster} currentUserId={currentUserId} storeId={storeId}/>}
     </div>
   );
 };

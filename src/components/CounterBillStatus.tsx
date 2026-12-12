@@ -6,6 +6,11 @@ import {sqliteList} from "../services/localSqlite";
 import {QUEUE_CHANGED, STATE_DIRTY} from "../services/syncWake";
 import {billModules, billNeedsReview, isDelivered, mergeCounterBills, pendingCounterBills, type CounterBill} from "../services/counterBillStatus";
 
+const counterDate = new Intl.DateTimeFormat("en-IN", {dateStyle:"medium", timeZone:"Asia/Kolkata"});
+function receivedDay(value: string) {
+  const date = Date.parse(value.length === 10 ? value : value.replace(" ", "T").replace(/([+-][0-9]{2})$/, "$1:00"));
+  return Number.isFinite(date) ? counterDate.format(date) : value.slice(0,10);
+}
 const syncLabels = {pending:"Pending sync", syncing:"Syncing", failed:"Sync retry due", review:"Sync needs review", synced:"Synced"};
 
 function telegramLabel(bill: CounterBill) {
@@ -198,7 +203,7 @@ export function CounterBillStatus({profileId, storeId, role, readSnapshot, syncN
     <p className="hint">{matching.length} matching bills{cloud?.truncated ? " in the available results" : ""}. Search by reference for older bills.</p>
     <ul className="counter-bill-list">
       {matching.slice(0, shown).map(bill => <li className="counter-bill-row" key={bill.key}>
-        <div><strong>{bill.reference}</strong><small>{billModules[bill.module]}{bill.recordedAt && " · " + bill.recordedAt.slice(0,10)}{bill.localReference && bill.localReference !== bill.reference ? " · " + bill.localReference : ""}</small></div>
+        <div><strong>{bill.reference}</strong><small>{billModules[bill.module]}{bill.recordedAt && " · " + receivedDay(bill.recordedAt)}{bill.localReference && bill.localReference !== bill.reference ? " · " + bill.localReference : ""}</small></div>
         <div><small>Sync</small><span className="badge">{syncLabels[bill.sync]}</span></div>
         <div><small>Telegram</small><span className={`badge ${isDelivered(bill) ? "ok" : billNeedsReview(bill) ? "amber" : ""}`}>{telegramLabel(bill)}</span>
           {bill.outboxId && <small>Text {bill.textSent ? "✓" : "waiting"} · PDF {bill.pdfSent ? "✓" : "waiting"}</small>}

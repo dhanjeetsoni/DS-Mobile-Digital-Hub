@@ -100,7 +100,7 @@ begin
       left(coalesce(nullif(o.bill_payload->>'reference',''),r.reference,nullif(o.bill_source_key,''),'Bill ' || o.id::text),180) as reference,
       r.operation_id, left(q.reference,180) as local_reference, o.created_at::text as recorded,
       'synced'::text as sync, o.status as telegram, o.id as outbox_id,
-      o.telegram_message_id is not null as text_sent, o.telegram_document_id is not null as pdf_sent,
+      nullif(btrim(o.telegram_message_id),'') is not null as text_sent, nullif(btrim(o.telegram_document_id),'') is not null as pdf_sent,
       o.status='pending' and not bot_connected as waiting_for_bot,
       o.status='pending' and bot_connected and o.attempts>0 as retry_scheduled,
       actor_role='owner' and o.status='failed' and coalesce(o.last_error,'') not like 'RESTORE_REVIEW_REQUIRED:%' as can_retry
@@ -110,7 +110,7 @@ begin
     where o.store_id = p_store_id and (o.sale_id is not null or o.bill_source_key is not null or o.bill_payload is not null)
       and (shop_view or (coalesce(r.writer,o.counter_actor_id) = actor and (visibility_start is null or coalesce(r.created_at,o.created_at) >= visibility_start)))
       and (search_ref<>'' or o.created_at >= since_at or o.status is distinct from 'sent'
-        or o.telegram_message_id is null or o.telegram_document_id is null)
+        or nullif(btrim(o.telegram_message_id),'') is null or nullif(btrim(o.telegram_document_id),'') is null)
   ), confirmed as (
     select r.key,r.module,coalesce(r.reference,r.key) as reference,r.operation_id,left(q.reference,180) as local_reference,r.created_at::text as recorded
     from visible_relational r

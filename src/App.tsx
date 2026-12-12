@@ -1451,7 +1451,7 @@ export default function App() {
   // Postgres yet. Reading the local queue (not the server) means this works
   // even fully offline, which is exactly when the number matters most.
   const [billStatusOpen, setBillStatusOpen] = useState(false);
-  useEffect(()=>setBillStatusOpen(false),[cloudProfile?.id,cloudProfile?.store_id,gateUnlocked]);
+  useEffect(()=>setBillStatusOpen(false),[cloudProfile?.id,cloudProfile?.store_id,cloudProfile?.role,gateUnlocked]);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   useEffect(() => {
     let active = true;
@@ -6280,7 +6280,7 @@ export default function App() {
       )}
 
       {billStatusOpen && cloudProfile?.store_id && cloudProfile?.id && <CounterBillStatus
-        key={cloudProfile.id+":"+cloudProfile.store_id}
+        key={cloudProfile.id+":"+cloudProfile.store_id+":"+cloudProfile.role}
         storeId={cloudProfile.store_id} profileId={cloudProfile.id} role={cloudProfile.role}
         readSnapshot={()=> {
           const base=cloudBaseRef.current;

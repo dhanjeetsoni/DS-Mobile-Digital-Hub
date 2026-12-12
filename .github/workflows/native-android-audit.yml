@@ -60,6 +60,14 @@ jobs:
         run: node scripts/ci-wire-android-counter-printer.mjs
       - name: Configure Android keyboard resize
         run: node scripts/ci-wire-android-window-resize.mjs
+      - name: Cache Gradle dependency downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+          key: android-gradle-${{ runner.os }}-${{ hashFiles('package-lock.json', 'src-tauri/Cargo.toml', 'src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: android-gradle-${{ runner.os }}-
       - name: Build isolated debug APK once (never publish)
         shell: bash
         run: |

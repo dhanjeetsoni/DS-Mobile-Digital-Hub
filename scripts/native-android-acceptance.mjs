@@ -1,3 +1,4 @@
+import {counterBillFixture, checkCounterBillStatus} from "./fixtures/counter-bill-status.mjs";
 import {chromium} from "playwright";
 import {execFileSync,spawn} from "node:child_process";
 import {mkdirSync,writeFileSync,readFileSync,rmSync} from "node:fs";
@@ -125,6 +126,7 @@ for(const role of ["staff","manager"]){
      if(u.pathname.startsWith("/rest/v1/rpc/")){
       const name=u.pathname.split("/").pop();rpcCalls.push(name);
       if(name==="current_account_allowed"||name==="register_staff_session")return json(!disabled);
+      if(name==="read_counter_bill_status")return json(counterBillFixture(role,req.postDataJSON(),shop));
       if(name==="get_my_staff_access_policy")return json(policy);
       if(name==="get_own_pin_status")return json({hasPin,revision:hasPin?"fixture-r1":"fixture-r0",lockedUntil:null});
       if(name==="change_my_pin"){const b=req.postDataJSON();if(role!=="manager"||b?.p_new_pin!=="5826"||hasPin)return json({ok:false});hasPin=true;return json({ok:true,revision:"fixture-r1"});}
@@ -186,6 +188,8 @@ for(const role of ["staff","manager"]){
      results.push({platform,role,feature:"cold-launch-login",elapsedMs:Math.round(performance.now()-launchStart),launchOutput,status:"measured"});
      assert.equal(signInCount,2);
      assert.equal(await p.locator("#staff-gate-password").count(),0);
+     await checkCounterBillStatus(p,role);
+     results.push({platform,role,feature:"counter-bill-delivery-and-sync-status",status:"functional"});
      if(role==="staff"){
       // This AVD has no bonded printers. Exercise the real IPC and Kotlin
       // bridge without printing on a device or touching shop data.

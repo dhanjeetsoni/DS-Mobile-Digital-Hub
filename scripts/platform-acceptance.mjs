@@ -1,3 +1,4 @@
+import {counterBillFixture, checkCounterBillStatus} from "./fixtures/counter-bill-status.mjs";
 import {chromium} from "playwright";
 import {execFileSync,spawn} from "node:child_process";
 import {mkdirSync,writeFileSync,readFileSync,rmSync} from "node:fs";
@@ -83,6 +84,7 @@ try{
      if(u.pathname.startsWith("/rest/v1/rpc/")){
       const name=u.pathname.split("/").pop();rpcCalls.push(name);
       if(name==="current_account_allowed"||name==="register_staff_session")return json(!disabled);
+      if(name==="read_counter_bill_status")return json(counterBillFixture(role,req.postDataJSON(),shop));
       if(name==="get_my_staff_access_policy")return json(policy);
       if(name==="read_staff_work_records")return json({leave:[],payroll:[]});
       if(name==="get_own_pin_status")return json({hasPin,revision:hasPin?"fixture-r1":"fixture-r0",lockedUntil:null});
@@ -200,6 +202,8 @@ try{
      await p.locator("#app").waitFor({timeout:30000});
      assert.equal(signInCount,2);
      assert.equal(await p.locator("#staff-gate-password").count(),0);
+     await checkCounterBillStatus(p,role);
+     results.push({platform,role,feature:"counter-bill-delivery-and-sync-status",status:"functional"});
      // Operate the actual POS in each platform/role, with the network
      // isolated. Verify a paise-valued service, quantity, and removal.
      await p.getByRole("button",{name:"Open global tool search"}).click();

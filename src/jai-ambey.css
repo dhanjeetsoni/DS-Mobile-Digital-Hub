@@ -35,3 +35,14 @@
 .jam-stock-stepper input{text-align:center}
 .jam-stock-shortcuts{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 12px}
 .jam-glass-prices{margin:12px 0}
+
+.counter-bill-dialog{margin:auto;width:min(920px,calc(100% - 24px));max-height:calc(100dvh - 32px);overflow:auto;color:var(--ink);background:var(--paper)}
+.counter-bill-dialog::backdrop{background:rgba(12,18,34,.62)}
+.counter-bill-toolbar,.counter-bill-filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-block:12px}
+.counter-bill-filters .field{flex:1 1 145px;min-width:0;margin:0}
+.counter-bill-list{list-style:none;display:grid;gap:6px;margin:0 0 12px;padding:0}
+.counter-bill-row{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) minmax(0,1.2fr) auto;align-items:start;gap:8px;padding:10px;border:1px solid var(--line);border-radius:10px}
+.counter-bill-row strong,.counter-bill-row small{display:block;overflow-wrap:anywhere}
+.counter-bill-row small{color:var(--muted);margin-top:3px}
+.counter-bill-row .badge{white-space:normal;max-width:100%}
+@media(max-width:560px){.counter-bill-row{grid-template-columns:repeat(2,minmax(0,1fr))}.counter-bill-row>div:first-child{grid-column:1/-1}}

@@ -136,6 +136,7 @@ import { mergeStoreState, sameState } from "./services/syncMerge";
 import {scopedQueueRows, scopeMatches, chooseSnapshotRecovery} from "./services/scopedRecovery";
 import { saveSnapshotRecovery, readSnapshotRecovery, clearSnapshotRecovery, archiveSnapshotRecovery } from "./services/repository";
 import {EncryptedBackupPanel} from "./components/EncryptedBackupPanel";
+import {CounterBillStatus} from "./components/CounterBillStatus";
 import {TelegramBillMonitor} from "./components/TelegramBillMonitor";
 import {emitSyncEvent,QUEUE_CHANGED,STATE_DIRTY,createSyncWake} from "./services/syncWake";
 import {availableStock,combineStockCaps,emptyStockView,pendingSaleCaps,reconcileStockRead,readScopedStock,cacheScopedStock,skuStockKey,type StockView} from "./utils/stockConsistency";
@@ -1449,6 +1450,8 @@ export default function App() {
   // local offline queue (sql.js, on-device) that haven't been replayed to
   // Postgres yet. Reading the local queue (not the server) means this works
   // even fully offline, which is exactly when the number matters most.
+  const [billStatusOpen, setBillStatusOpen] = useState(false);
+  useEffect(()=>setBillStatusOpen(false),[cloudProfile?.id,cloudProfile?.store_id,gateUnlocked]);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   useEffect(() => {
     let active = true;
@@ -6001,6 +6004,7 @@ export default function App() {
           <button type="button" className="btn sm ds-mobile-tools-toggle" aria-expanded={mobileToolsOpen} aria-controls="ds-mobile-tools ds-mobile-quick-rail" onClick={()=>setMobileToolsOpen(v=>!v)}>{mobileToolsOpen?"Close tools":"Tools"}</button>
           <div className="top-actions" id="ds-mobile-tools">
             {isMobileStaffFixedNavActive&&staffAllowedSections?.includes("staffAttendance")&&<button type="button" className="btn sm" onClick={()=>navigateRetail("staffAttendance")}>Attendance</button>}
+            {cloudProfile?.store_id && cloudProfile?.id && <button className="btn sm ds-always-top" type="button" onClick={()=>setBillStatusOpen(true)}>Bills &amp; Sync</button>}
             {appUpdateInfo && (
               <div className="ds-always-top"><UpdateAvailablePill
                 info={appUpdateInfo}
@@ -6275,6 +6279,15 @@ export default function App() {
         />
       )}
 
+      {billStatusOpen && cloudProfile?.store_id && cloudProfile?.id && <CounterBillStatus
+        key={cloudProfile.id+":"+cloudProfile.store_id}
+        storeId={cloudProfile.store_id} profileId={cloudProfile.id} role={cloudProfile.role}
+        readSnapshot={()=> {
+          const base=cloudBaseRef.current;
+          if(scopeMatches(base,{profileId:cloudProfile.id,storeId:cloudProfile.store_id})&&base)return {base:base.state,local:dbRef.current};
+        }}
+        syncNow={()=>{emitSyncEvent(STATE_DIRTY);return flushOfflineQueue();}} onClose={()=>setBillStatusOpen(false)}
+      />}
       {isPurchaseBillReviewOpen && ownerMode && !isStaffIdentity && <PurchaseBillReviewModal key={cloudProfile?.id||"local"} connected={!!cloudProfile?.store_id&&["owner","manager"].includes(cloudProfile?.role)} storeId={cloudProfile?.store_id||""} products={db.products} purchases={db.purchases} glassPrices={db.settings.glassPrices} onClose={()=>setIsPurchaseBillReviewOpen(false)} onPosted={async()=>{const scope=cloudBaseRef.current;if(!scope)return false;const fresh=await loadCloudState();if(!fresh?.state||fresh.storeId!==scope.storeId||!scopeMatches(cloudBaseRef.current,scope))return false;await acceptRemoteState(fresh.state,fresh.version,scope.profileId,scope.storeId);return (cloudBaseRef.current?.version||0)>=fresh.version;}}/>}
       <EditProductModal
         isOpen={isEditProductOpen}

@@ -9,13 +9,13 @@ class Entrypoint(HTMLParser):
         self.refs=set()
     def handle_starttag(self, tag, attrs):
         a=dict(attrs)
-        url=a.get("src") if tag=="script" else a.get("href") if tag=="link" and a.get("rel") in ("stylesheet","modulepreload") else None
+        url=a.get("src") if tag=="script" else a.get("href") if tag=="link" and a.get("rel") in ("stylesheet","modulepreload","icon") else None
         if not url: return
         u=urlsplit(url)
         if u.scheme or u.netloc: return
         name=unquote(u.path).lstrip("/")
         if name.startswith("./"): name=name[2:]
-        if name.endswith((".js",".css")): self.refs.add(name)
+        if name.endswith((".js",".css",".png")): self.refs.add(name)
 def frontend_refs(dist):
     parser=Entrypoint()
     parser.feed((dist/"index.html").read_text(encoding="utf-8"))

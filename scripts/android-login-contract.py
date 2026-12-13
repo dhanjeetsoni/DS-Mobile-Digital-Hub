@@ -14,7 +14,8 @@ def check(path, package, phase):
         m = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get("bounds", ""))
         return m and int(m[3]) > int(m[1]) and int(m[4]) > int(m[2]) and n.get("enabled") == "true"
     text = " ".join(label(n) for n in nodes)
-    assert "login id" in text and "password" in text and "android access area" in text, "Unified login labels missing"
+    assert "login id" in text and "password" in text and "jai ambey mobiles" in text, "Branded unified login labels missing"
+    assert "android access area" not in text and "pehli baar" not in text, "Removed instructions returned to Android login"
     edits = [n for n in nodes if n.get("class") == "android.widget.EditText" and visible(n) and n.get("focusable") == "true"]
     assert len(edits) == 2 and sum(n.get("password") == "true" for n in edits) == 1, "Login and protected password input missing"
     def button(match):

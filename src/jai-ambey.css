@@ -65,3 +65,55 @@
 .jam-bill-photo.expanded { cursor: zoom-out; }
 .jam-bill-photo.expanded img { width: min(38rem, 100%); height: auto; max-height: 68vh; }
 @media print { .jam-bill-attachments { display: none !important; } }
+
+.jam-gate-logo { display:block; flex:none; border-radius:24%; object-fit:contain; }
+.gate-brand .jam-gate-logo { margin:0 auto 12px; }
+.gate-screen.jam-devotional-login {
+  background:radial-gradient(ellipse at 50% 12%,#5d2a31 0, #321827 53%, #210c1d 100%);
+  padding:max(10px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) max(10px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));
+}
+.jam-devotional-login::before,.jam-devotional-login .gate-orb { display:none; }
+.gate-screen.jam-devotional-login .gate-auth-card {
+  max-width:400px; margin-block:auto; padding:0!important;
+  border:1px solid #b16e49; border-radius:22px; background:#fff9f0;
+  color:#30182a; box-shadow:0 18px 65px #17071188;
+}
+.jam-login-brand {
+  display:grid; justify-items:center; padding:17px 14px 13px;
+  text-align:center; border-radius:21px 21px 0 0;
+  border-bottom:1px solid #ce975f; color:#fff6e5;
+  background:radial-gradient(ellipse at 50% 30%,#652d30 0,#3c1a2a 64%,#301628 100%);
+}
+.jam-login-brand p { margin:8px 0 2px; color:#ffdb9f; font-size:13px; }
+.jam-login-brand h1 { margin:0; font-size:clamp(16px,4.6vw,20px); line-height:1.22; font-weight:750; letter-spacing:-.022em; }
+.jam-login-medallion { position:relative; display:grid; place-items:center; width:84px; aspect-ratio:1; }
+.jam-login-medallion::before {
+  content:""; position:absolute; inset:0; border:1px dashed #efb774; border-radius:50%;
+  animation:jam-login-halo 780ms cubic-bezier(.18,.7,.3,1) both;
+}
+.jam-login-portrait { display:block; width:72px; height:72px; object-fit:cover; border-radius:50%; border:2px solid #f6cc89; }
+.jam-login-mark { position:absolute; right:-8px; bottom:0; display:block; width:33px; height:33px; border-radius:27%; border:1px solid #f6cc89; }
+@keyframes jam-login-halo { from { transform:scale(.82) rotate(-20deg); opacity:.22; } to { transform:none; opacity:1; } }
+.jam-devotional-login form { padding:15px 20px 19px; }
+.jam-devotional-login .jam-login-title { margin:0 0 10px; color:#30182a; font-size:18px; font-weight:760; letter-spacing:-.02em; }
+.jam-devotional-login .field label { color:#4b303b; }
+.jam-devotional-login .field input {
+  min-height:46px; width:100%; background:#fffdf9; color:#30182a; border:1px solid #c5aa9d;
+  border-radius:10px; font-size:16px;
+}
+.jam-devotional-login .field input::placeholder { color:#765b67; opacity:1; }
+.jam-devotional-login :where(button,input):focus-visible { outline:2px solid #ab5936; outline-offset:2px; }
+.jam-devotional-login .modal-actions { display:grid; grid-template-columns:minmax(0,1.35fr) minmax(0,1fr); gap:8px; }
+.jam-devotional-login .modal-actions .btn { border:1px solid #c5aa9d; min-height:44px; background:#fffdf9; color:#572635; }
+.jam-devotional-login .modal-actions .btn.primary { border-color:#6c2c36; background:#742d3a; color:#fff8ed; }
+.jam-devotional-login .notice[role=alert] { border-color:#b65c54; background:#ffefea; color:#8d261f!important; }
+@media(max-height:460px) {
+  .jam-login-brand { padding-block:10px; }
+  .jam-login-medallion { width:62px; }
+  .jam-login-portrait { width:52px; height:52px; }
+  .jam-login-mark { width:26px; height:26px; right:-5px; }
+}
+@media(prefers-reduced-motion:reduce) {
+  .jam-login-medallion::before { animation:none; }
+}
+html[data-retail-motion=quiet] .jam-login-medallion::before { animation:none; }

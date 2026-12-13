@@ -233,8 +233,30 @@ try{
     };
     await ctx.route("**/*",fixtureRoute);
     try{
-     await p.goto(url+"?page=loanTracker",{waitUntil:"domcontentloaded"});
+     let loadBundle;
+     const bundleReady=new Promise(resolve=>{loadBundle=resolve;});
+     await p.route(/\/assets\/index-[^/]+[.]js$/,async route=>{
+      await bundleReady;
+      await route.continue();
+     });
+     try{
+      await p.goto(url+"?page=loanTracker",{waitUntil:"commit"});
+      const launch=p.locator("#jam-launch");
+      await launch.waitFor();
+      await p.waitForFunction(()=>document.querySelector("#jam-launch img")?.naturalWidth===512);
+      assert.equal(await launch.locator(".jam-launch-greeting").count(),1);
+      assert.equal(await launch.evaluate(el=>getComputedStyle(el).position),"fixed");
+     }finally{loadBundle();}
+     await p.locator("#jam-launch").waitFor({state:"detached"});
+     results.push({platform,role,feature:"devotional cold start with local mark and handoff",status:"functional"});
      if(!mobile)await p.getByText("Login (ID / Password)",{exact:true}).click();
+     else if(shell!=="owner"){
+      const brand=p.locator(".jam-login-brand");
+      await brand.getByRole("heading",{name:"Jai Ambey Mobiles & Electronics",exact:true}).waitFor();
+      await brand.getByAltText("Jai Ambey logo",{exact:true}).waitFor();
+      const copy=await p.locator(".gate-auth-card").innerText();
+      assert(!/pehli baar|Android Access Area/i.test(copy),"Removed text returned to Android login");
+     }
      const login=p.locator("#staff-gate-login-id"),password=p.locator("#staff-gate-password"),submit=p.getByRole("button",{name:"Login",exact:true});
      await login.waitFor();
      await submit.click();await p.getByRole("alert").getByText("Login ID aur Password dono bharo.").waitFor();assert.equal(signInCount,0);

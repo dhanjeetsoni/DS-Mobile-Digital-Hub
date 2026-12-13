@@ -1,4 +1,4 @@
-import {StrictMode} from 'react';
+import {StrictMode,useLayoutEffect} from 'react';
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -19,6 +19,13 @@ import './retail-studio-v5.css';
 import './jai-ambey.css';
 import {applyRetailMotion,getRetailMotion} from './components/RetailHero';
 import { startAppearanceSync } from '../theme';
+
+function BootReady() {
+  useLayoutEffect(() => {
+    (window as Window & {__dsBootOk?:()=>void}).__dsBootOk?.();
+  }, []);
+  return null;
+}
 
 // Everything below used to run unguarded: if startAppearanceSync() or the
 // very first render threw for ANY reason (bad persisted localStorage
@@ -46,13 +53,10 @@ try {
       <ErrorBoundary>
         <App />
       </ErrorBoundary>
+      <BootReady />
     </StrictMode>,
   );
 
-  // Only reached if the calls above didn't throw synchronously. React's
-  // own render errors (inside components) are caught separately below via
-  // window.onerror/unhandledrejection, since render happens async.
-  (window as any).__dsBootOk?.();
 } catch (err: any) {
   console.error('DS Mobile: fatal startup error', err);
   // window.onerror in index.html already caught this for local *display*

@@ -57,7 +57,7 @@ jobs:
       - run: npm run build
       - run: npx tauri android init --config src-tauri/tauri.mobile-android.conf.json
       - name: Configure the native Android receipt printer
-        run: node scripts/ci-wire-android-counter-printer.mjs
+        run: npm run android:prepare
       - name: Configure Android keyboard resize
         run: node scripts/ci-wire-android-window-resize.mjs
       - name: Cache Gradle dependency downloads

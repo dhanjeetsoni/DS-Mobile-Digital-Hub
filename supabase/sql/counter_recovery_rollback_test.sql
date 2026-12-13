@@ -15,6 +15,8 @@ select p.id,p.shop,p.role,true,'no_restriction' from recovery_fixture f
 cross join lateral (values(f.owner_id,f.shop,'owner'),(f.other_owner,f.other_shop,'owner'),(f.staff_id,f.shop,'staff')) p(id,shop,role);
 insert into auth.sessions(id,user_id,created_at,updated_at) select staff_session,staff_id,now(),now() from recovery_fixture;
 insert into public.stores(id,name) select shop,'Counter recovery fixture' from recovery_fixture;
+insert into public.store_state(store_id,state,version)
+select shop,'{"customers":[{"id":"limit-owner","creditLimit":500,"totalDue":100}]}',1 from recovery_fixture;
 insert into public.products(id,store_id,brand,model,stock_qty,is_mobile_phone)
 select accessory,shop,'Sample','Accessory',0,false from recovery_fixture
 union all select device,shop,'Sample','Phone',0,true from recovery_fixture;
@@ -59,6 +61,20 @@ begin
   exception when insufficient_privilege then null;
   end;
 end $$;
+
+-- Exercise the trigger with the same database privilege and auth identity
+-- combination used by a SECURITY DEFINER staff snapshot save.
+reset role;
+update public.store_state set state='{"customers":[{"id":"limit-owner","creditLimit":999,"totalDue":150},{"id":"new","creditLimit":1}]}'
+where store_id=(select shop from recovery_fixture);
+do $$
+declare data jsonb;
+begin
+  select state->'customers' into data from public.store_state where store_id=(select shop from recovery_fixture);
+  if data#>>'{0,creditLimit}' is distinct from '500' or data#>>'{0,totalDue}' is distinct from '150'
+    or data->1 ? 'creditLimit' then raise exception 'Staff save did not preserve owner-set credit limits';end if;
+end $$;
+set local role authenticated;
 
 select set_config('request.jwt.claim.sub',owner_id::text,true),
        set_config('request.jwt.claims',jsonb_build_object('sub',owner_id)::text,true)

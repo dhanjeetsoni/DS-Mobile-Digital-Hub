@@ -238,3 +238,41 @@ end
 $$;
 revoke all on function public.close_reviewed_journal_period(date,date,text,jsonb,text) from public,anon,authenticated;
 grant execute on function public.close_reviewed_journal_period(date,date,text,jsonb,text) to authenticated;
+
+create function ds_recovery.preserve_owner_credit_limits()
+returns trigger language plpgsql security definer set search_path='' as $$
+begin
+  if not exists(select 1 from public.profiles where id=auth.uid() and store_id=new.store_id and role='staff') then
+    return new;
+  end if;
+  if jsonb_typeof(new.state->'customers') is distinct from 'array' then
+    if jsonb_typeof(old.state->'customers')='array' then
+      new.state:=jsonb_set(new.state,'{customers}',old.state->'customers',true);
+    end if;
+    return new;
+  end if;
+  new.state:=jsonb_set(new.state,'{customers}',(
+    with protected as (
+      select entry as customer,entry->>'id' as id
+      from jsonb_array_elements(case when jsonb_typeof(old.state->'customers')='array'
+        then old.state->'customers' else '[]'::jsonb end) entry
+      where entry ? 'creditLimit' and entry->>'id' is not null
+    ), incoming as (
+      select customer,position from jsonb_array_elements(new.state->'customers') with ordinality item(customer,position)
+    ), merged as (
+      select (incoming.customer-'creditLimit') ||
+        case when protected.id is not null then jsonb_build_object('creditLimit',protected.customer->'creditLimit') else '{}'::jsonb end as customer,
+        incoming.position
+      from incoming left join protected on protected.id=incoming.customer->>'id'
+      union all
+      select protected.customer,null from protected
+      where not exists(select 1 from incoming where incoming.customer->>'id'=protected.id)
+    )
+    select coalesce(jsonb_agg(customer order by position nulls last,customer->>'id'),'[]'::jsonb) from merged
+  ),true);
+  return new;
+end;
+$$;
+revoke all on function ds_recovery.preserve_owner_credit_limits() from public,anon,authenticated;
+create trigger preserve_owner_credit_limits before update on public.store_state
+for each row execute function ds_recovery.preserve_owner_credit_limits();

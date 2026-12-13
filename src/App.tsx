@@ -1455,7 +1455,14 @@ export default function App() {
   // even fully offline, which is exactly when the number matters most.
   const [billStatusOpen, setBillStatusOpen] = useState(false);
   const [billRegisterOpen,setBillRegisterOpen]=useState(false);
-  useEffect(()=>{setBillStatusOpen(false);setBillRegisterOpen(false);},[cloudProfile?.id,cloudProfile?.store_id,cloudProfile?.role,gateUnlocked]);
+  useEffect(()=>{
+    setBillStatusOpen(false);
+    setBillRegisterOpen(false);
+    setIsInvoiceViewerOpen(false);
+    setViewingSale(null);
+    setViewingCreditNote(null);
+    setViewingExchange(null);
+  },[cloudProfile?.id,cloudProfile?.store_id,cloudProfile?.role,gateUnlocked]);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   useEffect(() => {
     let active = true;

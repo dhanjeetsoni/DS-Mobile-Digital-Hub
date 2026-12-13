@@ -108,6 +108,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
         <div className="product-detail-info">
           <div className="product-detail-sub">{[product.brand, product.category].filter(Boolean).join(" · ")}</div>
           <h1 className="product-detail-name">{product.name}</h1>
+          {isOwner&&product.supplier&&<div className="hint">Wholesaler · {product.supplier}</div>}
 
           {/* e-commerce-style price block: MRP struck through, discount %, selling price */}
           <div className="product-detail-price-block">

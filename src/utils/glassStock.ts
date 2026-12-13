@@ -11,8 +11,8 @@ export function glassPrice(prices:GlassPrices|undefined, quality:GlassQuality) {
   return validMoney(price) && price>0 && price<=100_000_000 ? price : null;
 }
 
-export function glassStockName(model:string, quality:GlassQuality) {
-  return [GLASS_CATEGORY, model.trim(), GLASS_QUALITIES[quality]].filter(Boolean).join(" · ");
+export function glassStockName(model:string, quality:GlassQuality, line="") {
+  return [GLASS_CATEGORY, model.trim(), line.trim(), GLASS_QUALITIES[quality]].filter(Boolean).join(" · ");
 }
 
 export function importedGlassName(originalName:string, quality:GlassQuality) {

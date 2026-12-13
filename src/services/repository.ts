@@ -1,3 +1,4 @@
+import {syncBillPhotos} from "./saleBillPhotos";
 import {checkoutAcknowledgement,requireReceiptReference} from "../utils/saleConfirmation";
 import { supabase, getCurrentProfile } from "./supabaseClient";
 import type { Database,Sale,SaleItem } from "../types";
@@ -869,7 +870,17 @@ async function flushOfflineQueueInner() {
   const profile = await getCurrentProfile();
   if (!profile?.store_id) return { processed: 0, failed: 0 };
   rememberOfflineQueueScope(String(profile.id), String(profile.store_id));
+  try{
+    return await replayQueuedTransactions(profile);
+  }finally{
+    // A customer or stock queue error must not block the photo of a sale
+    // the server has already committed.
+    await syncBillPhotos({profileId:profile.id,storeId:profile.store_id},resolveTransactionRefs)
+      .catch(error=>console.warn("Bill photo sync deferred",error));
+  }
+}
 
+async function replayQueuedTransactions(profile:QueueScope){
   // Restore device-only entries without resetting previously processed server rows.
   // Unscoped legacy entries and stale full-state snapshots require reconciliation.
   for (const local of await sqliteList()) {

@@ -58,10 +58,20 @@ try{
     const mobile=variant==="mobile";
     const ctx=await browser.newContext({viewport:mobile?{width:390,height:844}:{width:1440,height:900},isMobile:mobile,hasTouch:mobile,serviceWorkers:"block"});
     let signInCount=0,hasPin=false,disabled=false,serverStock=10,stockReadFailed=false,stockReadCount=0,lastStock=9,createdDemoStock=0,latePageReads=0;const unexpected=[],errors=[],rpcCalls=[];let billPosts=0,billSaves=0,archiveUploads=0,cloudInvoiceScans=0,splitPosts=0,rejectSplit=true;let archiveMime="image/png";let archiveBytes=null;let archiveHash="";const billId="55555555-5555-4555-8555-555555555555";let bill={id:billId,hash:"a".repeat(64),revision:1,status:"needs_verification",payload:{supplier:"CI supplier",invoiceRef:"CI-IMPORT-1",invoiceDate:"2026-12-08",billTotal:100,payment:"",reviewed:false,lines:[{id:"ci-line",name:"CI Imported Cable",brand:"CI",category:"Cable",quantity:2,printedRate:50,gstPercent:0,landedCost:null,sellingPrice:null,confidentialPrice:null,mrp:null,existingId:"",serialized:false,photo:"",photoVerified:false,verified:false}]}};
-    let portalReferences=[];
+    let portalReferences=[],saleOperation="",allowPhotoUpload=false;
+    const saleServerId="77777777-7777-4777-8777-777777777777";
+    const receiptFiles=new Map();
     const batchDrafts=new Map(),batchOriginals=new Map();
     const p=await ctx.newPage();p.on("pageerror",e=>errors.push(e.message));
     const scopedState=scopedCatalog(role);
+    scopedState.sales=[{
+      id:"ci-warranty-receipt",invoiceNo:"QA-WARRANTY-0001",date:"2026-01-02",time:"10:34",
+      customer:{name:"CI Warranty Customer",phone:"9000001000"},customerId:null,payment:"Cash",
+      subtotal:600,discount:0,total:600,amountPaid:600,dueAmount:0,status:"Paid",
+      items:[{productId:stockProbe.id,name:"CI Warranty Device",category:"Mobile",qty:1,price:600,cost:0,
+        purchasePrice:0,warrantyEnabled:true,warrantyMonths:12,warrantyStart:"2026-01-02",
+        warrantyEnd:"2027-01-02",selectedImeis:["490154203237518"]}],
+    }];
     // Fail-safe isolation: every non-local request is intercepted, no real database,
     // credential, provider, device registration or external notification can be touched.
     const fixtureRoute=async route=>{
@@ -104,6 +114,12 @@ try{
        }
        return json({invoice:body.p_invoice,date:"2026-12-08",status:"Partial",total:49.75,references:portalReferences});
       }
+      if(name==="resolve_transaction_refs"){
+       const body=req.postDataJSON();
+       if(!saleOperation||body.p_sale_operation_id!==saleOperation)return json({message:"SALE_NOT_SYNCED"},400);
+       assert.equal(body.p_store_id,shop);
+       return json({saleId:saleServerId,productIds:{},customerId:null});
+      }
       if(name==="reserve_invoice_number")return json("QA-SPLIT-0001");
       if(name==="resolve_product_for_sale"){
        const body=req.postDataJSON();
@@ -121,8 +137,8 @@ try{
        assert.equal(body.p_whatsapp_consent,false);
        splitPosts++;
        if(rejectSplit)return json({code:"P0001",message:"QA server rejected this sale"},400);
-       lastStock--;
-       return json("77777777-7777-4777-8777-777777777777");
+       lastStock--;saleOperation=body.p_idempotency_key;
+       return json(saleServerId);
       }
       if(name==="upsert_product_catalog"&&req.postDataJSON().p_name==="Tempered Glass · Vivo Y20 · Standard"){
        assert.equal(role,"manager");
@@ -131,6 +147,17 @@ try{
        assert.equal(body.p_selling_price,99.5);
        assert.equal(body.p_pending_cost,true);
        return json("14444444-4444-4444-8444-222222222222");
+      }
+      if(name==="upsert_product_catalog"&&req.postDataJSON().p_name.includes("SuperX 280")){
+       const body=req.postDataJSON();
+       assert.equal(role,"manager");
+       assert.equal(body.p_review_status,"pending_review");
+       assert.equal(body.p_selling_price,100);
+       assert.equal(body.p_cost_price,14.5);
+       assert.equal(body.p_confidential_price,30);
+       assert.equal(body.p_mrp,149);
+       assert.equal(body.p_supplier,"Balaji Chakia");
+       return json("14444444-4444-4444-8444-222222222223");
       }
       if(name==="upsert_product_catalog"&&req.postDataJSON().p_name===newStockName){
        assert.equal(role,"manager");verifyDemoStockRequest(req.postDataJSON());createdDemoStock++;
@@ -162,6 +189,25 @@ try{
       return json(rows);
      }
      if(u.pathname.startsWith("/rest/v1/")&&req.method()==="GET")return json([]);
+     if(u.pathname==="/storage/v1/object/list/sale-bill-photos"){
+      assert.equal(req.postDataJSON().prefix,shop+"/"+saleServerId);
+      return json([...receiptFiles.keys()].map(name=>({name})));
+     }
+     if(u.pathname.includes("/storage/v1/object/")&&u.pathname.includes("/sale-bill-photos/")){
+      const file=u.pathname.split("/").at(-1);
+      assert(u.pathname.endsWith("/"+shop+"/"+saleServerId+"/"+file));
+      if(req.method()==="POST"){
+       if(!allowPhotoUpload)return json({message:"Synthetic photo connection unavailable"},503);
+       assert.match(file,/^[0-9a-f-]{36}[.]jpg$/);
+       const body=req.postDataBuffer(),first=body.indexOf(Buffer.from([255,216])),last=body.lastIndexOf(Buffer.from([255,217]));
+       assert(first>=0&&last>first,"Photo payload must contain a valid JPEG");
+       if(receiptFiles.has(file))return json({message:"Duplicate"},409);
+       receiptFiles.set(file,body.subarray(first,last+2));
+       return json({Key:"sale-bill-photos/"+shop+"/"+saleServerId+"/"+file});
+      }
+      if(receiptFiles.has(file))return route.fulfill({status:200,headers:{...headers,"content-type":"image/jpeg"},body:receiptFiles.get(file)});
+      return json({message:"Photo missing"},404);
+     }
      if(u.pathname.includes("/storage/v1/object/")&&u.pathname.includes("/purchase-bill-originals/")){
       if(role!=="manager")return json({message:"Owner only"},403);
       const extra=batchOriginals.get(u.pathname.split("/").at(-1));
@@ -204,6 +250,17 @@ try{
      assert.equal(await p.locator("#staff-gate-password").count(),0);
      await checkCounterBillStatus(p,role);
      results.push({platform,role,feature:"counter-bill-delivery-and-sync-status",status:"functional"});
+     await p.getByRole("button",{name:"Bills",exact:true}).click();
+     const warrantyRegister=p.getByRole("dialog",{name:"Bills"});
+     await warrantyRegister.getByRole("combobox",{name:"Bill type"}).selectOption("Warranty bills");
+     await warrantyRegister.getByRole("textbox",{name:"Search bills"}).fill("490154203237518");
+     await warrantyRegister.getByRole("button",{name:/QA-WARRANTY-0001/}).click();
+     await p.getByText("Warranty details",{exact:true}).click();
+     await p.getByText("2026-01-02 to 2027-01-02",{exact:true}).waitFor();
+     await p.getByRole("button",{name:"Close invoice",exact:true}).click();
+     assert.equal(await warrantyRegister.getByRole("combobox",{name:"Bill type"}).inputValue(),"Warranty bills");
+     if(mobile&&shell==="mobile")await checkMobileLayout(p,"bill-register-"+role,true);
+     await warrantyRegister.getByRole("button",{name:"Close bills",exact:true}).click();
      // Operate the actual POS in each platform/role, with the network
      // isolated. Verify a paise-valued service, quantity, and removal.
      await p.getByRole("button",{name:"Open global tool search"}).click();
@@ -307,6 +364,16 @@ try{
       await p.getByPlaceholder("Customer name",{exact:true}).fill("QA test customer");
       await p.getByPlaceholder(/10-digit mobile/).fill("9000000000");
       const submitInvoice=p.getByRole("button",{name:"Generate & Print Invoice"});
+      const paperPhoto=await p.evaluate(()=>{
+       const canvas=document.createElement("canvas");canvas.width=320;canvas.height=220;
+       const context=canvas.getContext("2d");
+       context.fillStyle="white";context.fillRect(0,0,320,220);
+       context.fillStyle="black";context.fillText("Synthetic paper bill",35,50);
+       return canvas.toDataURL().split(",")[1];
+      });
+      const attachPaper=async()=>p.getByLabel("Bill photo files").setInputFiles({name:"paper-bill.png",mimeType:"image/png",buffer:Buffer.from(paperPhoto,"base64")});
+      await attachPaper();
+      await p.getByAltText("New bill photo 1",{exact:true}).waitFor();
       await submitInvoice.click();
       await p.getByText(/QA server rejected this sale/).waitFor({timeout:8000}).catch(async e=>{console.error({rpcCalls:rpcCalls.slice(-22),visible:(await p.locator("body").innerText()).slice(-2700)});throw e;});
       assert.equal(splitPosts,1);
@@ -326,7 +393,35 @@ try{
       await print.click();
       assert.equal(await p.evaluate(()=>window.__qaPrintCount),2);
       assert.equal(splitPosts,2,"Reprinting posted a second sale");
+      await p.getByText("Bill photos",{exact:true}).click();
+      await p.getByAltText("Saved bill photo 1",{exact:true}).waitFor();
+      await p.getByText("Waiting for cloud sync",{exact:true}).waitFor();
+      assert.equal(receiptFiles.size,0);
+      await ctx.setOffline(true);
       await p.getByRole("button",{name:"Close invoice",exact:true}).click();
+      await p.getByRole("button",{name:"Bills",exact:true}).click();
+      const offlineRegister=p.getByRole("dialog",{name:"Bills",exact:true});
+      await offlineRegister.getByRole("button",{name:/QA-SPLIT-0001/}).click();
+      await p.getByText("Bill photos",{exact:true}).click();
+      await p.getByAltText("Saved bill photo 1",{exact:true}).waitFor();
+      await p.getByText("Waiting for cloud sync",{exact:true}).waitFor();
+      allowPhotoUpload=true;
+      await ctx.setOffline(false);
+      await p.getByRole("button",{name:"Retry photo sync"}).click();
+      await p.getByText("Cloud saved",{exact:true}).waitFor({timeout:12000}).catch(error=>{console.error({saleOperation,recentRpc:rpcCalls.slice(-30),receiptFileCount:receiptFiles.size,unexpected});throw error;});
+      assert.equal(receiptFiles.size,1);
+      await p.getByRole("button",{name:"Close invoice",exact:true}).click();
+      const register=p.getByRole("dialog",{name:"Bills",exact:true});
+      await register.getByRole("textbox",{name:"Search bills"}).fill("9000000000");
+      await register.getByRole("button",{name:/QA-SPLIT-0001/}).click();
+      await p.getByText("Bill photos",{exact:true}).click();
+      await p.getByAltText("Saved bill photo 1",{exact:true}).waitFor();
+      await attachPaper();
+      await p.getByRole("button",{name:"Save bill photos"}).click();
+      await p.getByAltText("Saved bill photo 2",{exact:true}).waitFor();
+      await p.getByRole("button",{name:"Close invoice",exact:true}).click();
+      await register.getByRole("button",{name:"Close bills",exact:true}).click();
+      results.push({platform,role,feature:"bill register, durable checkout image and post-sale attachment",status:"functional"});
       await productLine.waitFor({state:"detached"});
       await lateLine.waitFor({state:"detached"});
       results.push({platform,role,feature:"1,000-item catalog and two-line checkout",status:"functional"});

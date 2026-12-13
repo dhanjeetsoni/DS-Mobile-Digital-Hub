@@ -1,3 +1,6 @@
+import {BillRegister} from "./components/BillRegister";
+import {BillPhotoPicker,SaleBillPhotos} from "./components/BillPhotos";
+import {discardStagedBillPhotos,stageBillPhotos,wakeBillPhotos,type BillPhotoDraft} from "./services/saleBillPhotos";
 import {estimateToCart} from "./utils/estimateToCart";
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import {
@@ -1451,7 +1454,8 @@ export default function App() {
   // Postgres yet. Reading the local queue (not the server) means this works
   // even fully offline, which is exactly when the number matters most.
   const [billStatusOpen, setBillStatusOpen] = useState(false);
-  useEffect(()=>setBillStatusOpen(false),[cloudProfile?.id,cloudProfile?.store_id,cloudProfile?.role,gateUnlocked]);
+  const [billRegisterOpen,setBillRegisterOpen]=useState(false);
+  useEffect(()=>{setBillStatusOpen(false);setBillRegisterOpen(false);},[cloudProfile?.id,cloudProfile?.store_id,cloudProfile?.role,gateUnlocked]);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   useEffect(() => {
     let active = true;
@@ -2220,13 +2224,16 @@ export default function App() {
 
   const checkoutInFlight=useRef(false);
   const [checkoutBusy,setCheckoutBusy]=useState(false);
+  const [checkoutBillPhotos,setCheckoutBillPhotos]=useState<BillPhotoDraft[]>([]);
+  const [checkoutPhotoBusy,setCheckoutPhotoBusy]=useState(false);
+  const billPhotoScope=cloudProfile?.store_id&&cloudProfile.id?{storeId:cloudProfile.store_id,profileId:cloudProfile.id}:null;
   // Complete Sale
   const handleFinalizeSale = async (customerData: {
     name: string;
     phone: string;
     address?: string;
   }) => {
-    if (cart.length === 0 || checkoutInFlight.current) return;
+    if (cart.length === 0 || checkoutInFlight.current || checkoutPhotoBusy) return;
     checkoutInFlight.current=true;setCheckoutBusy(true);
     try {
     if(!cartIdentifiersValid(cart)||cart.some(i=>!validMoney(i.price)||!Number.isSafeInteger(i.qty)||i.qty<=0)){showToast("Invalid quantity, price or duplicate device identifier.","red");return;}
@@ -2466,6 +2473,16 @@ export default function App() {
       };
     }
 
+    const localSaleId=uid("s");
+    let stagedPhotoIds:string[]=[];
+    if(checkoutBillPhotos.length){
+      try{
+        stagedPhotoIds=await stageBillPhotos(billPhotoScope,{id:localSaleId,invoiceNo,syncOperationId:idempotencyKey},checkoutBillPhotos);
+      }catch{
+        showToast("Bill photos could not be saved on this device. Retry or remove them before billing.","red");return;
+      }
+    }
+
     // When signed in, commit the stock/sale mutation atomically in PostgreSQL as a second ledger.
     // The existing local state remains the UI cache and offline fallback.
     if (cloudProfile?.store_id && cloudUser) {
@@ -2500,6 +2517,7 @@ export default function App() {
       } catch (e: any) {
         const msg = String(e?.message || e || "");
         if (!checkoutNeedsReplay(e)) {
+          if(stagedPhotoIds.length)await discardStagedBillPhotos(stagedPhotoIds).catch(error=>console.warn("Bill photo cleanup deferred",error));
           showToast(msg || "Sale rejected by server.", "red");
           return;
         }
@@ -2530,12 +2548,12 @@ export default function App() {
       }
     }
     const saleRecord: Sale = {
-      id: uid("s"),
+      id: localSaleId,
       syncOperationId: idempotencyKey,
       invoiceNo,
       date: todayStr(),
       time: nowTimeStr(),
-      customer: customerData.phone ? customerData : null,
+      customer: customerData.name||customerData.phone||customerData.address?customerData:null,
       customerId,
       payment: isFinanceMode
         ? `Finance (${financeForm.company})`
@@ -2557,6 +2575,7 @@ export default function App() {
     };
 
     workingDb.sales.push(saleRecord);
+    if(stagedPhotoIds.length&&billPhotoScope)wakeBillPhotos();
     // An account change while awaiting the server must not publish the sale
     // into another store or account. Preserve scoped recovery instead.
     if(checkoutScope?!scopeMatches(cloudBaseRef.current,checkoutScope):!!cloudBaseRef.current){
@@ -2663,6 +2682,7 @@ export default function App() {
     setSplitCash("");setSplitUpi("");setSplitCard("");setSplitCredit("");
     setFinanceForm({company:"Bajaj Finserv",loanAccountNo:"",downPayment:0,loanAmount:0,processingFee:0,dbdAmount:0});
     setCheckoutCustomer({name:"",phone:"",address:""});
+    setCheckoutBillPhotos([]);
     setAutoSendWhatsApp(false);setOfficialWhatsApp(false);setShowCustomerSuggestions(false);
   };
   const holdCurrentCart=(note:string)=>{
@@ -5874,6 +5894,7 @@ export default function App() {
   const workspaceScope=JSON.stringify([cloudProfile?.store_id||"local",cloudProfile?.id||"local",ownerMode&&!isStaffIdentity?"owner":"staff"]);
   const allowedRecordRoutes=new Set(allowedRetailTools.map(t=>t.key));
   const privateSearch=ownerMode&&!isStaffIdentity;
+  const canOpenBills=privateSearch||["sell","salesToday","saleshistory","allinvoices"].some(page=>allowedRecordRoutes.has(page));
   const searchRecords=(query:string)=>findWorkspaceRecords(query,{products:catalogProducts,customers:privateSearch?db.customers:[],sales:privateSearch?visibleSales:[],imei:privateSearch?[...(db.imeiRegistry||[]),...db.products.flatMap(p=>p.units||[])]:[]},allowedRecordRoutes,privateSearch);
   const openRecord=(hit:RecordHit)=>{
     if(!allowedRecordRoutes.has(hit.route))return;
@@ -6004,6 +6025,7 @@ export default function App() {
           <button type="button" className="btn sm ds-mobile-tools-toggle" aria-expanded={mobileToolsOpen} aria-controls="ds-mobile-tools ds-mobile-quick-rail" onClick={()=>setMobileToolsOpen(v=>!v)}>{mobileToolsOpen?"Close tools":"Tools"}</button>
           <div className="top-actions" id="ds-mobile-tools">
             {isMobileStaffFixedNavActive&&staffAllowedSections?.includes("staffAttendance")&&<button type="button" className="btn sm" onClick={()=>navigateRetail("staffAttendance")}>Attendance</button>}
+            {canOpenBills&&<button className="btn sm ds-always-top" type="button" onClick={()=>setBillRegisterOpen(true)}>Bills</button>}
             {cloudProfile?.store_id && cloudProfile?.id && <button className="btn sm ds-always-top" type="button" onClick={()=>setBillStatusOpen(true)}>Bills &amp; Sync</button>}
             {appUpdateInfo && (
               <div className="ds-always-top"><UpdateAvailablePill
@@ -6275,10 +6297,18 @@ export default function App() {
           db={db}
           storeId={cloudProfile?.store_id}
           onCreated={() => saveState({ ...db })}
+          onSaveTemplates={templates=>saveState({...dbRef.current,settings:{...dbRef.current.settings,glassStockTemplates:templates}})}
           toast={showToast}
         />
       )}
 
+      {billRegisterOpen&&canOpenBills&&<BillRegister
+        key={workspaceScope} db={db} sales={visibleSales} creditNotes={visibleReturns} xeroxEntries={visibleXeroxEntries}
+        shopView={privateSearch} hidden={isInvoiceViewerOpen} onClose={()=>setBillRegisterOpen(false)}
+        onInvoice={({sale,credit,exchange})=>{
+          setViewingSale(sale??null);setViewingCreditNote(credit??null);setViewingExchange(exchange??null);setIsInvoiceViewerOpen(true);
+        }}
+      />}
       {billStatusOpen && cloudProfile?.store_id && cloudProfile?.id && <CounterBillStatus
         key={cloudProfile.id+":"+cloudProfile.store_id+":"+cloudProfile.role}
         storeId={cloudProfile.store_id} profileId={cloudProfile.id} role={cloudProfile.role}
@@ -6351,6 +6381,7 @@ export default function App() {
           db={db}
           storeId={cloudProfile?.store_id}
           sale={viewingSale}
+          billPhotos={viewingSale&&(!isStaffIdentity||billPhotoScope)?<SaleBillPhotos key={workspaceScope+":"+viewingSale.id} scope={billPhotoScope} sale={viewingSale}/>:undefined}
           creditNote={viewingCreditNote}
           exchange={viewingExchange}
           onClose={() => {
@@ -6577,6 +6608,8 @@ export default function App() {
                 </div>
               </div>
 
+              <BillPhotoPicker drafts={checkoutBillPhotos} onChange={setCheckoutBillPhotos} disabled={checkoutBusy} onBusy={setCheckoutPhotoBusy}/>
+
               {/* VIP Customer Intelligence & Past Balance */}
               {(() => {
                 if (!checkoutCustomer.phone) return null;
@@ -6672,7 +6705,7 @@ export default function App() {
                 <button type="button" className="btn" disabled={checkoutBusy} onClick={() => setIsCustomerModalOpen(false)}>
                   Cancel
                 </button>
-                <button type="submit" className="btn primary" disabled={checkoutBusy}>
+                <button type="submit" className="btn primary" disabled={checkoutBusy||checkoutPhotoBusy}>
                   <CheckCircle2 size={14} /> {checkoutBusy?"Recording invoice…":"Generate & Print Invoice"}
                 </button>
               </div>

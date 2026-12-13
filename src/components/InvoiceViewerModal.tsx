@@ -48,6 +48,7 @@ interface InvoiceViewerModalProps {
   db: Database;
   storeId?:string;
   sale?: Sale | null;
+  billPhotos?:React.ReactNode;
   creditNote?: ReturnRecord | null;
   exchange?: ExchangeRecord | null;
   onClose: () => void;
@@ -58,6 +59,7 @@ interface InvoiceViewerModalProps {
 export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
   db,
   sale: original,
+  billPhotos,
   storeId,
   creditNote,
   exchange,
@@ -261,6 +263,15 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
           <button aria-label="Close invoice" onClick={requestClose}>&times;</button>
         </div>
 
+        {billPhotos}
+        {sale?.items.some(item=>item.warrantyEnabled)&&<details className="jam-bill-attachments">
+          <summary>Warranty details</summary>
+          <ul>{sale.items.filter(item=>item.warrantyEnabled).map((item,index)=><li key={item.productId+":"+index}>
+            <strong>{item.name}</strong> · {item.warrantyMonths} months
+            <div className="hint">{item.warrantyStart||sale.date}{item.warrantyEnd?" to "+item.warrantyEnd:""}</div>
+            {!!item.selectedImeis?.length&&<div className="hint">IMEI / serial · {item.selectedImeis.join(", ")}</div>}
+          </li>)}</ul>
+        </details>}
         {provisional&&<p role="status" className="hint">{official
           ? "Cloud invoice confirmed · original offline reference "+original?.invoiceNo
           : "Provisional offline receipt · cloud invoice not confirmed. Check sync before rebilling."}</p>}

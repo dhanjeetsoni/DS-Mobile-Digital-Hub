@@ -643,6 +643,10 @@ try{
        await p.getByRole("textbox",{name:"Find a tool"}).fill(key);
        await p.locator('[data-command-key="'+key+'"]').click();
        await p.locator('#page[data-current-page="'+key+'"]').waitFor();
+       if(mobile&&key==="returns"){
+        assert.equal(await p.locator(".returns-desktop-table:visible").count(),0,"Duplicate desktop return controls on Android");
+        assert.equal(await p.locator(".returns-mobile-list:visible").count(),3,"Mobile return, exchange and warranty lists must be visible");
+       }
        if(key==="dailyreview"&&(!mobile||shell==="mobile")){
         await p.getByText("GST workbench · Owner review",{exact:true}).click();
         await p.getByLabel("Confirmed invoice number",{exact:true}).fill("QA-SPLIT-0001");

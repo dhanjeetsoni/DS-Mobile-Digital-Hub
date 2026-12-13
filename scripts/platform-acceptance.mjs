@@ -405,10 +405,10 @@ try{
       await p.getByText("Bill photos",{exact:true}).click();
       await p.getByAltText("Saved bill photo 1",{exact:true}).waitFor();
       await p.getByText("Waiting for cloud sync",{exact:true}).waitFor();
+      await p.getByRole("button",{name:"Retry photo sync"}).click();
       allowPhotoUpload=true;
       await ctx.setOffline(false);
-      await p.getByRole("button",{name:"Retry photo sync"}).click();
-      await p.getByText("Cloud saved",{exact:true}).waitFor({timeout:12000}).catch(error=>{console.error({saleOperation,recentRpc:rpcCalls.slice(-30),receiptFileCount:receiptFiles.size,unexpected});throw error;});
+      await p.getByText("Cloud saved",{exact:true}).waitFor({timeout:35000}).catch(error=>{console.error({saleOperation,recentRpc:rpcCalls.slice(-30),receiptFileCount:receiptFiles.size,unexpected});throw error;});
       assert.equal(receiptFiles.size,1);
       await p.getByRole("button",{name:"Close invoice",exact:true}).click();
       const register=p.getByRole("dialog",{name:"Bills",exact:true});

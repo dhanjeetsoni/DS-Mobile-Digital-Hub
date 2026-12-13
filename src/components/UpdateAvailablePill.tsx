@@ -3,50 +3,32 @@ import { Loader2, Rocket, X } from "lucide-react";
 import type { AppUpdateInfo } from "../services/appVersion";
 import { checkDownloadInstallAndRelaunch, detectTauriRuntime, type WindowsUpdateProgress } from "../services/windowsUpdater";
 
-// STEP 12.1/12.2 — the "Update Available" popup, matching the Master
-// Plan's wording literally ("Update Available" popup, one-tap download).
-// Kept as a small always-visible pill (same visual family as the existing
-// LOW STOCK pill in App.tsx's top-actions row) rather than a blocking
-// modal — an app update should never stop someone mid-sale.
-//
-// Android (mobile-android — the dedicated staff-android/owner-android
-// builds were retired in Phase 17.2): the one tap opens the APK's
-// direct-download URL in the system browser. That's a real, working
-// install path with zero extra native code — Android's own download
-// manager + "install unknown apps" prompt takes it from there, same as
-// any sideloaded APK. No Tauri Android plugin needed for this part.
-//
-// Windows: when actually running inside the Tauri shell (detectTauriRuntime()
-// — false in `npm run dev`'s browser preview), the tap now runs the real
-// silent flow: check() -> downloadAndInstall() -> relaunch(), via
-// src/services/windowsUpdater.ts, backed by the Tauri Updater plugin wired
-// in src-tauri/tauri.conf.json's "plugins.updater" block (see
-// STEP12-APP-UPDATE-SETUP.md for the one-time signing-key setup this
-// needs). Outside Tauri (or if that flow errors), it falls back to the
-// same manual installer-download link Android uses — always a working
-// path even before/without the signed-build pipeline being finished.
-
 interface UpdateAvailablePillProps {
   info: AppUpdateInfo;
   isAndroid: boolean;
   onDismiss: () => void;
+  beforeInstall:()=>Promise<string|null>;
 }
 
-export const UpdateAvailablePill: React.FC<UpdateAvailablePillProps> = ({ info, isAndroid, onDismiss }) => {
+export const UpdateAvailablePill: React.FC<UpdateAvailablePillProps> = ({ info, isAndroid, onDismiss, beforeInstall }) => {
   const [progress, setProgress] = useState<WindowsUpdateProgress | null>(null);
   const useNativeFlow = !isAndroid && detectTauriRuntime();
 
-  const handleClick = async (e: React.MouseEvent) => {
-    if (!useNativeFlow) return; // let the <a href> do its normal thing
-    e.preventDefault();
-    if (progress && progress.phase !== "error" && progress.phase !== "done") return; // already running
-    await checkDownloadInstallAndRelaunch((p) => {
-      setProgress(p);
-      // A successful relaunch() never returns control here — if we do
-      // reach "done" without the app having restarted, something odd
-      // happened (e.g. relaunch permission missing); fall back to
-      // reminding the person they can also just use the download link.
-    });
+  const [notice,setNotice]=useState("");
+  const action=React.useRef(false);
+  const guard=React.useRef(beforeInstall);guard.current=beforeInstall;
+  const handleClick = async (event: React.MouseEvent) => {
+    event.preventDefault();
+    if(action.current)return;
+    action.current=true;
+    setNotice("");
+    try{
+      const blocked=await guard.current();
+      if(blocked){setNotice(blocked);return;}
+      if(!useNativeFlow){window.location.assign(info.downloadUrl);return;}
+      await checkDownloadInstallAndRelaunch(setProgress,()=>guard.current(),info.version);
+    }catch{setNotice("Pending work could not be checked. Try again after sync.");}
+    finally{action.current=false;}
   };
 
   const label = useNativeFlow
@@ -78,15 +60,10 @@ export const UpdateAvailablePill: React.FC<UpdateAvailablePillProps> = ({ info, 
       title={info.releaseNotes || `Naya version v${info.version} available (abhi v${info.installedVersion} chal raha hai)`}
     >
       {busy ? <Loader2 size={12} className="spin" /> : <Rocket size={12} />}
-      <a
-        href={info.downloadUrl}
-        target="_blank"
-        rel="noreferrer"
-        onClick={handleClick}
-        style={{ color: "inherit", textDecoration: "underline", cursor: busy ? "default" : "pointer" }}
-      >
+      <button type="button" className="btn sm ghost" disabled={busy} onClick={handleClick}>
         {label}
-      </a>
+      </button>
+      {notice&&<span role="status">{notice}</span>}
       <button
         onClick={onDismiss}
         title="Abhi ke liye chhupao (agli baar app khulne par phir dikhega jab tak update na ho)"

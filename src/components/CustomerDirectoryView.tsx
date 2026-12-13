@@ -1,3 +1,4 @@
+import {parseCountedMoney} from "../utils/gallaReconciliation";
 import {PartyAgeingPanel} from "./PartyAgeingPanel";
 import React, { useEffect, useMemo, useState } from "react";
 import {
@@ -40,6 +41,7 @@ import { pickContactFromPhone, isContactPickerSupported } from "../utils/clipboa
 import type {RepaymentInput,RepaymentResult} from "../utils/repaymentDraft";
 
 interface CustomerDirectoryViewProps {
+  onCreditLimit?:(id:string,limit:number|undefined)=>void;
   onRepayment?:(id:string,input:RepaymentInput)=>Promise<RepaymentResult>;
   scope?:string;
   db: Database;
@@ -58,7 +60,7 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
   db,
   toast,
   onViewInvoiceByNo,
-  focusCustomerId,scope="",onRepayment,
+  focusCustomerId,scope="",onRepayment,onCreditLimit,
 }) => {
   const favorites=useScopedFavorites(scope,"customers");
   const [favoritesOnly,setFavoritesOnly]=useState(false);
@@ -617,6 +619,17 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
             </div>
 
             {/* Customer Due Balance Banner */}
+            {onCreditLimit&&<div className="kv"><span>Khata limit</span>
+              <strong>{profileCustomer.customer.creditLimit==null?"No limit":inr(profileCustomer.customer.creditLimit)}</strong>
+              <button type="button" className="btn sm" onClick={()=>{
+                const raw=window.prompt("Enter Khata limit in rupees. Leave blank for no limit. Enter 0 to allow only paid sales.",
+                  profileCustomer.customer.creditLimit?.toString()??"");
+                if(raw===null)return;
+                const limit=raw.trim()?parseCountedMoney(raw):undefined;
+                if(limit===null){toast("Enter rupees with up to two decimal places.","red");return;}
+                onCreditLimit(profileCustomer.customer.id,limit);
+              }}>Edit limit</button>
+            </div>}
             {(profileCustomer.customer.totalDue || 0) > 0 && (
               <div
                 style={{

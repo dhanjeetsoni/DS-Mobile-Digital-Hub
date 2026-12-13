@@ -14,7 +14,7 @@ mkdirSync("visual-review/platforms",{recursive:true});
 const token=role=>["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",Buffer.from(JSON.stringify({sub:ids[role],aud:"authenticated",role:"authenticated",exp:Math.floor(Date.now()/1000)+3600})).toString("base64url"),"ci-only-signature"].join(".");
 const user=role=>({id:ids[role],aud:"authenticated",role:"authenticated",email:role+"@staff.dsmdh.internal",app_metadata:{provider:"email",providers:["email"]},user_metadata:{},created_at:"2026-01-01T00:00:00Z"});
 const profile=(role,enabled=true)=>({id:ids[role],email:user(role).email,full_name:"CI "+role,staff_name:"CI "+role,staff_login_id:role,store_id:shop,role,access_enabled:enabled,access_mode:"no_restriction",access_expires_at:null,access_granted_at:null,visibility_from:null,force_logout_at:null});
-const policy={policy:{allowed_sections:["sell","products","photoFinder","lowstock","salesToday","staffAttendance"],daily_start:null,daily_end:null}};
+const policy={policy:{allowed_sections:["sell","products","photoFinder","lowstock","salesToday","billHistory","staffAttendance"],daily_start:null,daily_end:null}};
 // Check actual rendered element geometry, not just document scrollWidth (which
 // misses clipped children inside overflow containers). Tables and intentional
 // horizontal scrollers are excluded, but modal form controls never are.
@@ -643,6 +643,10 @@ try{
        await p.getByRole("textbox",{name:"Find a tool"}).fill(key);
        await p.locator('[data-command-key="'+key+'"]').click();
        await p.locator('#page[data-current-page="'+key+'"]').waitFor();
+       if(mobile&&key==="returns"){
+        assert.equal(await p.locator(".returns-desktop-table:visible").count(),0,"Duplicate desktop return controls on Android");
+        assert.equal(await p.locator(".returns-mobile-list:visible").count(),3,"Mobile return, exchange and warranty lists must be visible");
+       }
        if(key==="dailyreview"&&(!mobile||shell==="mobile")){
         await p.getByText("GST workbench · Owner review",{exact:true}).click();
         await p.getByLabel("Confirmed invoice number",{exact:true}).fill("QA-SPLIT-0001");

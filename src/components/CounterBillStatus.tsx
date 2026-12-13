@@ -1,7 +1,9 @@
 import {useEffect, useMemo, useRef, useState} from "react";
 import {RefreshCw} from "lucide-react";
+import {inr} from "../utils/indianCurrency";
 import type {Database} from "../types";
 import {supabase} from "../services/supabaseClient";
+import {BILL_PHOTOS_CHANGED,readPendingBillPhotos,type PendingBillPhoto} from "../services/saleBillPhotos";
 import {sqliteList} from "../services/localSqlite";
 import {QUEUE_CHANGED, STATE_DIRTY} from "../services/syncWake";
 import {billModules, billNeedsReview, isDelivered, mergeCounterBills, pendingCounterBills, type CounterBill} from "../services/counterBillStatus";
@@ -11,6 +13,14 @@ function receivedDay(value: string) {
   const date = Date.parse(value.length === 10 ? value : value.replace(" ", "T").replace(/([+-][0-9]{2})$/, "$1:00"));
   return Number.isFinite(date) ? counterDate.format(date) : value.slice(0,10);
 }
+const counterTime=new Intl.DateTimeFormat("en-IN",{timeStyle:"short",timeZone:"Asia/Kolkata"});
+function waitingLabel(value?:string) {
+  const time=value?Date.parse(value):NaN;
+  if(!Number.isFinite(time))return "";
+  const hours=Math.max(0,Math.floor((Date.now()-time)/3600000));
+  return " · since "+receivedDay(value!)+" "+counterTime.format(time)+(hours>=24?" · needs attention":"");
+}
+
 const syncLabels = {pending:"Pending sync", syncing:"Syncing", failed:"Sync retry due", review:"Sync needs review", synced:"Synced"};
 
 function telegramLabel(bill: CounterBill) {
@@ -22,6 +32,8 @@ function telegramLabel(bill: CounterBill) {
   if (bill.telegram === "sending") return "Sending";
   return bill.retryScheduled ? "Delivery retry scheduled" : "Queued for Telegram";
 }
+
+type StockReview = {reference:string; total:number; paid:number; due:number; items:{name:string; quantity:string}[]};
 
 type Props = {
   key?: string;
@@ -42,11 +54,14 @@ export function CounterBillStatus({profileId, storeId, role, readSnapshot, syncN
   const active = useRef(false);
   const refreshCloud = useRef<() => Promise<void>>(async () => {});
   const [local, setLocal] = useState<CounterBill[]>([]);
+  const [photos,setPhotos]=useState<PendingBillPhoto[]>([]);
+  const [photoError,setPhotoError]=useState(false);
   const [cloud, setCloud] = useState<{bills: CounterBill[]; checkedAt: number; truncated: boolean}>();
   const [online, setOnline] = useState(navigator.onLine);
   const [cloudError, setCloudError] = useState(false);
   const [localError, setLocalError] = useState(false);
-  const [busy, setBusy] = useState<"refresh" | "sync" | "retry" | "">("");
+  const [busy, setBusy] = useState<"refresh" | "sync" | "retry" | "stock" | "">("");
+  const [stockReview,setStockReview]=useState<{bill:CounterBill; details:StockReview}>();
   const [feedback, setFeedback] = useState("");
   const [query, setQuery] = useState("");
   const [cloudQuery, setCloudQuery] = useState("");
@@ -75,10 +90,13 @@ export function CounterBillStatus({profileId, storeId, role, readSnapshot, syncN
         do {
           localAgain = false;
           try {
-            const rows = await sqliteList();
+            const scope={profileId,storeId};
+            const [rows,attachments]=await Promise.allSettled([sqliteList(),readPendingBillPhotos(scope)]);
             if (!subscribed) return;
-            setLocal(pendingCounterBills(rows, {profileId, storeId}, snapshotReader.current()));
-            setLocalError(false);
+            if(rows.status==="fulfilled")setLocal(pendingCounterBills(rows.value,scope,snapshotReader.current()));
+            if(attachments.status==="fulfilled")setPhotos(attachments.value);
+            setLocalError(rows.status==="rejected");
+            setPhotoError(attachments.status==="rejected");
           } catch {
             if (subscribed) setLocalError(true);
           }
@@ -96,6 +114,7 @@ export function CounterBillStatus({profileId, storeId, role, readSnapshot, syncN
     document.addEventListener("visibilitychange", resume);
     window.addEventListener(QUEUE_CHANGED, readLocal);
     window.addEventListener(STATE_DIRTY, readLocal);
+    window.addEventListener(BILL_PHOTOS_CHANGED,readLocal);
     return () => {
       active.current = false;
       subscribed = false;
@@ -105,6 +124,7 @@ export function CounterBillStatus({profileId, storeId, role, readSnapshot, syncN
       document.removeEventListener("visibilitychange", resume);
       window.removeEventListener(QUEUE_CHANGED, readLocal);
       window.removeEventListener(STATE_DIRTY, readLocal);
+      window.removeEventListener(BILL_PHOTOS_CHANGED,readLocal);
     };
   }, [profileId, storeId]);
 
@@ -168,6 +188,27 @@ export function CounterBillStatus({profileId, storeId, role, readSnapshot, syncN
     } finally { if (active.current) setBusy(""); }
   }
 
+  async function reviewStock(bill:CounterBill,retry=false) {
+    if(busy||!online||!bill.operationId||!["owner","manager"].includes(role))return;
+    if(retry&&!window.confirm("Stock and customer payment checked? Queue the original bill for the cashier to sync on their device."))return;
+    setBusy("stock");
+    setFeedback("");
+    try {
+      const {data,error}=await supabase.rpc("review_counter_stock_sale",{
+        p_store_id:storeId,p_operation_id:bill.operationId,p_retry:retry,
+      });
+      if(!active.current)return;
+      if(error||!Array.isArray(data?.items))throw Error("Stock review is unavailable for this bill. Refresh and check its latest sync status.");
+      if(retry){
+        setStockReview(undefined);
+        setFeedback("Original bill queued again. Sync the cashier’s device. Check the existing payment before collecting anything.");
+        await refreshCloud.current();
+      }else setStockReview({bill,details:data});
+    }catch(error){
+      if(active.current)setFeedback(error instanceof Error?error.message:"Could not review stock.");
+    }finally{if(active.current)setBusy("");}
+  }
+
   const bills = useMemo(() => mergeCounterBills(local, cloud?.bills ?? []), [local, cloud]);
   const matching = bills.filter(bill => {
     const pattern = query.trim().toLowerCase();
@@ -189,7 +230,23 @@ export function CounterBillStatus({profileId, storeId, role, readSnapshot, syncN
         cloud ? `Cloud checked ${new Date(cloud.checkedAt).toLocaleTimeString("en-IN", {timeZone:"Asia/Kolkata"})} IST` : "Checking cloud status…"}</span>
     </div>
     {localError && <p className="hint" role="status">This device’s offline queue could not be read.</p>}
+    {photoError&&<p className="hint" role="status">This device’s pending bill photos could not be checked.</p>}
+    {photos.length>0&&<details className="counter-bill-photos">
+      <summary>{photos.reduce((total,photo)=>total+photo.count,0)} bill photos waiting on this device</summary>
+      <ul>{photos.map(photo=>{
+        const matched=photo.operationId?bills.find(b=>b.operationId===photo.operationId):undefined;
+        return <li key={photo.id}><strong>{matched?.reference||photo.reference}</strong> · {photo.count} {photo.count===1?"photo":"photos"}{waitingLabel(photo.firstAt)}</li>;
+      })}</ul>
+    </details>}
     {feedback && <p className="hint" role="status">{feedback}</p>}
+    {stockReview&&<section className="card">
+      <h3>Stock review · {stockReview.details.reference||stockReview.bill.reference}</h3>
+      <p className="hint">Inspect physical stock and check the original payment before retrying. The original bill and its payment details are reused.</p>
+      <ul>{stockReview.details.items.map((item,index)=><li key={index}>{item.name} × {item.quantity}</li>)}</ul>
+      <p>Total {inr(stockReview.details.total)} · Recorded paid {inr(stockReview.details.paid)} · Due {inr(stockReview.details.due)}</p>
+      <button className="btn primary sm" disabled={!!busy||!online} onClick={()=>void reviewStock(stockReview.bill,true)}>Requeue original sale</button>{" "}
+      <button className="btn sm" onClick={()=>setStockReview(undefined)}>Close review</button>
+    </section>}
     <div className="counter-bill-filters">
       <label className="field">Bill reference<input value={query} onChange={event => {setQuery(event.target.value); setShown(25);}} placeholder="Invoice or offline reference"/></label>
       <label className="field">Module<select aria-label="Bill module filter" value={module} onChange={event => {setModule(event.target.value); setShown(25);}}>
@@ -208,6 +265,8 @@ export function CounterBillStatus({profileId, storeId, role, readSnapshot, syncN
         <div><small>Telegram</small><span className={`badge ${isDelivered(bill) ? "ok" : billNeedsReview(bill) ? "amber" : ""}`}>{telegramLabel(bill)}</span>
           {bill.outboxId && <small>Text {bill.textSent ? "✓" : "waiting"} · PDF {bill.pdfSent ? "✓" : "waiting"}</small>}
         </div>
+        {["owner","manager"].includes(role)&&bill.module==="pos"&&(bill.sync==="review"||bill.sync==="failed")&&bill.operationId&&
+          <button className="btn sm" type="button" disabled={!online||cloudError||!!busy} onClick={()=>void reviewStock(bill)}>Check stock conflict</button>}
         {role === "owner" && bill.canRetry && <button className="btn sm" type="button" disabled={!online || cloudError || !!busy} onClick={() => void run("retry", bill)}>Review &amp; retry</button>}
       </li>)}
     </ul>

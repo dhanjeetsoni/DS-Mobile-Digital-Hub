@@ -1,3 +1,4 @@
+import {openKhataInvoices} from "../utils/khataAllocation";
 // Udhaar Repayment Quick Modal (5-Second Fast Entry)
 // Only 2 fields: [ Amount Paid ] + [ Cash / UPI / Bank ] + 1-Tap Full Settlement
 
@@ -30,6 +31,9 @@ export const QuickKhataRepaymentModal: React.FC<QuickKhataRepaymentModalProps> =
   const currentDue = customer.totalDue || 0;
   const [amountPaid, setAmountPaid] = useState<number | "">(currentDue > 0 ? currentDue : "");
   const [paymentMode, setPaymentMode] = useState<"Cash" | "UPI" | "Bank Transfer">("Cash");
+  const [saleId,setSaleId]=useState("");
+  const invoices=openKhataInvoices(customer,db.sales);
+  const invoice=invoices.find(row=>row.id===saleId);
   const [note, setNote] = useState("");
   const [sendWhatsAppReceipt, setSendWhatsAppReceipt] = useState(false);
   const submitted=useRef(false);const [saving,setSaving]=useState(false);
@@ -43,7 +47,7 @@ export const QuickKhataRepaymentModal: React.FC<QuickKhataRepaymentModalProps> =
     const paidNum=Number(amountPaid);
     submitted.current=true;setSaving(true);
     let result:RepaymentResult;
-    try{result=await onRepayment(customer.id,{amount:paidNum,method:paymentMode,note:note.trim()||"Khata repayment"});}catch{toast("Payment status unavailable. Review sync before retrying.","amber");onClose();return;}finally{setSaving(false);}
+    try{result=await onRepayment(customer.id,{amount:paidNum,method:paymentMode,note:note.trim()||"Khata repayment",saleId:saleId||undefined});}catch{toast("Payment status unavailable. Review sync before retrying.","amber");onClose();return;}finally{setSaving(false);}
     if(result.status==="failed"){submitted.current=false;return;}
     if(result.status==="queued-review"){onClose();return;}
     const updatedCustomer=result.customer;
@@ -118,6 +122,19 @@ export const QuickKhataRepaymentModal: React.FC<QuickKhataRepaymentModalProps> =
             </div>
           </div>
 
+          <label className="field">Apply payment to
+            <select disabled={saving} value={saleId} onChange={e=>{
+              const id=e.target.value;
+              setSaleId(id);
+              const selected=invoices.find(row=>row.id===id);
+              if(selected)setAmountPaid(Math.min(currentDue,selected.remaining));
+            }}>
+              <option value="">Customer balance only</option>
+              {invoices.map(row=><option key={row.id} value={row.id}>{row.reference} · {row.date} · {inr(row.remaining)}</option>)}
+            </select>
+          </label>
+          {invoice&&<p className="hint">Remaining after recorded invoice allocations {inr(invoice.remaining)}. Earlier account-only payments may require reconciliation.</p>}
+
           {/* Field 1: Amount Paid */}
           <div className="field" style={{ marginBottom: "12px" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
@@ -127,7 +144,7 @@ export const QuickKhataRepaymentModal: React.FC<QuickKhataRepaymentModalProps> =
                   type="button"
                   className="btn sm ghost"
                   style={{ fontSize: "11px", padding: "2px 6px", color: "var(--brand)" }}
-                  onClick={() => setAmountPaid(currentDue)}
+                  onClick={() => setAmountPaid(Math.min(currentDue,invoice?.remaining??currentDue))}
                 >
                   ⚡ Full Settle ({inr(currentDue)})
                 </button>

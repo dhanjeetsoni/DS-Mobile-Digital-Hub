@@ -1472,7 +1472,8 @@ html[data-font-style="mono"] {
 
 @media (max-width: 900px) {
   .returns-desktop-table {
-    display: none;
+    /* The shared mobile table rule must not expose duplicate return actions. */
+    display: none !important;
   }
   .returns-mobile-list {
     display: flex;

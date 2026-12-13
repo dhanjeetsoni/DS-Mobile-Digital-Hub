@@ -1,6 +1,7 @@
+import {WarrantyFollowup} from "./WarrantyFollowup";
 import React, { useState, useEffect } from "react";
 import { RotateCcw, Search, CheckCircle2, ArrowRight, Printer, AlertTriangle, RefreshCw, ShieldCheck, Clock } from "lucide-react";
-import { Database, Sale, ReturnRecord, ExchangeRecord, ReturnItem, WarrantyClaim, Product } from "../types";
+import { Database, Sale, ReturnRecord, ExchangeRecord, ReturnItem, ReturnDisposition, WarrantyClaim, Product } from "../types";
 import { inr } from "../utils/indianCurrency";
 import {returnSelectionIssue,markVerifiedReturnedDevice} from "../utils/returnIntegrity";
 import { todayStr, nowTimeStr, uid, addStockBatch, consumeFIFO } from "../utils/fifoEngine";
@@ -18,6 +19,8 @@ interface ReturnsExchangesViewProps {
   // correctly keeps using the real db.products, unchanged.
   catalogProducts?: Product[];
   storeId?: string;
+  profileId?: string;
+  onOriginalInvoice?: (sale:Sale)=>void;
   // Phase 6: refund/return requires owner approval before it completes.
   // record_return itself already refuses staff server-side; this decides
   // which RPC handleProcessReturn calls in the first place, so a staff
@@ -34,7 +37,7 @@ interface ReturnsExchangesViewProps {
 // offline queue forever. Only network/availability errors get queued for
 // the background worker. Same rule as StockAdjustView.
 function isBusinessRejection(message: string): boolean {
-  return /invalid quantity|not authorized|unknown product|insufficient inventory|over.return|invalid sale|staff return requires|invalid warranty|invalid payment amount|IMEI reservation|refund amount|already returned|constraint/i.test(message);
+  return /invalid stock disposition|invalid quantity|not authorized|unknown product|insufficient inventory|over.return|invalid sale|staff return requires|invalid warranty|invalid payment amount|IMEI reservation|refund amount|already returned|constraint/i.test(message);
 }
 
 // Local ids (sale.id / customerId) are only real cloud UUIDs once that
@@ -52,6 +55,8 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
   db,
   catalogProducts,
   storeId,
+  profileId,
+  onOriginalInvoice,
   isStaff = false,
   onUpdate,
   toast,
@@ -62,6 +67,7 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
 
   // Return Form States
   const [selectedReturnItems, setSelectedReturnItems] = useState<{ [productId: string]: number }>({});
+  const [returnConditions,setReturnConditions]=useState<Record<string,ReturnDisposition>>({});
   const [returnReason, setReturnReason] = useState("Defective / Not Working");
   const [refundMethod, setRefundMethod] = useState("Cash (From Counter Galla)");
   const [returnNotes, setReturnNotes] = useState("");
@@ -75,6 +81,7 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
   const [exchangePaymentMethod, setExchangePaymentMethod] = useState("Cash");
 
   // Warranty Claim Form State
+  const [followup,setFollowup]=useState<WarrantyClaim|null>(null);
   const [warrantyProductId, setWarrantyProductId] = useState("");
   const [warrantyIssue, setWarrantyIssue] = useState("");
   const [isSavingWarranty, setIsSavingWarranty] = useState(false);
@@ -165,6 +172,7 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
     } else {
       setFoundSale(s);
       setSelectedReturnItems({});
+      setReturnConditions({});
       setExchangeReturnItems({});
       toast(`Invoice #${s.invoiceNo} loaded!`, "green");
     }
@@ -251,7 +259,7 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
       if(product?.isMobilePhone||item?.selectedImeis?.length){
         if(isStaff||!storeId||!isCloudConfigured||!navigator.onLine){toast("Serialized device return requires connected owner and physical IMEI verification.","red");return;}
         if(qty!==1){toast("Return one serialized device per product at a time.","red");return;}
-        const imei=window.prompt("Enter the 15-digit primary IMEI from the physically inspected returned phone. Confirm it is fit for resale.");
+        const imei=window.prompt("Enter the 15-digit primary IMEI from the physically inspected returned phone.");
         if(imei===null)return;
         verifiedImeis[productId]=imei.trim();
       }
@@ -279,6 +287,7 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
           price: item.price,
           purchasePrice: item.purchasePrice,
           refund: item.price * q,
+          disposition: returnConditions[item.productId] ?? "damaged",
           ...(verifiedImeis[item.productId]?{imei:verifiedImeis[item.productId]}:{}),
         });
       }
@@ -326,12 +335,14 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
               unit_price: it.price,
               purchase_price: it.purchasePrice,
               refund_amount: it.refund,
+              stock_disposition: it.disposition,
               ...(it.imei?{returned_imei:it.imei}:{}),
             })),
           });
           toast(`${returnNo} owner ko approval ke liye bhej diya gaya — approve hote hi stock update hoga.`, "green");
           setFoundSale(null);
           setSelectedReturnItems({});
+      setReturnConditions({});
         } catch (err: any) {
           toast(err?.message || "Return request bhejne mein dikkat hui, dobara try karein.", "red");
         }
@@ -361,6 +372,7 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
               unit_price: it.price,
               purchase_price: it.purchasePrice,
               refund_amount: it.refund,
+              stock_disposition: it.disposition,
               ...(it.imei?{returned_imei:it.imei}:{}),
             })),
           });
@@ -403,7 +415,8 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
         // "Insufficient stock / inventory mismatch." Restoring the item's own
         // original purchase price as a new batch keeps FIFO costing correct.
         const p = db.products.find((prod) => prod.id === it.productId);
-        if (p) {
+        const sellable=it.disposition==="sellable";
+        if (p && sellable) {
           p.stock += it.qty;
           addStockBatch(db, p.id, it.qty, it.purchasePrice || 0, todayStr(), {
             source: "return",
@@ -412,7 +425,7 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
         }
         // Track how much of this sale item has now been returned so it can't
         // be returned again beyond what was actually sold.
-        if(it.imei)markVerifiedReturnedDevice(db,it.productId,it.imei,foundSale.invoiceNo);
+        if(sellable&&it.imei)markVerifiedReturnedDevice(db,it.productId,it.imei,foundSale.invoiceNo);
         const saleItem = foundSale.items.find((si) => si.productId === it.productId);
         if (saleItem) saleItem.returnedQty = (saleItem.returnedQty || 0) + it.qty;
       });
@@ -430,6 +443,7 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
       setViewingReturn(newRecord);
       setFoundSale(null);
       setSelectedReturnItems({});
+      setReturnConditions({});
       setActiveTab("history");
     } finally {
       setIsSavingReturn(false);
@@ -956,6 +970,15 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
                           </option>
                         ))}
                       </select>
+                      {(selectedReturnItems[item.productId]||0)>0&&<label className="field">
+                        Condition
+                        <select value={returnConditions[item.productId]??"damaged"}
+                          onChange={e=>setReturnConditions(previous=>({...previous,[item.productId]:e.target.value as ReturnDisposition}))}>
+                          <option value="damaged">Damaged · quarantine</option>
+                          <option value="open_box">Open box · quarantine</option>
+                          <option value="sellable">Inspected · sellable</option>
+                        </select>
+                      </label>}
                     </div>
                   </div>
                   );
@@ -1254,7 +1277,7 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
                       <td><b>{r.invoiceNo}</b></td>
                       <td>{r.customer?.name || "Walk-in"}</td>
                       <td>
-                        {r.items.map((i) => `${i.name} (x${i.qty})`).join(", ")}
+                        {r.items.map((i) => `${i.name} (x${i.qty}${i.disposition&&i.disposition!=="sellable"?" · "+i.disposition.replace("_"," ")+" quarantine":""})`).join(", ")}
                       </td>
                       <td><b style={{ color: "var(--red)" }}>{inr(r.settlementAmount)}</b></td>
                       <td>{r.reason}</td>
@@ -1281,7 +1304,7 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
                     </div>
                     <b style={{ color: "var(--red)" }}>{inr(r.settlementAmount)}</b>
                   </div>
-                  <span className="hint">{r.items.map((i) => `${i.name} (x${i.qty})`).join(", ")}</span>
+                  <span className="hint">{r.items.map((i) => `${i.name} (x${i.qty}${i.disposition&&i.disposition!=="sellable"?" · "+i.disposition.replace("_"," ")+" quarantine":""})`).join(", ")}</span>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                     <span className="hint">{r.reason}</span>
                     <span className="badge info">{r.refundMethod}</span>
@@ -1381,7 +1404,9 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
                       c.status === "Resolved" ? "var(--green)" : c.status === "Rejected" ? "var(--red)" : "var(--amber)";
                     return (
                       <tr key={c.id}>
-                        <td><b style={{ color: "var(--blue)" }}>{c.claimNo}</b></td>
+                        <td>{!isStaff&&profileId&&storeId?
+                          <button className="btn sm" type="button" onClick={()=>setFollowup(c)}>{c.claimNo} details</button>:
+                          <b style={{ color: "var(--blue)" }}>{c.claimNo}</b>}</td>
                         <td>{c.date}</td>
                         <td><b>{c.invoiceNo}</b></td>
                         <td>{c.productName}</td>
@@ -1443,7 +1468,9 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
                   <div key={c.id} className="dash-mobile-row" style={{ flexDirection: "column", alignItems: "stretch", gap: "6px" }}>
                     <div style={{ display: "flex", justifyContent: "space-between" }}>
                       <div className="dash-mobile-row-main">
-                        <b style={{ color: "var(--blue)" }}>{c.claimNo}</b>
+                        {!isStaff&&profileId&&storeId?
+                          <button className="btn sm" type="button" onClick={()=>setFollowup(c)}>{c.claimNo} details</button>:
+                          <b style={{ color: "var(--blue)" }}>{c.claimNo}</b>}
                         <span className="hint">{c.productName} • {c.invoiceNo} • {c.date}</span>
                         <span className="hint">{c.customer?.name || "Walk-in"}</span>
                       </div>
@@ -1491,6 +1518,11 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
           </div>
       </div>
       )}
+      {followup&&!isStaff&&profileId&&storeId&&<WarrantyFollowup key={followup.id}
+        scope={{profileId,storeId}} claim={followup}
+        sale={db.sales.find(s=>s.id===followup.saleId)??db.sales.find(s=>s.invoiceNo===followup.invoiceNo)}
+        onClose={()=>setFollowup(null)}
+        onInvoice={sale=>{setFollowup(null);onOriginalInvoice?.(sale);}}/>}
     </div>
   );
 };

@@ -1,6 +1,7 @@
+import {exceedsKhataLimit,openKhataInvoices} from "./utils/khataAllocation";
 import {BillRegister} from "./components/BillRegister";
 import {BillPhotoPicker,SaleBillPhotos} from "./components/BillPhotos";
-import {discardStagedBillPhotos,stageBillPhotos,wakeBillPhotos,type BillPhotoDraft} from "./services/saleBillPhotos";
+import {discardStagedBillPhotos,readPendingBillPhotos,stageBillPhotos,wakeBillPhotos,type BillPhotoDraft} from "./services/saleBillPhotos";
 import {estimateToCart} from "./utils/estimateToCart";
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import {
@@ -1455,9 +1456,11 @@ export default function App() {
   // even fully offline, which is exactly when the number matters most.
   const [billStatusOpen, setBillStatusOpen] = useState(false);
   const [billRegisterOpen,setBillRegisterOpen]=useState(false);
+  const justSoldReceipt=useRef<string|undefined>(undefined);
   useEffect(()=>{
     setBillStatusOpen(false);
     setBillRegisterOpen(false);
+    justSoldReceipt.current=undefined;
     setIsInvoiceViewerOpen(false);
     setViewingSale(null);
     setViewingCreditNote(null);
@@ -2233,6 +2236,9 @@ export default function App() {
   const [checkoutBusy,setCheckoutBusy]=useState(false);
   const [checkoutBillPhotos,setCheckoutBillPhotos]=useState<BillPhotoDraft[]>([]);
   const [checkoutPhotoBusy,setCheckoutPhotoBusy]=useState(false);
+  const updateCounterBusy=useRef(false);
+  updateCounterBusy.current=checkoutPhotoBusy||cart.length>0;
+
   const billPhotoScope=cloudProfile?.store_id&&cloudProfile.id?{storeId:cloudProfile.store_id,profileId:cloudProfile.id}:null;
   // Complete Sale
   const handleFinalizeSale = async (customerData: {
@@ -2289,6 +2295,10 @@ export default function App() {
     if(isFinanceMode&&(!validMoney(amountPaid)||amountPaid>total||!validMoney(financeForm.dbdAmount)||financeForm.dbdAmount>total-amountPaid||!validMoney(financeForm.processingFee)||!financeForm.loanAccountNo.trim())){showToast("Invalid finance down payment.","red");return;}
     if (customerData.phone) {
       let cust = workingDb.customers.find((c) => c.phone === customerData.phone);
+      if(dueAmount>0&&exceedsKhataLimit(cust,dueAmount)){
+        showToast("Khata limit exceeded. Collect more up front or have the owner review this customer’s limit.","red");return;
+      }
+
       if (!cust) {
         cust = {
           id: uid("cust"),
@@ -2641,6 +2651,7 @@ export default function App() {
     }
 
     showToast(pendingCloudSale ? "Sale saved for sync. Keep the provisional receipt until confirmed." : `Invoice ${invoiceNo} generated!`, pendingCloudSale ? "amber" : "green");
+    justSoldReceipt.current=saleRecord.id;
     setViewingSale(saleRecord);
     setIsCustomerModalOpen(false);
     setIsInvoiceViewerOpen(true);
@@ -3057,7 +3068,11 @@ export default function App() {
     if(!ownerMode||isStaffIdentity||cloudProfile?.role==="staff"){showToast("Owner access required","red");return {status:"failed"};}
     const source=dbRef.current,previous=source.customers.find(c=>c.id===customerId);
     if(!previous){showToast("Customer not found","red");return {status:"failed"};}
-    const customer=applyRepaymentDraft(previous,input,todayStr());
+    const invoice=input.saleId?openKhataInvoices(previous,source.sales).find(row=>row.id===input.saleId):undefined;
+    if(input.saleId&&(!invoice||input.amount>invoice.remaining)){
+      showToast("The payment exceeds the selected invoice balance. Refresh the customer and verify previous payments.","red");return {status:"failed"};
+    }
+    const customer=applyRepaymentDraft(previous,{...input,invoiceNo:invoice?.reference},todayStr());
     if(!customer){showToast("Enter a positive amount within current dues (two decimal places).","red");return {status:"failed"};}
     const scope=cloudBaseRef.current;
     if(!scope&&(cloudProfile?.id||localStorage.getItem("dsmdh_cloud_identity_seen"))){showToast("Verified shop session required. Reconnect before recording payment.","red");return {status:"failed"};}
@@ -3065,7 +3080,7 @@ export default function App() {
     let durable=false;
     try{
       if(scope){
-        await enqueueScopedCustomerPayment(scope,{customerId:customer.id,customerName:customer.name,customerPhone:customer.phone,amount:input.amount,method:input.method,note:input.note},crypto.randomUUID());
+        await enqueueScopedCustomerPayment(scope,{customerId:customer.id,customerName:customer.name,customerPhone:customer.phone,amount:input.amount,method:input.method,note:invoice?input.note+" · Invoice "+invoice.reference:input.note},crypto.randomUUID());
         durable=true;
         if(!scopeMatches(cloudBaseRef.current,scope)){showToast("Payment queued for the original account. Review sync; do not enter it again.","amber");return {status:"queued-review"};}
         const latest=dbRef.current,now=latest.customers.find(c=>c.id===customerId);
@@ -3545,6 +3560,7 @@ export default function App() {
                                 <button
                                   className="btn sm ghost"
                                   style={{ fontWeight: 800, padding: "2px 6px" }}
+                                  disabled={isStaffIdentity&&!readCachedStaffSession()?.allowedSections?.includes("billHistory")}
                                   onClick={() => {
                                     setViewingSale(s);
                                     setIsInvoiceViewerOpen(true);
@@ -3566,6 +3582,7 @@ export default function App() {
                         <button
                           key={s.id}
                           className="dash-mobile-row dash-mobile-row-tap"
+                          disabled={isStaffIdentity&&!readCachedStaffSession()?.allowedSections?.includes("billHistory")}
                           onClick={() => {
                             setViewingSale(s);
                             setIsInvoiceViewerOpen(true);
@@ -4489,6 +4506,7 @@ export default function App() {
                           <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
                             <button
                               className="btn sm primary"
+                              disabled={isStaffIdentity&&!readCachedStaffSession()?.allowedSections?.includes("billHistory")}
                               onClick={() => {
                                 setViewingSale(s);
                                 setIsInvoiceViewerOpen(true);
@@ -4642,7 +4660,10 @@ export default function App() {
         );
 
       case "customerDirectory":
-        return <><CustomerShareStudio settings={db.settings} products={catalogProducts}/><CustomerDirectoryView key={parkedScope+":"+customerFocusRevision} scope={parkedScope} db={db} toast={showToast} focusCustomerId={focusCustomerId} onRepayment={recordCustomerRepayment} /></>;
+        return <><CustomerShareStudio settings={db.settings} products={catalogProducts}/><CustomerDirectoryView key={parkedScope+":"+customerFocusRevision} scope={parkedScope} db={db} toast={showToast} focusCustomerId={focusCustomerId} onRepayment={recordCustomerRepayment} onCreditLimit={ownerMode&&!isStaffIdentity?(id,limit)=>{
+          const current=dbRef.current;
+          saveState({...current,customers:current.customers.map(c=>c.id===id?{...c,creditLimit:limit}:c)});
+        }:undefined} /></>;
 
       case "jobs": {
         const steps=REPAIR_STAGES.slice(0,4);
@@ -4829,6 +4850,8 @@ export default function App() {
             catalogProducts={catalogProducts}
             storeId={cloudProfile?.store_id}
             isStaff={cloudProfile?.role === "staff"}
+            profileId={cloudProfile?.id}
+            onOriginalInvoice={sale=>{setViewingSale(sale);setViewingCreditNote(null);setViewingExchange(null);setIsInvoiceViewerOpen(true);}}
             onUpdate={() => saveState({ ...db })}
             toast={showToast}
           />
@@ -5900,7 +5923,9 @@ export default function App() {
   const workspaceScope=JSON.stringify([cloudProfile?.store_id||"local",cloudProfile?.id||"local",ownerMode&&!isStaffIdentity?"owner":"staff"]);
   const allowedRecordRoutes=new Set(allowedRetailTools.map(t=>t.key));
   const privateSearch=ownerMode&&!isStaffIdentity;
-  const canOpenBills=privateSearch||["sell","salesToday","saleshistory","allinvoices"].some(page=>allowedRecordRoutes.has(page));
+  const canOpenBills=privateSearch||(isStaffIdentity&&staffAllowedSections?.includes("billHistory"));
+  const canViewReceipt=canOpenBills||(!billRegisterOpen&&!!viewingSale&&viewingSale.id===justSoldReceipt.current);
+
   const searchRecords=(query:string)=>findWorkspaceRecords(query,{products:catalogProducts,customers:privateSearch?db.customers:[],sales:privateSearch?visibleSales:[],imei:privateSearch?[...(db.imeiRegistry||[]),...db.products.flatMap(p=>p.units||[])]:[]},allowedRecordRoutes,privateSearch);
   const openRecord=(hit:RecordHit)=>{
     if(!allowedRecordRoutes.has(hit.route))return;
@@ -6038,6 +6063,19 @@ export default function App() {
                 info={appUpdateInfo}
                 isAndroid={/Android/i.test(typeof navigator !== "undefined" ? navigator.userAgent : "")}
                 onDismiss={dismissAppUpdate}
+                beforeInstall={async()=>{
+                  const scope=cloudProfile?.store_id&&cloudProfile?.id?{storeId:cloudProfile.store_id,profileId:cloudProfile.id}:null;
+                  if(checkoutInFlight.current||updateCounterBusy.current||repaymentInFlight.current)return "Finish or hold this cart before updating.";
+                  if(!scope)return null;
+                  const [rows,photos]=await Promise.all([sqliteList(),readPendingBillPhotos(scope)]);
+                  const base=cloudBaseRef.current;
+                  if(checkoutInFlight.current||updateCounterBusy.current||repaymentInFlight.current)return "Finish the current counter work before updating.";
+                  if(!scopeMatches(base,scope)||!base||savingCloudRef.current)return "Wait until the shop has finished syncing.";
+                  if(scopedQueueRows(rows,scope).length||photos.length||snapshotReviewRef.current)
+                    return "Sync or review the pending bills and photos before updating.";
+                  if(!sameState(base.state,dbRef.current))return "Wait for the latest shop changes to sync.";
+                  return null;
+                }}
               /></div>
             )}
             {catalogProducts.filter(p => stockOf(p) <= p.minStock).length > 0 && (
@@ -6382,7 +6420,7 @@ export default function App() {
         toast={showToast}
       />
 
-      {isInvoiceViewerOpen && (
+      {isInvoiceViewerOpen && canViewReceipt && (
         <InvoiceViewerModal
           db={db}
           storeId={cloudProfile?.store_id}

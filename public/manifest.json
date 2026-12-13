@@ -9,8 +9,8 @@
     "standalone",
     "minimal-ui"
   ],
-  "background_color": "#0f172a",
-  "theme_color": "#2563eb",
+  "background_color": "#210c1d",
+  "theme_color": "#210c1d",
   "orientation": "any",
   "categories": [
     "business",
@@ -20,9 +20,9 @@
   ],
   "icons": [
     {
-      "src": "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%232563eb'/><text x='50' y='64' font-family='sans-serif' font-size='44' font-weight='bold' text-anchor='middle' fill='white'>DS</text></svg>",
-      "sizes": "192x192 512x512",
-      "type": "image/svg+xml",
+      "src": "./jai-ambey-logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
       "purpose": "any maskable"
     }
   ],

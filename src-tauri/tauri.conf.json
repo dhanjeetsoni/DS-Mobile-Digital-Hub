@@ -13,6 +13,7 @@
     "windows": [
       {
         "title": "Jai Ambey Mobiles & Electronics",
+        "backgroundColor": "#210c1d",
         "width": 1440,
         "height": 900,
         "minWidth": 1100,

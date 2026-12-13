@@ -5588,17 +5588,17 @@ export default function App() {
   };
 
   if (!gateUnlocked) {
-    const shopInitials = (db.settings.shopName || "DS").trim().slice(0, 2).toUpperCase();
+    const devotionalLogin=gateStage==="staffAuth"&&(APP_VARIANT==="mobile"||APP_VARIANT==="staff");
     const locked = gateAttempts.lockUntil > Date.now();
     const settingLocalPin = !cloudProfile && !db.settings.ownerPasscode && !localStorage.getItem("dsmdh_cloud_identity_seen");
     return (
-      <div className="gate-screen">
+      <div className={`gate-screen${devotionalLogin?" jam-devotional-login":""}`}>
         <div className="gate-orb" style={{ width: 340, height: 340, top: "-8%", left: "-6%", background: "#2563eb" }} />
         <div className="gate-orb" style={{ width: 300, height: 300, bottom: "-10%", right: "-6%", background: "#ef4444", animationDelay: "-4s" }} />
         {gateStage === "choose" && (
           <div className="gate-card">
             <div className="gate-brand">
-              <div className="badge">{shopInitials}</div>
+              <img className="jam-gate-logo" src="./jai-ambey-logo.png" width="64" height="64" alt="" />
               <h1>{db.settings.shopName || JAM_SHOP.name}</h1>
               <p className="jam-devotion">॥ जय माता दी ॥</p>
               <p>Select how you're signing in</p>
@@ -5714,15 +5714,27 @@ export default function App() {
 
         {gateStage === "staffAuth" && (
           <div className="gate-auth-card">
-            <div className="gate-auth-head">
-              <div className="warn-badge" style={{ background: "#1d4ed8" }}><Users size={22} /></div>
-              <div>
-                <h3>Login</h3>
-                <p>Android Access Area se mila Login ID &amp; Password daalo {ANDROID_SHELL_ROLE==="staff"?"(Staff only)":ANDROID_SHELL_ROLE==="owner"?"(Full Access only)":"(Staff ya Owner-level)"}</p>
+            {devotionalLogin ? (
+              <header className="jam-login-brand">
+                <div className="jam-login-medallion">
+                  <img className="jam-login-portrait" src="./jai-ambey-portrait.webp" width="72" height="72" alt="Mata Rani" />
+                  <img className="jam-login-mark" src="./jai-ambey-logo.png" width="32" height="32" alt="Jai Ambey logo" />
+                </div>
+                <p lang="hi">॥ जय माता दी ॥</p>
+                <h1>Jai Ambey Mobiles &amp; Electronics</h1>
+              </header>
+            ) : (
+              <div className="gate-auth-head">
+                <img className="jam-gate-logo" src="./jai-ambey-logo.png" width="44" height="44" alt="" />
+                <div>
+                  <h3>Login</h3>
+                  <p>Android Access Area se mila Login ID &amp; Password daalo {ANDROID_SHELL_ROLE==="owner"?"(Full Access only)":"(Staff ya Owner-level)"}</p>
+                </div>
               </div>
-            </div>
+            )}
 
             <form key={loginResetVersion} onSubmit={handleStaffLoginSubmit}>
+              {devotionalLogin&&<h2 className="jam-login-title">Login</h2>}
               <div className="field">
                 <label htmlFor="staff-gate-login-id">Login ID</label>
                 <input
@@ -5774,19 +5786,6 @@ export default function App() {
             >
               ← Back to selection
             </button>}
-
-            {APP_VARIANT === "mobile" && ANDROID_SHELL_ROLE !== "staff" && (
-              <div className="hint" style={{ marginTop: 14, padding: "10px 12px", borderRadius: 8, background: "rgba(29,78,216,0.08)", border: "1px solid rgba(29,78,216,0.25)" }}>
-                <strong>Owner — pehli baar Jai Ambey app use kar rahe ho?</strong>
-                <br />
-                Yeh Login ID yahan tumhare paas nahi aayega tab tak jab tak tum
-                khud isse banao nahi. Apne Windows app ko update karke kholo →
-                Sidebar mein "Staff Access Manager" → apne liye ek naya login
-                banao (role: <strong>Full Access</strong>) → wahi Login ID aur
-                Password yahan daalo. Staff ka login pehle jaisa hi kaam
-                karega, unke liye kuch nahi badla.
-              </div>
-            )}
           </div>
         )}
 

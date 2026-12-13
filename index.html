@@ -38,6 +38,8 @@
     <meta name="description" content="Comprehensive Mobile Store & Digital Hub Management with AI Box/IMEI OCR Scanner, 2nd-Hand Buyback KYC, SIM Activation Tracker, Xerox 1-Tap Grid, Mobile Finance EMI Ledger, Repair Ticketing & Daily Galla Closing." />
     <meta name="theme-color" content="#2563eb" />
     <link rel="manifest" href="/manifest.json" />
+    <link rel="icon" type="image/png" href="/jai-ambey-logo.png" />
+    <link rel="preload" as="image" href="/jai-ambey-logo.png" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Jai Ambey" />
@@ -53,6 +55,59 @@
       }
     </script>
     <style>
+      #jam-launch {
+        position: fixed;
+        inset: 0;
+        z-index: 999998;
+        display: grid;
+        place-items: center;
+        overflow: hidden;
+        background: radial-gradient(ellipse at 50% 43%, #502127 0, #2d1422 45%, #210c1d 78%);
+        color: #fff4df;
+        font-family: system-ui, "Nirmala UI", sans-serif;
+        text-align: center;
+      }
+      #jam-launch.is-leaving { opacity: 0; pointer-events: none; transition: opacity 160ms ease-out; }
+      .jam-launch-content { margin: 0; padding: 20px; }
+      .jam-launch-emblem {
+        position: relative;
+        display: grid;
+        place-items: center;
+        width: clamp(110px, 24vmin, 172px);
+        aspect-ratio: 1;
+        margin: 0 auto 16px;
+        isolation: isolate;
+      }
+      .jam-launch-emblem::before, .jam-launch-emblem::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        border-radius: 50%;
+        border: 1px solid #c88752;
+        opacity: .55;
+        animation: jam-launch-halo 640ms ease-out both;
+      }
+      .jam-launch-emblem::after { inset: 8px; border-style: dashed; animation-delay: 70ms; }
+      .jam-launch-emblem img {
+        width: 78%;
+        height: auto;
+        border-radius: 27%;
+        animation: jam-launch-logo 580ms cubic-bezier(.15,.75,.3,1) both;
+      }
+      .jam-launch-greeting { margin: 0 0 4px; color: #ffd594; font-size: clamp(15px, 3.2vmin, 24px); }
+      .jam-launch-title { margin: 0; font-size: clamp(23px, 5vmin, 39px); font-weight: 750; letter-spacing: -.035em; }
+      @keyframes jam-launch-halo {
+        from { transform: scale(.77) rotate(-22deg); opacity: .08; }
+        to { transform: scale(1) rotate(0); opacity: .55; }
+      }
+      @keyframes jam-launch-logo {
+        from { transform: scale(.87) translateY(6px); opacity: .35; }
+        to { transform: none; opacity: 1; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #jam-launch.is-leaving { transition: none; }
+        .jam-launch-emblem::before, .jam-launch-emblem::after, .jam-launch-emblem img { animation: none; }
+      }
       /*
         Boot-crash fallback (see the two inline <script> blocks below).
         Without this, any error that happens before React mounts — a bad
@@ -62,7 +117,7 @@
         variable defaults to a dark colour) with zero feedback and
         nothing to report back to support. #boot-fallback stays hidden
         as long as React mounts normally; main.tsx calls
-        window.__dsBootOk() right after createRoot(...).render(...) to
+        window.__dsBootOk() after the first React UI commits to
         cancel the timer and hide it for good.
       */
       #boot-fallback {
@@ -107,6 +162,8 @@
       // ES module bundle below fails to parse/load entirely.
       (function () {
         var errors = [];
+        var bootStartedAt = performance.now();
+        var appCommitted = false;
         function record(message) {
           errors.push(message);
           var pre = document.getElementById("boot-fallback-log");
@@ -120,14 +177,31 @@
           record("Unhandled promise rejection: " + (r && (r.stack || r.message || r) || "unknown"));
         });
         window.__dsBootOk = function () {
+          if (appCommitted) return;
+          appCommitted = true;
           clearTimeout(window.__dsBootTimer);
-          var el = document.getElementById("boot-fallback");
-          if (el) el.classList.remove("show");
+          var fallback = document.getElementById("boot-fallback");
+          if (fallback) fallback.classList.remove("show");
+          var launch = document.getElementById("jam-launch");
+          if (!launch) return;
+          var reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+          if (reduced || document.hidden) {
+            launch.remove();
+            return;
+          }
+          // Give a fast launch time to show the mark. Slow launches leave
+          // immediately after the first UI commit, with no extra dwell.
+          setTimeout(function () {
+            launch.classList.add("is-leaving");
+            setTimeout(function () { launch.remove(); }, 180);
+          }, Math.max(0, 590 - (performance.now() - bootStartedAt)));
         };
         // If nothing has told us the app mounted within 6s, assume it
         // crashed silently and show what we caught (may be empty if the
         // failure was a network/load error with no JS error event).
         window.__dsBootTimer = setTimeout(function () {
+          var launch = document.getElementById("jam-launch");
+          if (launch) launch.remove();
           var el = document.getElementById("boot-fallback");
           if (el) el.classList.add("show");
           if (errors.length === 0) record("(No JS error was captured — likely a network/asset load failure, or the script never started.)");
@@ -136,6 +210,13 @@
     </script>
   </head>
   <body>
+    <div id="jam-launch" aria-hidden="true">
+      <div class="jam-launch-content">
+        <div class="jam-launch-emblem"><img src="/jai-ambey-logo.png" width="512" height="512" alt="" /></div>
+        <p class="jam-launch-greeting" lang="hi">॥ जय माता दी ॥</p>
+        <p class="jam-launch-title">Jai Ambey</p>
+      </div>
+    </div>
     <div id="root"></div>
     <div id="boot-fallback">
       <h1>App load nahi ho paayi</h1>

@@ -1,3 +1,4 @@
+import {WholesalerField} from "./WholesalerField";
 import React, { useEffect, useRef, useState } from "react";
 import { CheckCircle2, Lock, Barcode, ShieldCheck, Upload, Sparkles, RefreshCw, AlertCircle, Trash2, Plus, X, FileText } from "lucide-react";
 import { Database, Product } from "../types";
@@ -753,10 +754,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
               />
             </div>
 
-            <div className="field">
-              <label>Supplier / Distributor</label>
-              <input value={supplier} onChange={(e) => setSupplier(e.target.value)} />
-            </div>
+            {ownerMode&&<WholesalerField db={db} id="edit-product-wholesalers" value={supplier} onChange={setSupplier}/>}
 
             <div className="field full">
               <label>Rack / Location Notes</label>

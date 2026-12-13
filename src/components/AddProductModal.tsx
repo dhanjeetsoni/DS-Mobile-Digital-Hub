@@ -1,3 +1,4 @@
+import {WholesalerField} from "./WholesalerField";
 import {stockDraftError} from "../utils/counterValidation";
 import {findLikelyDuplicate} from "../utils/quickCounter";
 import React, { useRef, useState, useMemo } from "react";
@@ -788,6 +789,14 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
 
     onCreated(product);
     toast(`${product.name} added — ${compatibleModels.length || 0} model(s) linked, stock ${stock}`, "green");
+    if (!hideCostFields && (e.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "next-model") {
+      resetForm();
+      setBrand(brand);setCategory(category);setCategoryTouched(true);
+      setPurchasePrice(purchasePrice);setConfidentialPrice(confidentialPrice);
+      setSellingPrice(sellingPrice);setMrp(mrp);setSupplier(supplier);
+      submitFlight.current=false;
+      return;
+    }
     runClosing(() => {
       resetForm();
       onClose();
@@ -1549,11 +1558,13 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
               )}
             </div>
 
+            {!hideCostFields&&<WholesalerField db={db} id="add-product-wholesalers" value={supplier} onChange={setSupplier}/>}
             <div className="modal-actions" style={{ marginTop: "16px" }}>
               <button type="button" className="btn" onClick={() => runClosing(() => { resetForm(); onClose(); })}>Cancel</button>
               <button type="submit" className="btn primary" disabled={closing}>
                 <CheckCircle2 size={16} /> Save Product to Catalog
               </button>
+              {!hideCostFields&&<button type="submit" value="next-model" className="btn" disabled={closing}>Save &amp; add next model</button>}
             </div>
           </form>
         </div>

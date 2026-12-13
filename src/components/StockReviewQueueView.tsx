@@ -37,7 +37,7 @@ interface StockReviewQueueViewProps {
 function pendingFields(product:Product){
   const issues:string[]=[];
   if(!product.name.trim()||/^(unidentified product|new item)$/i.test(product.name))issues.push("Product name");
-  if(/^Tempered Glass · (Standard|Premium)$/.test(product.name)&&!product.compatibleModels?.length)issues.push("Phone model");
+  if(/^Tempered Glass · (?:.+ · )?(Standard|Premium)$/.test(product.name)&&!product.compatibleModels?.length)issues.push("Phone model");
   if(!product.photo?.trim()&&!(product.photos??[]).some(photo=>photo?.trim()))issues.push("Product photo");
   if(product.pendingCost||!validMoney(product.purchasePrice))issues.push("Purchase cost");
   if(!validMoney(product.sellingPrice)||product.sellingPrice<=0||product.sellingPrice<Number(product.purchasePrice))issues.push("Selling price");
@@ -52,7 +52,7 @@ export const StockReviewQueueView: React.FC<StockReviewQueueViewProps> = ({ db, 
   const [page,setPage]=useState(1);
 
   const pending = useMemo<Product[]>(()=>db.products.filter(p=>p.reviewStatus==="pending_review"),[db]);
-  const matching=pending.filter(p=>productKey([p.name,p.brand,p.sku,...(p.compatibleModels||[])].join(" ")).includes(productKey(query)));
+  const matching=pending.filter(p=>productKey([p.name,p.brand,p.sku,p.supplier,...(p.compatibleModels||[])].join(" ")).includes(productKey(query)));
   const pages=boundedPage<Product>(matching,page,24);
 
   const handleApprove = async (product: Product) => {
@@ -117,6 +117,7 @@ export const StockReviewQueueView: React.FC<StockReviewQueueViewProps> = ({ db, 
                   <img src={p.photo} alt="" loading="lazy" style={{ width: "100%", height: "140px", objectFit: "contain", borderRadius: "8px", marginBottom: "8px" }} />
                 )}
                 <div style={{ fontWeight: 800 }}>{p.name}</div>
+                {p.supplier&&<small>Wholesaler · {p.supplier}</small>}
                 <div className="hint">{[p.brand, p.category].filter(Boolean).join(" · ")}</div>
                 {pendingFields(p).length>0&&<p className="hint">Missing {pendingFields(p).join(", ")}</p>}
                 <div style={{ marginTop: "8px", fontSize: "13px", display: "grid", gridTemplateColumns: "1fr 1fr", gap: "4px" }}>

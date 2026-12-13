@@ -1,4 +1,15 @@
+export interface GlassStockTemplate {
+  label: string;
+  quality: "standard" | "premium";
+  purchasePrice: number | null;
+  confidentialPrice: number | null;
+  sellingPrice: number;
+  mrp: number | null;
+  supplier: string;
+}
+
 export interface Settings {
+  glassStockTemplates?: GlassStockTemplate[];
   glassPrices?: {standard?:number;premium?:number};
   shopName: string;
   address: string;

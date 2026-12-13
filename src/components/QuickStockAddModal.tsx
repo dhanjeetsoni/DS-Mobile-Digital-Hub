@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState,type ChangeEvent} from "react";
 import {Camera,Loader2,Minus,Plus,Sparkles} from "lucide-react";
-import type {Database,Product,StockBatch} from "../types";
+import {WholesalerField} from "./WholesalerField";
+import type {Database,GlassStockTemplate,Product,StockBatch} from "../types";
 import {genBarcode,genSku,todayStr,uid} from "../utils/fifoEngine";
 import {getPriceSuggestion,processAccessoryOcr,type PriceSuggestion} from "../utils/aiOcr";
 import {compressImageForScan,compressImageToDataUrl} from "../utils/imageCompress";
@@ -21,13 +22,17 @@ interface QuickStockAddModalProps {
   db:Database;
   storeId?:string;
   onCreated:(product:Product)=>void;
+  onSaveTemplates:(templates:GlassStockTemplate[])=>void;
   toast:(msg:string,type?:"green"|"red"|"amber")=>void;
 }
 
-export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,onCreated,toast}:QuickStockAddModalProps) {
+export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,onCreated,onSaveTemplates,toast}:QuickStockAddModalProps) {
   const fileInput=useRef<HTMLInputElement>(null);
   const generation=useRef(new LatestDraft());
   const [quality,setQuality]=useState<GlassQuality|"">("");
+  const [line,setLine]=useState("");
+  const [supplier,setSupplier]=useState("");
+  const [repeat,setRepeat]=useState(true);
   const [photo,setPhoto]=useState("");
   const [photoStatus,setPhotoStatus]=useState("");
   const [reading,setReading]=useState(false);
@@ -48,11 +53,13 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,o
   const price=selling??appliedPreset;
   useEffect(()=>()=>generation.current.cancel(),[]);
 
-  const reset=()=>{
+  const reset=(keepPrices:boolean)=>{
     generation.current.cancel();
     setPhoto("");setPhotoStatus("");setReading(false);setReadingResult("");
     setName("");setBrand("");setCategory("General");setModels("");setQty(1);
-    setSelling(null);setPurchase(null);setConfidential(null);setMrp(null);setSuggestion(null);setSuggesting(false);
+    setSuggestion(null);setSuggesting(false);
+    if(keepPrices){setSelling(price);return;}
+    setLine("");setSupplier("");setSelling(null);setPurchase(null);setConfidential(null);setMrp(null);
   };
 
   const handlePhoto=async(e:ChangeEvent<HTMLInputElement>)=>{
@@ -97,17 +104,43 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,o
     }finally{if(current())setReading(false);}
   };
 
-  const save=()=>{
-    if(reading||(!photo&&!name.trim()&&!models.trim()))return;
-    if(!validStockQuantity(qty,1)||[price,purchase,confidential,mrp].some(value=>value!==null&&(!validMoney(value)||value>100_000_000))){
-      toast("Enter a whole quantity and valid prices up to two decimal places.","amber");return;
+  const templates=db.settings.glassStockTemplates??[];
+  const templateKey=(entry:GlassStockTemplate)=>entry.quality+":"+productKey(entry.label);
+  const applyTemplate=(key:string)=>{
+    const entry=templates.find(template=>templateKey(template)===key);
+    if(!entry)return;
+    setQuality(entry.quality);setLine(entry.label);setSupplier(entry.supplier);
+    setSelling(entry.sellingPrice);setPurchase(entry.purchasePrice);
+    setConfidential(entry.confidentialPrice);setMrp(entry.mrp);setRepeat(true);
+  };
+
+  const validPrices=()=>{
+    if([price,purchase,confidential,mrp].some(value=>value!==null&&(!validMoney(value)||value>100_000_000))){
+      toast("Enter valid prices up to two decimal places.","amber");return false;
     }
     if((confidential&&price&&confidential>price)||(confidential&&purchase&&confidential<purchase)){
-      toast("Check the confidential price against the selling and purchase prices.","amber");return;
+      toast("Check the confidential price against the selling and purchase prices.","amber");return false;
     }
+    return true;
+  };
+
+  const saveTemplate=()=>{
+    if(!quality||!line.trim()||!price){toast("Enter a glass line and selling price to save a template.","amber");return;}
+    if(!validPrices())return;
+    const entry:GlassStockTemplate={label:line.trim(),quality,purchasePrice:purchase,confidentialPrice:confidential,sellingPrice:price,mrp,supplier:supplier.trim()};
+    const others=templates.filter(template=>templateKey(template)!==templateKey(entry));
+    if(others.length>=80){toast("You can save up to 80 glass templates.","amber");return;}
+    onSaveTemplates([...others,entry]);
+    toast("Glass prices and wholesaler saved as a template.","green");
+  };
+
+  const save=()=>{
+    if(reading||(!photo&&!name.trim()&&!models.trim()))return;
+    if(!validStockQuantity(qty,1)){toast("Enter a whole stock quantity.","amber");return;}
+    if(!validPrices())return;
     const compatibleModels=splitModels(models);
     const itemCategory=quality?GLASS_CATEGORY:category;
-    const itemName=quality?glassStockName(compatibleModels[0]??"",quality):name.trim()||"Unidentified product";
+    const itemName=quality?glassStockName(compatibleModels[0]??"",quality,line):name.trim()||"Unidentified product";
     const itemBrand=(brand||(quality&&compatibleModels[0]?detectBrandFromModel(compatibleModels[0]):"")).trim().slice(0,100);
     if((!quality||compatibleModels.length>0)&&itemName!=="Unidentified product"&&db.products.some(p=>productKey(p.name)===productKey(itemName)&&productKey(p.brand)===productKey(itemBrand))){
       toast("This item is in the catalog or pending queue. Open it before adding duplicate stock.","amber");return;
@@ -117,12 +150,12 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,o
       sku:genSku(quality||itemCategory==="Curved Glass"?"GLS":itemCategory==="Back Covers"?"CVR":"ACC"),barcode:genBarcode(),
       photo,photos:photo?[photo]:[],purchasePrice:purchase,pendingCost:purchase===null,
       confidentialPrice:confidential||null,sellingPrice:price??0,mrp:mrp||null,stock:qty,minStock:0,
-      warrantyEnabled:false,warrantyMonths:0,requireCustomerDetails:false,supplier:"",notes:"",
+      warrantyEnabled:false,warrantyMonths:0,requireCustomerDetails:false,supplier:supplier.trim(),notes:"",
       compatibleModels,createdAt:new Date().toISOString(),reviewStatus:"pending_review",
     };
     const opening:StockBatch={
       id:uid("batch"),productId:product.id,qty,remainingQty:qty,purchasePrice:purchase??0,
-      date:todayStr(),supplier:"",source:"opening-stock",ref:product.id,createdAt:product.createdAt,
+      date:todayStr(),supplier:supplier.trim(),source:"opening-stock",ref:product.id,createdAt:product.createdAt,
     };
     db.products.push(product);(db.stockBatches??=[]).push(opening);
     onCreated(product);
@@ -131,14 +164,21 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,o
         .catch(()=>queueOfflineOperation("product","products",{product},crypto.randomUUID()))
         .catch(()=>toast("Draft saved locally. Cloud sync needs a retry.","amber"));
     }
-    setSessionCount(n=>n+1);reset();toast("Item saved in Stock Review Queue.","green");
+    setSessionCount(n=>n+1);reset(Boolean(quality&&repeat));toast("Item saved in Stock Review Queue.","green");
   };
 
   if(!isOpen)return null;
   return <div className="overlay show"><section className="modal ds-fast-stock" role="dialog" aria-modal="true" aria-label="Fast Stock Add">
     <div className="modal-head"><h3>Fast Stock Add{sessionCount>0?" · "+sessionCount+" saved":""}</h3><button type="button" aria-label="Close fast stock" onClick={onClose}>×</button></div>
     {onOpenBillReview&&<button type="button" className="btn jam-import-action" onClick={onOpenBillReview}>Import purchase bills</button>}
-    <label className="field">Item / glass quality<select aria-label="Item / glass quality" value={quality} onChange={e=>{setQuality(e.target.value as GlassQuality|"");setSelling(null);}} disabled={reading}>
+    {templates.length>0&&<label className="field">Use saved glass template
+      <select aria-label="Use saved glass template" value="" disabled={reading} onChange={e=>applyTemplate(e.target.value)}>
+        <option value="">Choose a template</option>
+        {templates.map(entry=><option key={templateKey(entry)} value={templateKey(entry)}>{entry.label} · {GLASS_QUALITIES[entry.quality]}{entry.supplier?" · "+entry.supplier:""}</option>)}
+      </select>
+    </label>}
+    <label className="field">Item / glass quality<select aria-label="Item / glass quality" value={quality} onChange={e=>{setQuality(e.target.value as GlassQuality|"");
+      setSelling(null);setPurchase(null);setMrp(null);setConfidential(null);setSupplier("");setLine("");}} disabled={reading}>
       <option value="">Other accessories</option><option value="standard">Tempered Glass · Standard</option><option value="premium">Tempered Glass · Premium</option>
     </select></label>
     <input ref={fileInput} aria-label="Product photo file" type="file" accept="image/*" capture="environment" hidden onChange={handlePhoto}/>
@@ -147,6 +187,7 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,o
     {reading?<p className="hint" role="status"><Loader2 size={14} className="spin"/> Reading product label…</p>:readingResult&&<p className="hint" role="status">{readingResult}</p>}
     {photoStatus&&<p className="hint">{photoStatus}</p>}
     {!quality&&<label className="field">Product name<input value={name} maxLength={160} onChange={e=>setName(e.target.value)}/></label>}
+    {quality&&<label className="field">Glass line<input value={line} maxLength={72} placeholder="e.g. SuperX 280" onChange={e=>setLine(e.target.value)}/></label>}
     <label className="field">Phone models<input value={models} maxLength={360} placeholder="For example, Samsung Galaxy A54 5G" onChange={e=>setModels(e.target.value)}/></label>
     <label className="field">Quantity<div className="jam-stock-stepper">
       <button className="btn" aria-label="Decrease stock quantity" type="button" onClick={()=>setQty(n=>Math.max(1,n-1))}><Minus size={14}/></button>
@@ -158,11 +199,16 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,o
     {quality&&<p className="hint">{appliedPreset===null?"Set saved glass prices in Stock Review Queue.":`Saved ${GLASS_QUALITIES[quality]} price ₹${appliedPreset}`}</p>}
     {suggesting&&<p className="hint">Checking a selling price suggestion…</p>}
     {suggestion&&<button className="btn sm" type="button" onClick={()=>{setSelling(suggestion.recommendedSellingPrice);if(suggestion.mrp)setMrp(suggestion.mrp);}}><Sparkles size={13}/> Apply suggestion ₹{suggestion.recommendedSellingPrice}</button>}
+    <WholesalerField db={db} id="fast-stock-wholesalers" value={supplier} onChange={setSupplier}/>
     <details><summary>Purchase cost, confidential price and MRP</summary>
       <label className="field">Purchase cost (₹)<input type="number" min="0" step="0.01" value={purchase??""} onChange={e=>setPurchase(e.target.value===""?null:Number(e.target.value))}/></label>
       <label className="field">Confidential price (₹)<input type="number" min="0" step="0.01" value={confidential??""} onChange={e=>setConfidential(e.target.value===""?null:Number(e.target.value))}/></label>
       <label className="field">MRP (₹)<input type="number" min="0" step="0.01" value={mrp??""} onChange={e=>setMrp(e.target.value===""?null:Number(e.target.value))}/></label>
     </details>
+    {quality&&<div className="jam-stock-shortcuts">
+      <label><input type="checkbox" checked={repeat} onChange={e=>setRepeat(e.target.checked)}/> Reuse prices and wholesaler for next model</label>
+      <button className="btn sm" type="button" onClick={saveTemplate}>Save glass template</button>
+    </div>}
     <div className="modal-actions"><button className="btn" type="button" onClick={onClose}>Done</button>
       <button className="btn primary" type="button" disabled={reading||(!photo&&!name.trim()&&!models.trim())} onClick={save}>Save pending &amp; add next</button></div>
   </section></div>;

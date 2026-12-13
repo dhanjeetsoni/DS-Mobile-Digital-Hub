@@ -770,6 +770,8 @@ async function processOperation(row: any, storeId: string) {
         unit_price: item.price,
         purchase_price: item.purchasePrice,
         refund_amount: item.refund,
+        stock_disposition: item.disposition ?? "sellable",
+        ...(item.imei?{returned_imei:item.imei}:{}),
       })),
     });
     if (error) throw error;
@@ -961,7 +963,13 @@ async function replayQueuedTransactions(profile:QueueScope){
     }catch(err:any){
       failed++;
       const message=String(err?.message||err);
-      await markSync(row.id,{status:/STOCK_CHANGED|LOCAL_STOCK_REVIEW_REQUIRED/.test(message)?"abandoned":"failed",last_error:message},profile,lease);
+      const saleStockConflict = String(row.operation_type || row.operation) === "sale" &&
+        /^(insufficient (inventory|stock)|IMEI reservation: device (already reserved or sold|not available))/i.test(message);
+      const requiresReview = saleStockConflict || /STOCK_CHANGED|LOCAL_STOCK_REVIEW_REQUIRED/.test(message);
+      await markSync(row.id,{
+        status:requiresReview?"abandoned":"failed",
+        last_error:saleStockConflict?"SALE_STOCK_REVIEW: "+message:message,
+      },profile,lease);
     }
   }
   return { processed, failed };

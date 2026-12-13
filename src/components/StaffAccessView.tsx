@@ -107,7 +107,7 @@ export const StaffAccessView: React.FC<StaffAccessViewProps> = ({ storeId, store
   // for the checklist rather than a separately-maintained list here, so
   // there's no risk of this screen's checklist drifting out of sync with
   // what Sidebar actually knows how to filter.
-  const assignableSections = [...PRIMARY_NAV_ITEMS, ...SECONDARY_NAV_ITEMS.filter((i) => !i.ownerOnly)].filter(
+  const assignableSections = [...PRIMARY_NAV_ITEMS, ...SECONDARY_NAV_ITEMS.filter((i) => !i.ownerOnly), {key:"billHistory",label:"Bill history and reprints"}].filter(
     (item, idx, arr) => arr.findIndex((x) => x.key === item.key) === idx
   );
   const [policies, setPolicies] = useState<Record<string, StaffAccessPolicy>>({});

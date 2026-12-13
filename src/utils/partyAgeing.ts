@@ -1,3 +1,4 @@
+import {openKhataInvoices} from "./khataAllocation";
 import type {Database} from "../types";
 import {validMoney} from "./counterValidation";
 import {validDay} from "./businessPeriod";
@@ -31,7 +32,19 @@ export function partyAgeing(db:Pick<Database,"customers"|"suppliers"|"sales"|"pu
  const parties=kind==="customer"?db.customers||[]:db.suppliers||[];
  const ids=new Set(parties.map(p=>p.id));
  const add=(id:string|undefined|null,c:Charge)=>{if(!id||!ids.has(id)){unlinked++;return;}const list=charges.get(id)||[];list.push(c);charges.set(id,list);};
- if(kind==="customer"){for(const s of db.sales||[]){if(s.status==="Cancelled"||s.isFinance||s.dueAmount===0)continue;add(s.customerId,{id:s.id,date:s.date,amount:s.dueAmount});}}
+ if(kind==="customer"){
+  for(const s of db.sales||[])if(s.status!=="Cancelled"&&!s.isFinance&&s.dueAmount>0&&(!s.customerId||!ids.has(s.customerId)))unlinked++;
+  const invoices=new Map<string,Database["sales"]>();
+  for(const s of db.sales||[]){
+   if(!s.customerId)continue;
+   const list=invoices.get(s.customerId)??[];
+   list.push(s);
+   invoices.set(s.customerId,list);
+  }
+  for(const customer of db.customers||[])for(const invoice of openKhataInvoices(customer,invoices.get(customer.id)??[])){
+   add(customer.id,{id:invoice.id,date:invoice.date,amount:invoice.remaining});
+  }
+ }
  else{for(const p of db.purchases||[]){if(p.paymentStatus!=="Purchased on Credit (Udhaar)")continue;add(p.supplierId,{id:p.id,date:p.date,amount:p.total});}}
  const rows=parties.map(p=>({id:p.id,name:p.name,...estimateOutstandingAge("totalDue" in p?p.totalDue:p.totalPayable,charges.get(p.id)||[],today)})).filter(r=>r.balance>0||r.issues.length).sort((a,b)=>b.balance-a.balance);
  const total=blank();for(const r of rows)for(const k of keys)total[k]+=Math.round(r.buckets[k]*100);for(const k of keys)total[k]/=100;

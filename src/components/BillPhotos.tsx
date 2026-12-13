@@ -7,8 +7,9 @@ import {
   stageBillPhotos,wakeBillPhotos,type BillPhotoDraft,type BillPhotoEntry,type BillPhotoScope,
 } from "../services/saleBillPhotos";
 
-export function BillPhotoPicker({drafts,onChange,disabled,onBusy}:{
+export function BillPhotoPicker({drafts,onChange,disabled,onBusy,kind="bill"}:{
   drafts:BillPhotoDraft[];
+  kind?:"bill"|"claim";
   onChange:(drafts:BillPhotoDraft[])=>void;
   disabled?:boolean;
   onBusy?:(busy:boolean)=>void;
@@ -46,13 +47,13 @@ export function BillPhotoPicker({drafts,onChange,disabled,onBusy}:{
   };
 
   return <div className="jam-bill-photo-picker">
-    <input type="file" hidden ref={input} aria-label="Bill photo files" accept="image/*" multiple onChange={(e:ChangeEvent<HTMLInputElement>)=>{
+    <input type="file" hidden ref={input} aria-label={kind==="bill"?"Bill photo files":"Claim photo files"} accept="image/*" multiple onChange={(e:ChangeEvent<HTMLInputElement>)=>{
       const files=Array.from<File>(e.currentTarget.files??[]);
       e.currentTarget.value="";
       void read(files);
     }}/>
     <button type="button" className="btn sm" disabled={disabled||busy||drafts.length>=MAX_BILL_PHOTOS_AT_ONCE} onClick={()=>input.current?.click()}>
-      {busy?"Preparing photos…":"Attach bill photo"}
+      {busy?"Preparing photos…":"Attach "+kind+" photo"}
     </button>
     {drafts.length>0&&<div className="jam-bill-photo-list">{drafts.map((draft,i)=><div key={draft.id}>
       <BillPhotoImage image={draft.image} label={`New bill photo ${i+1}`}/>
@@ -62,7 +63,7 @@ export function BillPhotoPicker({drafts,onChange,disabled,onBusy}:{
   </div>;
 }
 
-function BillPhotoImage({image,label}:{image:Blob;label:string}){
+export function BillPhotoImage({image,label}:{image:Blob;label:string}){
   const [url,setUrl]=useState("");
   useEffect(()=>{
     const next=URL.createObjectURL(image);

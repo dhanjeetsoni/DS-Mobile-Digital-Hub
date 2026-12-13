@@ -11,7 +11,7 @@ export function PartyAgeingPanel({db,kind}:{db:Database;kind:"customer"|"supplie
  const last=Math.max(0,Math.ceil(rows.length/25)-1),current=Math.min(page,last);
  return <details className="card" onToggle={e=>setOpen(e.currentTarget.open)}>
  <summary><strong>{kind==="customer"?"Customer receivable":"Supplier payable"} age estimate</strong></summary>
- {r&&<><p className="hint">Current balances using hypothetical oldest-first payment allocation against dated linked credit bills. Not actual invoice balances or overdue dates. Opening balances and corrections require reconciliation. {r.unlinked} credit entries lack a valid party link.</p>
+ {r&&<><p className="hint">Recorded invoice allocations are applied first for customers. Remaining account-only amounts use an oldest-first estimate. Verify opening balances, corrections and due dates separately. {r.unlinked} credit entries lack a valid party link.</p>
  <div className="grid cols-2">{r.keys.map(k=><div className="kv" key={k}><span>{k==="Unallocated"?k:k+" days"}</span><b>{inr(r.total[k])}</b></div>)}</div>
  <label className="field">Find party<input value={query} onChange={e=>{setQuery(e.target.value);setPage(0);}}/></label>
  <button type="button" className="btn sm" onClick={()=>downloadCsv(kind+"-age-estimate-"+day,["Party","Recorded balance",...r.keys,"Oldest estimated remaining charge","Review notes"],rows.map(x=>[x.name,x.balance,...r.keys.map(k=>x.buckets[k]),x.oldest,x.issues.join("; ")]))}>Export estimate CSV</button>

@@ -1,3 +1,4 @@
+import {downloadCsv} from "../utils/csvExport";
 import React, { useState } from "react";
 import { DollarSign, Printer, CheckCircle2, ChevronDown, ChevronUp, Smartphone, MessageCircle, Send, Check, Coffee } from "lucide-react";
 import { Database, DailyGallaClosing } from "../types";
@@ -40,6 +41,7 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
   const openingCash = parseCountedMoney(openingInput);
   const [cashInGalla, setCashInGalla] = useState<string>("");
   const [onlinePayment, setOnlinePayment] = useState<string>("");
+  const [evidenceRef,setEvidenceRef]=useState("");
   const [notes, setNotes] = useState("");
   const [acknowledged,setAcknowledged]=useState(false);
   const [showNoteCount, setShowNoteCount] = useState(false);
@@ -99,6 +101,23 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
   exceptions.push(...variances);
   const validCounts = openingCash!==null && actualCashCounted!==null && onlineReceived!==null;
 
+  const exportReconciliation = () => {
+    if(!completeLedger||!validCounts)return;
+    const rows:(string|number)[][]=[
+      ["Opening cash",openingCash??"", "", "", "", "", "", "", ""],
+      ...review.flows.map(flow=>[flow.label,flow.inflow.cash,flow.outflow.cash,flow.inflow.online,flow.outflow.online,
+        flow.inflow.cheque,flow.outflow.cheque,flow.inflow.unallocated,flow.outflow.unallocated]),
+      ["Expected closing",expectedCashInGalla,"",expectedOnline,"","","","",""],
+      ["Count / statement",actualCashCounted??"","",onlineReceived??"","","","","",""],
+      ["Difference",cashDiff??"","",onlineDiff??"","","","","",""],
+      ["Statement reference",evidenceRef.trim()],
+      ["Notes",notes.trim()],
+      ...exceptions.map(issue=>["Review",issue]),
+    ];
+    downloadCsv("galla-reconciliation-"+selectedDate,
+      ["Source","Cash in","Cash out","Online in","Online out","Cheque in","Cheque out","Unallocated in","Unallocated out"],rows);
+  };
+
   const handleSaveClosing = () => {
     if (openingCash===null || actualCashCounted===null || onlineReceived===null ||
         cashDiff===null || onlineDiff===null || (exceptions.length>0&&(!acknowledged||!notes.trim()))) return;
@@ -134,6 +153,7 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
       denominations: showNoteCount ? (denomsCount as any) : undefined,
       status: exceptions.length?"Closed with exceptions":"Closed & Verified",
       notes,
+      evidenceRef: evidenceRef.trim()||undefined,
     };
 
     if (!db.gallaClosings) db.gallaClosings = [];
@@ -195,6 +215,7 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
               </div>
 
               {savedRecord.reviewExceptions?.length? <div className="notice"><b>{savedRecord.status}</b>{savedRecord.reviewExceptions.map(x=><div key={x}>{x}</div>)}</div>:null}
+              {savedRecord.evidenceRef&&<p>Statement reference {savedRecord.evidenceRef}</p>}
               {savedRecord.notes && (
                 <div style={{ marginTop: "12px", fontSize: "12px", color: "var(--ink-soft)" }}>
                   <b>Notes:</b> {savedRecord.notes}
@@ -328,6 +349,9 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
               </div>
             </div>
 
+            {completeLedger&&<label className="field">Statement or settlement reference
+              <input value={evidenceRef} onChange={e=>setEvidenceRef(e.target.value)} maxLength={120} placeholder="e.g. UPI settlement 12 Dec"/>
+            </label>}
             {!validCounts&&<p className="hint">Enter opening cash, counted cash and actual online receipts in rupees with up to two decimals. Note counts must be whole numbers.</p>}
             {exceptions.length>0&&<div className="notice"><b>Reconciliation exceptions</b>{exceptions.map(x=><p key={x}>{x}</p>)}<label><input type="checkbox" checked={acknowledged} onChange={e=>setAcknowledged(e.target.checked)}/> Save counted amounts with these exceptions; owner review required.</label></div>}
             <div className="field full" style={{ marginTop: "14px" }}>
@@ -352,14 +376,15 @@ export const DailyGallaModal: React.FC<DailyGallaModalProps> = ({
                 <Printer size={14} /> Print Closing Slip
               </button>
             </>
-          ) : (
+          ) : (<>
+            {completeLedger&&<button type="button" className="btn" disabled={!validCounts} onClick={exportReconciliation}>Export reconciliation preview</button>}
             <button
               className="btn primary"
               disabled={!validCounts||(exceptions.length>0&&(!acknowledged||!notes.trim()))}
               onClick={handleSaveClosing}
             >
               <CheckCircle2 size={14} /> Lock &amp; Save Today's Galla Closing
-            </button>
+            </button></>
           )}
         </div>
 

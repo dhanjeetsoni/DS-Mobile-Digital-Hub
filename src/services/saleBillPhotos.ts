@@ -9,6 +9,7 @@ type StoredBillPhoto = BillPhotoDraft & {
   account:string;
   bill:string;
   queue:string;
+  createdAt?:string;
   sale:BillPhotoSale;
 };
 export type BillPhotoEntry = {id:string;image?:Blob;path?:string;status:"pending"|"saved"|"device"};
@@ -49,13 +50,27 @@ async function usePhotos<T>(mode:IDBTransactionMode,work:(store:IDBObjectStore)=
 
 export async function stageBillPhotos(scope:BillPhotoScope|null,sale:BillPhotoSale,drafts:readonly BillPhotoDraft[]){
   const records=drafts.map(({image})=>({
-    id:crypto.randomUUID(),image,account:accountKey(scope),bill:billKey(scope,sale),queue:scope?accountKey(scope):"",sale,
+    id:crypto.randomUUID(),image,account:accountKey(scope),bill:billKey(scope,sale),queue:scope?accountKey(scope):"",sale,createdAt:new Date().toISOString(),
   }));
   await usePhotos("readwrite",store=>{
     for(const entry of records)store.add(entry);
     return undefined;
   });
   return records.map(record=>record.id);
+}
+
+export type PendingBillPhoto = {id:string;reference:string;operationId?:string;count:number;firstAt?:string};
+
+export async function readPendingBillPhotos(scope:BillPhotoScope):Promise<PendingBillPhoto[]>{
+  const rows=(await usePhotos<StoredBillPhoto[]>("readonly",store=>store.index("queue").getAll(accountKey(scope))))??[];
+  const pending=new Map<string,PendingBillPhoto>();
+  for(const photo of rows){
+    const entry=pending.get(photo.bill)??{id:photo.bill,reference:photo.sale.invoiceNo,operationId:photo.sale.syncOperationId,count:0};
+    entry.count++;
+    if(photo.createdAt&&(!entry.firstAt||photo.createdAt<entry.firstAt))entry.firstAt=photo.createdAt;
+    pending.set(photo.bill,entry);
+  }
+  return [...pending.values()];
 }
 
 export async function discardStagedBillPhotos(ids:readonly string[]){
@@ -113,6 +128,54 @@ export async function readCloudBillPhoto(scope:BillPhotoScope,path:string){
   if(error||!data)throw error??new Error("Photo unavailable.");
   await checkActor(scope);
   return data;
+}
+
+function archivePhotoPath(storeId:string,name:string){
+  const parts=name.split("--");
+  const file=parts.pop();
+  if(!uuid.test(storeId)||parts.length<1||parts.length>2||!parts.every(part=>uuid.test(part))||
+    !file?.endsWith(".jpg")||!uuid.test(file.slice(0,-4)))throw Error("Invalid bill photo name.");
+  return [storeId,...parts,file].join("/");
+}
+
+export async function listWarrantyPhotos(scope:BillPhotoScope,saleId:string,claimId:string){
+  if(!uuid.test(saleId)||!uuid.test(claimId))throw Error("Invalid warranty photo reference.");
+  await checkActor(scope);
+  const prefix=[scope.storeId,saleId,claimId].join("/");
+  const paths:string[]=[];
+  for(let offset=0;;offset+=100){
+    const {data,error}=await bucket().list(prefix,{limit:100,offset,sortBy:{column:"name",order:"asc"}});
+    if(error||!data)throw Error("Could not list warranty photos.");
+    for(const file of data){
+      if(file.name.endsWith(".jpg")&&uuid.test(file.name.slice(0,-4)))paths.push(prefix+"/"+file.name);
+    }
+    if(data.length<100)return paths;
+  }
+}
+
+export async function listBillPhotoArchive(scope:BillPhotoScope,cursor?:string|null){
+  await checkActor(scope);
+  const {data,error}=await supabase.rpc("list_bill_photo_archive",{p_store_id:scope.storeId,p_after:cursor??null});
+  if(error||!Array.isArray(data?.objects))throw Error("Owner bill photos are unavailable.");
+  return data;
+}
+
+export async function readBillPhotoArchiveFile(scope:BillPhotoScope,name:string){
+  const photo=await readCloudBillPhoto(scope,archivePhotoPath(scope.storeId,name));
+  if(photo.size>921600)throw Error("Bill photo exceeds archive size limit.");
+  return {bytes:new Uint8Array(await photo.arrayBuffer()),type:"image/jpeg"};
+}
+
+export async function restoreBillPhotoArchiveFile(scope:BillPhotoScope,name:string,bytes:Uint8Array<ArrayBuffer>){
+  await checkActor(scope);
+  const path=archivePhotoPath(scope.storeId,name);
+  if(bytes.length<3||bytes.length>921600||bytes[0]!==255||bytes[1]!==216||bytes[2]!==255)throw Error("Invalid JPEG in bill photo archive.");
+  const {error}=await bucket().upload(path,new Blob([bytes],{type:"image/jpeg"}),{contentType:"image/jpeg",cacheControl:"0",upsert:false});
+  if(!error)return "restored";
+  // A competing upload or earlier restore can already have created this path.
+  // The recovery panel always verifies the existing bytes match the manifest.
+  await readCloudBillPhoto(scope,path);
+  return "existing";
 }
 
 export async function syncBillPhotos(scope:BillPhotoScope,resolveSale:ResolveSale){

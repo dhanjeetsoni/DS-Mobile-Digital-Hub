@@ -292,7 +292,8 @@ export interface Customer {
   address?: string;
   email?: string;
   totalDue: number;
-  payments?: { date: string; amount: number; note: string; method?: string }[];
+  creditLimit?: number;
+  payments?: { date: string; amount: number; note: string; method?: string; saleId?: string; invoiceNo?: string }[];
   createdAt: string;
   loyaltyPoints?: number;
   loyaltyHistory?: { date: string; points: number; reason: string; invoiceNo?: string }[];
@@ -349,7 +350,10 @@ export interface Sale {
   cancelReason?: string;
 }
 
+export type ReturnDisposition = "sellable" | "open_box" | "damaged";
+
 export interface ReturnItem {
+  disposition?: ReturnDisposition;
   productId: string;
   name: string;
   category: string;
@@ -574,6 +578,7 @@ export interface XeroxEntry {
 }
 
 export interface DailyGallaClosing {
+  evidenceRef?: string;
   id: string;
   date: string;
   closedAt: string;

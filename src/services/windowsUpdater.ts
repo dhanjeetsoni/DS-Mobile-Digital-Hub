@@ -34,7 +34,7 @@ export type WindowsUpdateProgress =
  * still safely resolves to an error progress event rather than throwing,
  * since the plugin import itself is dynamic.
  */
-export async function checkDownloadInstallAndRelaunch(onProgress?: (p: WindowsUpdateProgress) => void): Promise<void> {
+export async function checkDownloadInstallAndRelaunch(onProgress?: (p: WindowsUpdateProgress) => void, beforeInstall?:()=>Promise<string|null>, expectedVersion?:string): Promise<void> {
   if (!detectTauriRuntime()) {
     onProgress?.({ phase: "error", message: "Yeh sirf Windows app ke andar kaam karta hai." });
     return;
@@ -55,22 +55,25 @@ export async function checkDownloadInstallAndRelaunch(onProgress?: (p: WindowsUp
       return;
     }
 
+    if(expectedVersion&&update.version!==expectedVersion)throw Error("The offered version changed. Check for updates again.");
     let downloadedBytes = 0;
     let contentLength: number | null = null;
     onProgress?.({ phase: "downloading", downloadedBytes: 0, contentLength: null });
 
-    await update.downloadAndInstall((event) => {
+    await update.download((event) => {
       if (event.event === "Started") {
         contentLength = event.data.contentLength ?? null;
         onProgress?.({ phase: "downloading", downloadedBytes: 0, contentLength });
       } else if (event.event === "Progress") {
         downloadedBytes += event.data.chunkLength;
         onProgress?.({ phase: "downloading", downloadedBytes, contentLength });
-      } else if (event.event === "Finished") {
-        onProgress?.({ phase: "installing" });
       }
     });
 
+    const blocked=await beforeInstall?.();
+    if(blocked){await update.close();throw Error(blocked);}
+    onProgress?.({ phase: "installing" });
+    await update.install();
     onProgress?.({ phase: "done" });
     const { relaunch } = await import("@tauri-apps/plugin-process");
     await relaunch();

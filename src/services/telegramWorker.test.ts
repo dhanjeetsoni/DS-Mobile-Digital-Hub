@@ -75,7 +75,7 @@ function fixture(rows:Row[],fetchMock:typeof fetch,ownerChat="fixture-owner-chat
 }
 
 it("dispatches one text and one complete PDF for every queued counter source",async()=>{
-  const kinds=["POS service","Cybercafe","SIM activation payment receipt","Repair advance","Repair delivery","Other income","Return","Exchange"];
+  const kinds=["POS service","Second-hand handset sale","Cybercafe","SIM activation payment receipt","Repair advance","Repair delivery","Other income","Return","Exchange"];
   const rows=kinds.map((kind,n)=>row(kind,49.75,n));
   const calls:{endpoint:string;body:RequestInit["body"]}[]=[];
   const run=fixture(rows,async(input,init)=>{
@@ -99,6 +99,8 @@ it("dispatches one text and one complete PDF for every queued counter source",as
     expect(file.type).toBe("application/pdf");
     const pdf=await file.text();
     expect(pdf).toContain("%PDF-1.4");
+    expect(JSON.parse(String(message.body)).text).toContain(entry.bill_payload.reference);
+    expect(pdf).toContain(entry.bill_payload.reference);
     expect(pdf).toContain(kinds[index]);
     expect(pdf).toContain("Total: INR 49.75");
     expect(entry).toMatchObject({status:"sent",telegram_message_id:String(index*2+1),telegram_document_id:String(index*2+2)});

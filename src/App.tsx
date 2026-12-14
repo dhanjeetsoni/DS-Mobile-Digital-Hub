@@ -1,4 +1,10 @@
 import {exceedsKhataLimit,openKhataInvoices} from "./utils/khataAllocation";
+import {WarrantyFollowup} from "./components/WarrantyFollowup";
+import {RequestLinePrice,OwnerPriceInbox} from "./components/NegotiatedPrice";
+import {PartyCalendar} from "./components/PartyCalendar";
+import {SupplierReturns} from "./components/SupplierReturns";
+import {StockLocations} from "./components/StockLocations";
+import {BatchPurchases} from "./components/BatchPurchases";
 import {BillRegister} from "./components/BillRegister";
 import {BillPhotoPicker,SaleBillPhotos} from "./components/BillPhotos";
 import {discardStagedBillPhotos,readPendingBillPhotos,stageBillPhotos,wakeBillPhotos,type BillPhotoDraft} from "./services/saleBillPhotos";
@@ -1455,11 +1461,13 @@ export default function App() {
   // Postgres yet. Reading the local queue (not the server) means this works
   // even fully offline, which is exactly when the number matters most.
   const [billStatusOpen, setBillStatusOpen] = useState(false);
+  const [billWarranty,setBillWarranty]=useState<{claim:import("./types").WarrantyClaim;sale:Sale}|null>(null);
+  const [deliveryReference,setDeliveryReference]=useState("");
   const [billRegisterOpen,setBillRegisterOpen]=useState(false);
   const justSoldReceipt=useRef<string|undefined>(undefined);
   useEffect(()=>{
     setBillStatusOpen(false);
-    setBillRegisterOpen(false);
+    setBillRegisterOpen(false);setBillWarranty(null);
     justSoldReceipt.current=undefined;
     setIsInvoiceViewerOpen(false);
     setViewingSale(null);
@@ -2040,20 +2048,22 @@ export default function App() {
     showToast(`Scanned: ${scannedValue}`, "green");
     const clean = scannedValue.trim();
     // Search in products by generated Barcode, SKU, or IMEI/Serial
-    const prodBySku = catalogProducts.find(
+    const exactMatches = catalogProducts.filter(
       (p) =>
         (p.barcode && p.barcode === clean) ||
         (p.sku || "").toLowerCase() === clean.toLowerCase() ||
         (p.units || []).some((u) => u.imei1 === clean || u.imei2 === clean || u.serialNo === clean)
     );
 
-    if (prodBySku) {
+    const [prodBySku]=exactMatches;
+    if (exactMatches.length===1) {
       addToCart(prodBySku, clean);
       setCurrentPage("sell");
-      showToast(`Added ${prodBySku.name} to cart!`, "green");
+      setSellSearchQuery("");
     } else {
       setSellSearchQuery(clean);
       setCurrentPage("sell");
+      if(exactMatches.length>1)showToast("More than one item uses this code. Choose the correct item.","amber");
     }
   };
 
@@ -2078,6 +2088,7 @@ export default function App() {
       const newCart = [...cart];
       newCart[existingIdx] = {
         ...existing,
+        priceApproval:undefined,
         qty: existing.qty + 1,
         selectedImeis: updatedImeis,
       };
@@ -2164,7 +2175,7 @@ export default function App() {
     const existingIdx = cart.findIndex((c) => c.productId === product.id && !c.isGift);
     if (existingIdx >= 0) {
       const newCart = [...cart];
-      newCart[existingIdx] = { ...newCart[existingIdx], price };
+      newCart[existingIdx] = { ...newCart[existingIdx], price,priceApproval:undefined };
       setCart(newCart);
     } else {
       if (stockOf(product) <= 0) {
@@ -2210,7 +2221,7 @@ export default function App() {
     const newCart = [...cart];
     const imeis=prod?allocateCartImeis(prod,cart,newQty,item.selectedImeis||[],undefined,idx):[];
     if(!imeis){showToast("No distinct available device IMEI.","red");return;}
-    newCart[idx] = { ...item, qty: newQty,selectedImeis:imeis };
+    newCart[idx] = { ...item, qty: newQty,selectedImeis:imeis,priceApproval:undefined };
     setCart(newCart);
   };
 
@@ -2228,7 +2239,7 @@ export default function App() {
     const parsed = Number(rawValue);
     const newPrice = rawValue === "" ? 0 : Number.isFinite(parsed) ? Math.max(0, parsed) : cart[idx].price;
     const newCart = [...cart];
-    newCart[idx] = { ...cart[idx], price: newPrice };
+    newCart[idx] = { ...cart[idx], price: newPrice,priceApproval:undefined };
     setCart(newCart);
   };
 
@@ -2363,7 +2374,7 @@ export default function App() {
       // about. Going below this floor on purpose is Step 4.3's job
       // (per-product Telegram approval request), not a free edit here.
       const priceFloor = prod.confidentialPrice ?? prod.purchasePrice ?? 0;
-      if (!item.isGift && item.price < priceFloor && cloudProfile?.role !== "owner") {
+      if (!item.isGift && item.price < priceFloor && !item.priceApproval && cloudProfile?.role !== "owner") {
         showToast("SELLING PRICE CONFIDENTIAL PRICE SE KAM NAHI HO SAKTI.", "red");
         return;
       }
@@ -2460,6 +2471,7 @@ export default function App() {
         // get a client id like "p_<uuid>", never a row in public.products,
         // so the cloud sale RPC needs enough info to find-or-create the real
         // row by SKU before it can attach the sale to a real product uuid.
+        priceApproval:item.priceApproval,
         sku: prod?.sku ?? null,
         brand: prod?.brand ?? null,
         minStock: prod?.minStock ?? 0,
@@ -2548,6 +2560,8 @@ export default function App() {
         }
       }
     }
+
+    for(const item of saleItems) delete item.priceApproval;
 
     if (invoiceNo !== provisionalInvoiceNo) {
       for (const item of saleItems) {
@@ -2765,6 +2779,14 @@ export default function App() {
         return;
       }
 
+      if(document.querySelector('dialog[open], .overlay.show, [role="dialog"][aria-modal="true"]'))return;
+      if(currentPage==="sell"&&(e.key==="F10"||e.key==="F11"||e.key==="F12")){
+        e.preventDefault();
+        const selector=e.key==="F10"?'[aria-label="Search products to sell"]':e.key==="F11"?'[aria-label="Counter payment method"]':'.pos-checkout-btn';
+        const control=document.querySelector<HTMLElement>(selector);
+        if(e.key==="F12")control?.click();else control?.focus();
+        return;
+      }
       if (e.key === "F2") {
         e.preventDefault();
         setCurrentPage("sell");
@@ -2813,7 +2835,7 @@ export default function App() {
     // requireOwner(), which reads ownerMode — without re-binding on every
     // ownerMode change, F7 would keep judging owner status from whatever it
     // was when the app first mounted (always "false"), even after login.
-  }, [ownerMode,gateUnlocked,cloudReady,checkoutBusy,cart,checkoutCustomer,customBillDiscount,parkedScope,cloudProfile?.id,ownerMobileMode]);
+  }, [currentPage,ownerMode,gateUnlocked,cloudReady,checkoutBusy,cart,checkoutCustomer,customBillDiscount,parkedScope,cloudProfile?.id,ownerMobileMode]);
 
 
 
@@ -2821,6 +2843,9 @@ export default function App() {
     if (cart.length === 0) {
       showToast("Cart is empty!", "red");
       return;
+    }
+    if(cart.some(item=>item.priceApproval)&&!navigator.onLine){
+      showToast("Connect to confirm the approved price before taking payment.","amber");return;
     }
     if (isSplitPayment) {
       const subtotal = cart.reduce((sum, item) => sum + item.price * item.qty, 0);
@@ -3184,6 +3209,13 @@ export default function App() {
         return (
           <ProductDetailView
             product={viewedProduct}
+            batches={ownerMode&&!isStaffIdentity&&<>{cloudProfile?.role==="owner"&&<StockLocations key={viewedProduct.id} storeId={cloudProfile.store_id} productId={viewedProduct.id}/>}
+              {cloudProfile?.role==="owner"&&<SupplierReturns key={"return"+viewedProduct.id} store={cloudProfile.store_id} product={viewedProduct.id}
+                batches={db.stockBatches.filter(b=>b.productId===viewedProduct.id)} onPosted={async()=>{
+                  const scope=cloudBaseRef.current;const fresh=await loadCloudState();
+                  if(!fresh?.state||!scope||fresh.storeId!==scope.storeId||!scopeMatches(cloudBaseRef.current,scope))throw Error("Posted. Reopen the shop to refresh stock.");
+                  await acceptRemoteState(fresh.state,fresh.version,scope.profileId,scope.storeId);
+                }}/>}<BatchPurchases key={viewedProduct.id} storeId={cloudProfile?.store_id} batches={db.stockBatches.filter(b=>b.productId===viewedProduct.id)}/></>}
             stock={stockOf(viewedProduct)}
             isOwner={ownerMode}
             onBack={() => setViewingProductId(null)}
@@ -3730,12 +3762,14 @@ export default function App() {
                 })}
               </div>
 
-              <div className="searchbar seller-search">
+              {ownerMode&&cloudProfile?.role==="owner"&&<OwnerPriceInbox store={cloudProfile.store_id}/>}
+              <div className="searchbar seller-search" title="F10 search · F11 payment · F12 checkout">
                 <Search size={20} aria-hidden="true"/>
                 <input aria-label="Search products to sell"
                   placeholder="Search products, brand, model, SKU or IMEI"
                   value={sellSearchQuery}
                   onChange={(e) => setSellSearchQuery(e.target.value)}
+                  onKeyDown={e=>{if(e.key==="Enter"&&!e.nativeEvent.isComposing&&sellSearchQuery.trim()){e.preventDefault();handleCameraScan(sellSearchQuery);}}}
                   autoFocus
                 />
               </div>
@@ -3903,9 +3937,10 @@ export default function App() {
                                   border: `1px solid ${belowFloor ? "var(--red)" : "var(--line)"}`,
                                 }}
                               />
+                              {cloudProfile?.role==="staff"&&prod&&item.price<prod.sellingPrice&&<RequestLinePrice key={item.productId+":"+item.qty+":"+item.price} store={cloudProfile.store_id} product={item.productId} qty={item.qty} price={item.price} request={item.priceApproval} onChange={id=>setCart(lines=>lines.map(line=>line.productId===item.productId&&!line.isGift&&line.price===item.price&&line.qty===item.qty?{...line,priceApproval:id||undefined}:line))}/>}
                               {belowFloor ? (
                                 <div style={{ fontSize: "10px", color: "var(--red)", marginTop: "2px" }}>
-                                  Min {inr(priceFloor)}
+                                  Owner approval required
                                 </div>
                               ) : (
                                 <div className="hint" style={{ fontSize: "10px", marginTop: "2px" }}>each</div>
@@ -3939,7 +3974,7 @@ export default function App() {
                     <div className="field" style={{ marginTop: "10px" }}>
                       <label>Payment Mode</label>
                       <select
-                        value={paymentMode}
+                        aria-label="Counter payment method" value={paymentMode}
                         onChange={(e) => {
                           setPaymentMode(e.target.value);
                           setIsFinanceMode(e.target.value === "Mobile Finance / EMI");
@@ -4255,7 +4290,7 @@ export default function App() {
         );
 
       case "supplierKhata":
-        return <SupplierKhataView db={db} onUpdate={() => saveState({ ...db })} toast={showToast} onPayment={recordSupplierPayment} />;
+        return <>{ownerMode&&cloudProfile?.role==="owner"&&<PartyCalendar key={workspaceScope} db={db} kind="supplier" storeId={cloudProfile.store_id}/>}<SupplierKhataView db={db} onUpdate={() => saveState({ ...db })} toast={showToast} onPayment={recordSupplierPayment} /></>;
 
       case "labels":
         return <BarcodeTagStudio db={catalogDb} />;
@@ -4660,7 +4695,7 @@ export default function App() {
         );
 
       case "customerDirectory":
-        return <><CustomerShareStudio settings={db.settings} products={catalogProducts}/><CustomerDirectoryView key={parkedScope+":"+customerFocusRevision} scope={parkedScope} db={db} toast={showToast} focusCustomerId={focusCustomerId} onRepayment={recordCustomerRepayment} onCreditLimit={ownerMode&&!isStaffIdentity?(id,limit)=>{
+        return <>{ownerMode&&cloudProfile?.role==="owner"&&<PartyCalendar key={workspaceScope} db={db} kind="customer" storeId={cloudProfile.store_id}/>}<CustomerShareStudio settings={db.settings} products={catalogProducts}/><CustomerDirectoryView key={parkedScope+":"+customerFocusRevision} scope={parkedScope} db={db} toast={showToast} focusCustomerId={focusCustomerId} onRepayment={recordCustomerRepayment} onCreditLimit={ownerMode&&!isStaffIdentity?(id,limit)=>{
           const current=dbRef.current;
           saveState({...current,customers:current.customers.map(c=>c.id===id?{...c,creditLimit:limit}:c)});
         }:undefined} /></>;
@@ -5581,17 +5616,18 @@ export default function App() {
         return (
           <StockAuditScannerView
             products={catalogProducts}
-            onApplyReconciliation={(updates) => {
-              const workingDb: Database = structuredClone(db);
-              updates.forEach(({ productId, newStock }) => {
-                const prod = workingDb.products.find((p) => p.id === productId);
-                if (prod) {
-                  prod.stock = newStock;
-                }
+            onApplyReconciliation={async(updates,operation)=>{
+              const scope=cloudBaseRef.current;
+              if(!ownerMode||cloudProfile?.role!=="owner"||!scope||!navigator.onLine)
+                throw Error("Connect with the Owner account to confirm a physical stock count.");
+              const {error,data}=await supabase.rpc("post_owner_physical_count",{
+                p_store:scope.storeId,p_operation:operation,p_counts:updates,
               });
-              setDb(workingDb);
-              saveState(workingDb);
-              showToast(`Audited and synchronized physical stock for ${updates.length} items!`, "green");
+              if(error||!data)throw Error(error?.message||"Server confirmation unavailable. Retry this count.");
+              const fresh=await loadCloudState();
+              if(!fresh?.state||fresh.storeId!==scope.storeId||!scopeMatches(cloudBaseRef.current,scope))
+                throw Error("Count posted. Refresh this shop before counting again.");
+              await acceptRemoteState(fresh.state,fresh.version,scope.profileId,scope.storeId);
             }}
             showToast={showToast}
           />
@@ -6348,21 +6384,23 @@ export default function App() {
 
       {billRegisterOpen&&canOpenBills&&<BillRegister
         key={workspaceScope} db={db} sales={visibleSales} creditNotes={visibleReturns} xeroxEntries={visibleXeroxEntries}
-        shopView={privateSearch} hidden={isInvoiceViewerOpen} onClose={()=>setBillRegisterOpen(false)}
+        onDelivery={cloudProfile?.id?ref=>{setDeliveryReference(ref);setBillStatusOpen(true);}:undefined} onWarranty={privateSearch&&billPhotoScope?(claim,sale)=>setBillWarranty({claim,sale}):undefined} shopView={privateSearch} hidden={isInvoiceViewerOpen||billStatusOpen||Boolean(billWarranty)} onClose={()=>setBillRegisterOpen(false)}
         onInvoice={({sale,credit,exchange})=>{
           setViewingSale(sale??null);setViewingCreditNote(credit??null);setViewingExchange(exchange??null);setIsInvoiceViewerOpen(true);
         }}
       />}
+      {billWarranty&&billPhotoScope&&privateSearch&&<WarrantyFollowup scope={billPhotoScope} claim={billWarranty.claim} sale={billWarranty.sale}
+        onClose={()=>setBillWarranty(null)} onInvoice={sale=>{setBillWarranty(null);setViewingSale(sale);setViewingCreditNote(null);setViewingExchange(null);setIsInvoiceViewerOpen(true);}}/>}
       {billStatusOpen && cloudProfile?.store_id && cloudProfile?.id && <CounterBillStatus
         key={cloudProfile.id+":"+cloudProfile.store_id+":"+cloudProfile.role}
         storeId={cloudProfile.store_id} profileId={cloudProfile.id} role={cloudProfile.role}
-        readSnapshot={()=> {
+        initialReference={deliveryReference} readSnapshot={()=> {
           const base=cloudBaseRef.current;
           if(scopeMatches(base,{profileId:cloudProfile.id,storeId:cloudProfile.store_id})&&base)return {base:base.state,local:dbRef.current};
         }}
-        syncNow={()=>{emitSyncEvent(STATE_DIRTY);return flushOfflineQueue();}} onClose={()=>setBillStatusOpen(false)}
+        syncNow={()=>{emitSyncEvent(STATE_DIRTY);return flushOfflineQueue();}} onClose={()=>{setBillStatusOpen(false);setDeliveryReference("");}}
       />}
-      {isPurchaseBillReviewOpen && ownerMode && !isStaffIdentity && <PurchaseBillReviewModal key={cloudProfile?.id||"local"} connected={!!cloudProfile?.store_id&&["owner","manager"].includes(cloudProfile?.role)} storeId={cloudProfile?.store_id||""} products={db.products} purchases={db.purchases} glassPrices={db.settings.glassPrices} onClose={()=>setIsPurchaseBillReviewOpen(false)} onPosted={async()=>{const scope=cloudBaseRef.current;if(!scope)return false;const fresh=await loadCloudState();if(!fresh?.state||fresh.storeId!==scope.storeId||!scopeMatches(cloudBaseRef.current,scope))return false;await acceptRemoteState(fresh.state,fresh.version,scope.profileId,scope.storeId);return (cloudBaseRef.current?.version||0)>=fresh.version;}}/>}
+      {isPurchaseBillReviewOpen && ownerMode && !isStaffIdentity && <PurchaseBillReviewModal key={cloudProfile?.id||"local"} connected={!!cloudProfile?.store_id&&["owner","manager"].includes(cloudProfile?.role)} storeId={cloudProfile?.store_id||""} products={db.products} purchases={db.purchases} glassPrices={db.settings.glassPrices} glassTemplates={db.settings.glassStockTemplates} onClose={()=>setIsPurchaseBillReviewOpen(false)} onPosted={async()=>{const scope=cloudBaseRef.current;if(!scope)return false;const fresh=await loadCloudState();if(!fresh?.state||fresh.storeId!==scope.storeId||!scopeMatches(cloudBaseRef.current,scope))return false;await acceptRemoteState(fresh.state,fresh.version,scope.profileId,scope.storeId);return (cloudBaseRef.current?.version||0)>=fresh.version;}}/>}
       <EditProductModal
         isOpen={isEditProductOpen}
         product={editingProduct}

@@ -227,6 +227,7 @@ export interface Product {
 }
 
 export interface CartItem {
+  priceApproval?:string;
   productId: string;
   isService?: boolean;
   name: string;
@@ -260,6 +261,7 @@ export interface CartItem {
 }
 
 export interface SaleItem {
+  priceApproval?:string;
   productId: string;
   isService?: boolean;
   name: string;
@@ -353,6 +355,7 @@ export interface Sale {
 export type ReturnDisposition = "sellable" | "open_box" | "damaged";
 
 export interface ReturnItem {
+  refundAllocation?:import("./utils/splitRefund").RefundAllocation;
   disposition?: ReturnDisposition;
   productId: string;
   name: string;

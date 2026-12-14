@@ -40,7 +40,9 @@ export function buildDayBusinessReview(db:Database,date:string,periodEnd:string=
    const key=i.productId||i.name;const t=top.get(key)||{name:i.name,qty:0,revenue:0,cost:0};t.qty+=i.qty;t.revenue+=paise(i.price*i.qty);t.cost+=c;top.set(key,t);
   }
  }
- for(const r of returns){returnValue+=paise(r.subtotalRefund);cost-=(r.items||[]).filter(i=>!i.disposition||i.disposition==="sellable").reduce((a,i)=>a+paise(i.purchasePrice*i.qty),0);if(/credit|udhaar|khata/i.test(r.refundMethod||""))issues.add("Store-credit return: reconcile customer ledger; no cash refund assumed.");else flow("Return refunds",paymentChannel(r.refundMethod),-paise(r.settlementAmount));}
+ for(const r of returns){returnValue+=paise(r.subtotalRefund);cost-=(r.items||[]).filter(i=>!i.disposition||i.disposition==="sellable").reduce((a,i)=>a+paise(i.purchasePrice*i.qty),0);if(r.refundMethod==="Original split payment"&&r.items.every(i=>i.refundAllocation)){
+   for(const i of r.items){const a=i.refundAllocation!;flow("Return refunds","cash",-paise(a.cash));flow("Return refunds","online",-paise(a.upi)-paise(a.card));}
+ }else if(/credit|udhaar|khata/i.test(r.refundMethod||""))issues.add("Store-credit return: reconcile customer ledger; no cash refund assumed.");else flow("Return refunds",paymentChannel(r.refundMethod),-paise(r.settlementAmount));}
  for(const e of exchanges){exchangeChange+=paise(e.replacementValue)-paise(e.returnedValue);cost+=(e.replacementItems||[]).reduce((a,i)=>a+itemCost(i),0)-(e.returnedItems||[]).reduce((a,i)=>a+paise(i.purchasePrice*i.qty),0);
   const channel=paymentChannel(e.settlementMethod);if(channel==="unallocated"&&/credit|udhaar|khata/i.test(e.settlementMethod))issues.add("Exchange credit settlement: reconcile customer account.");else flow("Exchange settlements",channel,paise(e.differenceAmount));}
  if(returns.length||exchanges.length)issues.add("Return/exchange GST adjustments are not separately recorded here; reconcile posted tax and returned-item costs.");

@@ -1,5 +1,5 @@
 import {useMemo,useState} from "react";
-import type {Database,ExchangeRecord,ReturnRecord,Sale,XeroxEntry} from "../types";
+import type {Database,ExchangeRecord,ReturnRecord,Sale,WarrantyClaim,XeroxEntry} from "../types";
 import {inr} from "../utils/indianCurrency";
 
 type DocumentKind="Sale"|"Return"|"Exchange"|"Cyber Cafe"|"SIM"|"Repair advance"|"Repair delivery"|"Other income";
@@ -48,8 +48,10 @@ function buildReceipts(db:Database,sales:Sale[],shopView:boolean,creditNotes:Ret
   return rows.sort((a,b)=>b.date.localeCompare(a.date));
 }
 
-export function BillRegister({db,sales,creditNotes,xeroxEntries,shopView,hidden,onInvoice,onClose}:{
+export function BillRegister({db,sales,creditNotes,xeroxEntries,shopView,hidden,onDelivery,onWarranty,onInvoice,onClose}:{
   key?:string;db:Database;sales:Sale[];creditNotes:ReturnRecord[];xeroxEntries:XeroxEntry[];shopView:boolean;hidden:boolean;
+  onWarranty?:(claim:WarrantyClaim,sale:Sale)=>void;
+  onDelivery?:(ref:string)=>void;
   onInvoice:(doc:{sale?:Sale;credit?:ReturnRecord;exchange?:ExchangeRecord})=>void;
   onClose:()=>void;
 }){
@@ -81,6 +83,16 @@ export function BillRegister({db,sales,creditNotes,xeroxEntries,shopView,hidden,
         <dt>Amount</dt><dd>{inr(selected.amount)}</dd>
         {selected.payment&&<><dt>Payment</dt><dd>{selected.payment}</dd></>}
       </dl>
+      {selected.sale&&<>
+        <button className="btn" onClick={()=>onInvoice(selected)}>Open bill, photos and reprint</button>
+        {onDelivery&&<button className="btn" onClick={()=>onDelivery(selected.reference)}>Telegram text and PDF status</button>}
+        <h4>Bill history</h4>
+        <p>{selected.date} · Sale recorded · {inr(selected.amount)}</p>
+        {selected.sale.editHistory?.map((e,i)=><p key={i}>{e.at} · {e.note}</p>)}
+        {selected.sale.cancelledAt&&<p>{selected.sale.cancelledAt} · Cancelled · {selected.sale.cancelReason}</p>}
+        {rows.filter(r=>r.credit?.saleId===selected.id||r.exchange?.saleId===selected.id).map(r=><button key={r.kind+r.id} className="btn sm" onClick={()=>onInvoice(r)}>{r.date} · {r.kind} {r.reference} · {inr(r.amount)}</button>)}
+        {shopView&&(db.warrantyClaims||[]).filter(c=>c.saleId===selected.id).map(c=><p key={c.id}>{c.date} · Warranty {c.claimNo} · {c.productName} · {c.status} {onWarranty&&<button type="button" className="btn sm" onClick={()=>onWarranty(c,selected.sale!)}>Open claim and photos</button>}</p>)}
+      </>}
     </div>:<>
       <div className="formgrid">
         <label className="field">Search bills<input value={query} placeholder="Bill no., customer, product or IMEI" onChange={e=>{setQuery(e.target.value);setPage(1);}}/></label>
@@ -97,6 +109,7 @@ export function BillRegister({db,sales,creditNotes,xeroxEntries,shopView,hidden,
             <span><strong>{row.reference}</strong><small>{row.kind} · {row.date}{row.sale?.status==="Cancelled"?" · Cancelled":""}</small><small>{row.customer||row.description}</small></span>
             <span>{inr(row.amount)}</span>
           </button>
+          {row.sale&&<button className="btn sm" onClick={()=>setSelected(row)}>Bill history</button>}
         </li>)}
       </ul>
       {pageCount>1&&<div className="modal-actions">

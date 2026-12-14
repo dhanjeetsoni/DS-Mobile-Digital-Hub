@@ -40,12 +40,13 @@ type Props = {
   profileId: string;
   storeId: string;
   role: string;
+  initialReference?:string;
   readSnapshot: () => {base: Database; local: Database} | undefined;
   syncNow: () => Promise<{processed: number; failed: number}>;
   onClose: () => void;
 };
 
-export function CounterBillStatus({profileId, storeId, role, readSnapshot, syncNow, onClose}: Props) {
+export function CounterBillStatus({profileId, storeId, role, initialReference="", readSnapshot, syncNow, onClose}: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const snapshotReader = useRef(readSnapshot);
   snapshotReader.current = readSnapshot;
@@ -63,10 +64,10 @@ export function CounterBillStatus({profileId, storeId, role, readSnapshot, syncN
   const [busy, setBusy] = useState<"refresh" | "sync" | "retry" | "stock" | "">("");
   const [stockReview,setStockReview]=useState<{bill:CounterBill; details:StockReview}>();
   const [feedback, setFeedback] = useState("");
-  const [query, setQuery] = useState("");
-  const [cloudQuery, setCloudQuery] = useState("");
+  const [query, setQuery] = useState(initialReference);
+  const [cloudQuery, setCloudQuery] = useState(initialReference);
   const [module, setModule] = useState("");
-  const [filter, setFilter] = useState("open");
+  const [filter, setFilter] = useState(initialReference?"all":"open");
   const [shown, setShown] = useState(25);
 
   useEffect(() => {

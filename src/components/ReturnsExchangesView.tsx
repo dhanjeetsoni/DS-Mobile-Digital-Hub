@@ -1,3 +1,4 @@
+import {allocateRefund,refundChannels,type RefundAllocation} from "../utils/splitRefund";
 import {WarrantyFollowup} from "./WarrantyFollowup";
 import React, { useState, useEffect } from "react";
 import { RotateCcw, Search, CheckCircle2, ArrowRight, Printer, AlertTriangle, RefreshCw, ShieldCheck, Clock } from "lucide-react";
@@ -70,6 +71,8 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
   const [returnConditions,setReturnConditions]=useState<Record<string,ReturnDisposition>>({});
   const [returnReason, setReturnReason] = useState("Defective / Not Working");
   const [refundMethod, setRefundMethod] = useState("Cash (From Counter Galla)");
+  const emptyRefund:RefundAllocation={cash:0,upi:0,card:0,upiRef:"",cardRef:""};
+  const [refundParts,setRefundParts]=useState(emptyRefund);
   const [returnNotes, setReturnNotes] = useState("");
   const [viewingReturn, setViewingReturn] = useState<ReturnRecord | null>(null);
 
@@ -170,7 +173,7 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
       toast(`Invoice #${searchInvoiceNo} not found`, "red");
       setFoundSale(null);
     } else {
-      setFoundSale(s);
+      setFoundSale(s);setRefundParts(emptyRefund);setRefundMethod(s.splitPayments?"Original split payment":"Cash (From Counter Galla)");
       setSelectedReturnItems({});
       setReturnConditions({});
       setExchangeReturnItems({});
@@ -298,6 +301,12 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
       return;
     }
 
+    if(refundMethod==="Original split payment"){
+      try{
+        const allocations=allocateRefund(foundSale,db.returns,returnItems,refundParts);
+        returnItems.forEach((line,index)=>{line.refundAllocation=allocations[index];});
+      }catch(e){toast((e as Error).message,"red");return;}
+    }
     const returnNo = `RET-${String((db.returnSeq || 1)).padStart(4, "0")}`;
 
     setIsSavingReturn(true);
@@ -336,6 +345,7 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
               purchase_price: it.purchasePrice,
               refund_amount: it.refund,
               stock_disposition: it.disposition,
+              ...(it.refundAllocation?{refund_allocation:it.refundAllocation}:{}),
               ...(it.imei?{returned_imei:it.imei}:{}),
             })),
           });
@@ -373,6 +383,7 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
               purchase_price: it.purchasePrice,
               refund_amount: it.refund,
               stock_disposition: it.disposition,
+              ...(it.refundAllocation?{refund_allocation:it.refundAllocation}:{}),
               ...(it.imei?{returned_imei:it.imei}:{}),
             })),
           });
@@ -1000,6 +1011,7 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
                 <div className="field">
                   <label>Refund Payment Method</label>
                   <select value={refundMethod} onChange={(e) => setRefundMethod(e.target.value)}>
+                    {foundSale?.splitPayments&&<option>Original split payment</option>}
                     <option>Cash (From Counter Galla)</option>
                     <option>UPI / Online Transfer</option>
                     <option>Store Credit / Khata Adjustment</option>
@@ -1007,6 +1019,11 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
                 </div>
 
                 <div className="field full">
+                  {refundMethod==="Original split payment"&&foundSale?.splitPayments&&<fieldset><legend>Refund to original payment channels</legend>
+                    {refundChannels.map(c=><label className="field" key={c}>{c.toUpperCase()} · originally {inr(foundSale.splitPayments![c])}
+                      <input type="number" min="0" step=".01" value={refundParts[c]||""} onChange={e=>setRefundParts({...refundParts,[c]:Number(e.target.value)})}/>
+                      {c!=="cash"&&refundParts[c]>0&&<input aria-label={c+" refund reference"} maxLength={100} value={refundParts[c==="upi"?"upiRef":"cardRef"]} placeholder="Refund reference" onChange={e=>setRefundParts({...refundParts,[c==="upi"?"upiRef":"cardRef"]:e.target.value})}/>}
+                    </label>)}</fieldset>}
                   <label>Additional Notes</label>
                   <input
                     placeholder="e.g. Returned with original bill and box"
@@ -1308,6 +1325,7 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                     <span className="hint">{r.reason}</span>
                     <span className="badge info">{r.refundMethod}</span>
+                    {r.items.filter(i=>i.refundAllocation).map(i=><p key={i.productId}>{i.name} · Cash {inr(i.refundAllocation!.cash)} · UPI {inr(i.refundAllocation!.upi)} {i.refundAllocation!.upiRef} · Card {inr(i.refundAllocation!.card)} {i.refundAllocation!.cardRef}</p>)}
                   </div>
                 </div>
               ))

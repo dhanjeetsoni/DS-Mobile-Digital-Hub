@@ -20,7 +20,7 @@ import { Database, Product, RestockPurchaseOrder, RestockPurchaseOrderItem } fro
 import { inr } from "../utils/indianCurrency";
 import { todayStr, uid } from "../utils/fifoEngine";
 import { openWhatsApp } from "../services/whatsapp";
-import {billedVelocity,reviewOrderReceipts} from "../utils/restockReceipt";
+import {billedVelocity,reviewOrderReceipts,outstandingOrderQuantities} from "../utils/restockReceipt";
 import {validMoney} from "../utils/counterValidation";
 
 interface SmartRestockPredictorViewProps {
@@ -45,6 +45,8 @@ export const SmartRestockPredictorView: React.FC<SmartRestockPredictorViewProps>
 
   const productVelocity=useMemo(()=>billedVelocity(db.sales||[],todayStr()),[db.sales]);
 
+  const outstanding=useMemo(()=>outstandingOrderQuantities(db.purchaseOrders||[],db.purchases||[]),[db.purchaseOrders,db.purchases]);
+
   // Generate smart restock recommendations
   const recommendations = useMemo(() => {
     return db.products.filter(p=>p.reviewStatus!=="pending_review"&&Number.isSafeInteger(p.stock)&&p.stock>=0)
@@ -59,8 +61,10 @@ export const SmartRestockPredictorView: React.FC<SmartRestockPredictorViewProps>
 
         // Suggested reorder qty = (Daily rate * (Lead time + Buffer)) - Current Stock
         const targetHolding = Math.ceil(dailyRunRate * (leadTimeDays + safetyBufferDays));
-        const suggestedRaw = targetHolding > currentStock ? targetHolding - currentStock : currentStock <= minStock ? minStock * 2 : 0;
-        const suggestedQty = Math.max(0, suggestedRaw);
+        const targetStock = currentStock <= minStock ? Math.max(targetHolding,minStock*2) : targetHolding;
+        const suggestedRaw=targetStock-currentStock;
+        const onOrder=outstanding.get(p.id)||0;
+        const suggestedQty = Math.max(0, suggestedRaw-onOrder);
 
         // Urgency rating
         let urgency: "Critical Out of Stock" | "Low Stock Soon" | "Adequate Stock" | "Overstocked" = "Adequate Stock";
@@ -80,7 +84,7 @@ export const SmartRestockPredictorView: React.FC<SmartRestockPredictorViewProps>
           sales15,
           dailyRunRate: Number(dailyRunRate.toFixed(2)),
           runwayDays,
-          suggestedQty,
+          onOrder, suggestedQty,
           effectiveOrderQty,
           urgency,
           unitCost,
@@ -97,7 +101,7 @@ export const SmartRestockPredictorView: React.FC<SmartRestockPredictorViewProps>
         const urgencyOrder = { "Critical Out of Stock": 0, "Low Stock Soon": 1, "Adequate Stock": 2, "Overstocked": 3 };
         return urgencyOrder[a.urgency] - urgencyOrder[b.urgency];
       });
-  }, [db.products, productVelocity, leadTimeDays, safetyBufferDays, selectedCategory, selectedSupplier, customQuantities]);
+  }, [db.products, outstanding, productVelocity, leadTimeDays, safetyBufferDays, selectedCategory, selectedSupplier, customQuantities]);
 
   const itemsToOrder = useMemo(() => {
     return recommendations.filter((r) => r.effectiveOrderQty > 0);
@@ -162,6 +166,7 @@ export const SmartRestockPredictorView: React.FC<SmartRestockPredictorViewProps>
 
     onUpdateDb(nextDb);
     showToast(`Purchase Order ${poNumber} created successfully!`, "green");
+    setCustomQuantities({});
     setActiveTab("orders");
   };
 
@@ -361,7 +366,7 @@ export const SmartRestockPredictorView: React.FC<SmartRestockPredictorViewProps>
                     <th style={{ textAlign: "center" }}>15-Day Sales</th>
                     <th style={{ textAlign: "center" }}>Runway Left</th>
                     <th style={{ textAlign: "center" }}>Status</th>
-                    <th style={{ textAlign: "center" }}>AI Suggested</th>
+                    <th style={{ textAlign: "center" }}>Suggested</th>
                     <th style={{ textAlign: "center", width: "110px" }}>Order Qty</th>
                     <th style={{ textAlign: "right" }}>Unit Cost</th>
                     <th style={{ textAlign: "right" }}>Est. Total</th>
@@ -382,7 +387,7 @@ export const SmartRestockPredictorView: React.FC<SmartRestockPredictorViewProps>
                           <b style={{ color: r.product.stock <= r.product.minStock ? "var(--red)" : "inherit" }}>
                             {r.product.stock}
                           </b>
-                          <div className="hint" style={{ fontSize: "10px" }}>Min: {r.product.minStock}</div>
+                          <div className="hint" style={{ fontSize: "10px" }}>Min: {r.product.minStock} · On order: {r.onOrder}</div>
                         </td>
                         <td style={{ textAlign: "center" }}>
                           <b>{r.sales15} pcs</b>

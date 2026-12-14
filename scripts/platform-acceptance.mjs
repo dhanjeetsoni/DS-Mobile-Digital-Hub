@@ -371,13 +371,28 @@ try{
       assert(latePageReads>0,"Did not read the final relational catalog page");
       await stockCard.getByRole("button",{name:"Add to Bill",exact:true}).click();
       const productLine=p.locator(".cart-line").filter({hasText:stockProbe.name});
-      await productLine.getByRole("spinbutton",{name:"Unit price for "+stockProbe.name}).fill("44.75");
+      const unitPrice=productLine.getByRole("spinbutton",{name:"Unit price for "+stockProbe.name});
+      if(role==="staff"){
+       await unitPrice.fill("10");
+       const approve=productLine.getByRole("button",{name:"Ask Owner",exact:true});
+       await approve.waitFor();
+       assert(await approve.evaluate(button=>button.getBoundingClientRect().right<=button.closest(".cart-price-box").getBoundingClientRect().right+1),
+         "Price approval button overflows its cart price column");
+      }
+      await unitPrice.fill("44.75");
       await p.locator("#pos-cart-section select").first().selectOption("Split Payment (Multi-Mode)");
       for (const [name,value] of [["Cash amount","10.25"],["UPI amount","20.05"],["Card amount","9.44"],["Credit amount","10"]]) {
        await p.getByRole("spinbutton",{name}).fill(value);
       }
       const checkout=p.getByRole("button",{name:/Complete Checkout & Print Bill/});
-      await checkout.click();
+      if(!mobile){
+       const search=p.getByRole("textbox",{name:"Search products to sell"});
+       await p.keyboard.press("F10");
+       assert(await search.evaluate(input=>document.activeElement===input),"F10 must focus product scan");
+       await p.keyboard.press("F11");
+       assert(await p.getByRole("combobox",{name:"Counter payment method"}).evaluate(input=>document.activeElement===input),"F11 must focus payment");
+      }
+      if(mobile)await checkout.click();else await p.keyboard.press("F12");
       await p.getByText("Split payments must be non-negative and exactly match the bill total.",{exact:true}).waitFor();
       assert.equal(await p.getByRole("heading",{name:"Customer Details for Invoice"}).count(),0);
       assert.equal(splitPosts,0);
@@ -632,7 +647,7 @@ try{
       console.log("PASS original screenshot input, OCR candidate crop, unverified prices and private archive reopen (mocked cloud)");
       results.push({platform,role,feature:"owner-purchase-review-save-and-post",status:"functional"});
       console.log("PASS owner purchase review UI: blank prices blocked, draft save no posting, verified posting once; mocked cloud");
-      await checkGlassPresets(p,!mobile||shell==="mobile");
+      await checkGlassPresets(p,!mobile||shell==="mobile",!mobile);
       results.push({platform,role,feature:"glass presets, local packaging OCR and pending stock",status:"functional"});
       // Actual production-variant UI navigation, not a desktop build
       // merely resized to phone width. Mock data only, no live writes.

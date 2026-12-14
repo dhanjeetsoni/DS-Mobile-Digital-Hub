@@ -628,6 +628,10 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
                         <td>-{inr(creditNote.dueOffset)}</td>
                       </tr>
                     )}
+                    {creditNote.items.filter(item=>item.refundAllocation).map(item=>{
+                      const refund=item.refundAllocation!;
+                      return <tr key={item.productId}><td colSpan={5}>{item.name} · Cash {inr(refund.cash)} · UPI {inr(refund.upi)} {refund.upiRef} · Card {inr(refund.card)} {refund.cardRef}</td></tr>;
+                    })}
                     {creditNote.settlementAmount > 0 && (
                       <tr>
                         <td colSpan={5} style={{ textAlign: "right", fontWeight: 800 }}>

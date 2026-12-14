@@ -28,6 +28,7 @@ interface QuickStockAddModalProps {
 
 export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,onCreated,onSaveTemplates,toast}:QuickStockAddModalProps) {
   const fileInput=useRef<HTMLInputElement>(null);
+  const modelInput=useRef<HTMLInputElement>(null);
   const generation=useRef(new LatestDraft());
   const [quality,setQuality]=useState<GlassQuality|"">("");
   const [line,setLine]=useState("");
@@ -105,7 +106,7 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,o
   };
 
   const templates=db.settings.glassStockTemplates??[];
-  const templateKey=(entry:GlassStockTemplate)=>entry.quality+":"+productKey(entry.label);
+  const templateKey=(entry:GlassStockTemplate)=>JSON.stringify([entry.quality,productKey(entry.label),productKey(entry.supplier||"")]);
   const applyTemplate=(key:string)=>{
     const entry=templates.find(template=>templateKey(template)===key);
     if(!entry)return;
@@ -164,11 +165,16 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,o
         .catch(()=>queueOfflineOperation("product","products",{product},crypto.randomUUID()))
         .catch(()=>toast("Draft saved locally. Cloud sync needs a retry.","amber"));
     }
-    setSessionCount(n=>n+1);reset(Boolean(quality&&repeat));toast("Item saved in Stock Review Queue.","green");
+    const keepPrices=Boolean(quality&&repeat);
+    setSessionCount(n=>n+1);
+    reset(keepPrices);
+    if(keepPrices)modelInput.current?.focus({preventScroll:true});
+    toast("Item saved in Stock Review Queue.","green");
   };
 
   if(!isOpen)return null;
-  return <div className="overlay show"><section className="modal ds-fast-stock" role="dialog" aria-modal="true" aria-label="Fast Stock Add">
+  return <div className="overlay show"><form className="modal ds-fast-stock" role="dialog" aria-modal="true" aria-label="Fast Stock Add"
+    onSubmit={event=>{event.preventDefault();save();}}>
     <div className="modal-head"><h3>Fast Stock Add{sessionCount>0?" · "+sessionCount+" saved":""}</h3><button type="button" aria-label="Close fast stock" onClick={onClose}>×</button></div>
     {onOpenBillReview&&<button type="button" className="btn jam-import-action" onClick={onOpenBillReview}>Import purchase bills</button>}
     {templates.length>0&&<label className="field">Use saved glass template
@@ -188,7 +194,8 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,o
     {photoStatus&&<p className="hint">{photoStatus}</p>}
     {!quality&&<label className="field">Product name<input value={name} maxLength={160} onChange={e=>setName(e.target.value)}/></label>}
     {quality&&<label className="field">Glass line<input value={line} maxLength={72} placeholder="e.g. SuperX 280" onChange={e=>setLine(e.target.value)}/></label>}
-    <label className="field">Phone models<input value={models} maxLength={360} placeholder="For example, Samsung Galaxy A54 5G" onChange={e=>setModels(e.target.value)}/></label>
+    <label className="field">Phone models<input ref={modelInput} value={models} maxLength={360}
+      placeholder="For example, Samsung Galaxy A54 5G" enterKeyHint="done" onChange={e=>setModels(e.target.value)}/></label>
     <label className="field">Quantity<div className="jam-stock-stepper">
       <button className="btn" aria-label="Decrease stock quantity" type="button" onClick={()=>setQty(n=>Math.max(1,n-1))}><Minus size={14}/></button>
       <input aria-label="Quantity" type="number" min="1" step="1" inputMode="numeric" value={qty||""} onChange={e=>setQty(Number(e.target.value))}/>
@@ -210,6 +217,6 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,o
       <button className="btn sm" type="button" onClick={saveTemplate}>Save glass template</button>
     </div>}
     <div className="modal-actions"><button className="btn" type="button" onClick={onClose}>Done</button>
-      <button className="btn primary" type="button" disabled={reading||(!photo&&!name.trim()&&!models.trim())} onClick={save}>Save pending &amp; add next</button></div>
-  </section></div>;
+      <button className="btn primary" type="submit" disabled={reading||(!photo&&!name.trim()&&!models.trim())}>Save pending &amp; add next</button></div>
+  </form></div>;
 }

@@ -371,7 +371,15 @@ try{
       assert(latePageReads>0,"Did not read the final relational catalog page");
       await stockCard.getByRole("button",{name:"Add to Bill",exact:true}).click();
       const productLine=p.locator(".cart-line").filter({hasText:stockProbe.name});
-      await productLine.getByRole("spinbutton",{name:"Unit price for "+stockProbe.name}).fill("44.75");
+      const unitPrice=productLine.getByRole("spinbutton",{name:"Unit price for "+stockProbe.name});
+      if(role==="staff"){
+       await unitPrice.fill("10");
+       const approve=productLine.getByRole("button",{name:"Ask Owner",exact:true});
+       await approve.waitFor();
+       assert(await approve.evaluate(button=>button.getBoundingClientRect().right<=button.closest(".cart-price-box").getBoundingClientRect().right+1),
+         "Price approval button overflows its cart price column");
+      }
+      await unitPrice.fill("44.75");
       await p.locator("#pos-cart-section select").first().selectOption("Split Payment (Multi-Mode)");
       for (const [name,value] of [["Cash amount","10.25"],["UPI amount","20.05"],["Card amount","9.44"],["Credit amount","10"]]) {
        await p.getByRole("spinbutton",{name}).fill(value);

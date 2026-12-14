@@ -19,7 +19,13 @@ export function RequestLinePrice({store,product,qty,price,request,onChange}:{key
       }
     }catch{setMessage("Could not check approval. Reconnect and retry.");}finally{setBusy(false);}
   }
-  return <div><button className="btn sm" type="button" disabled={busy} onClick={()=>void check()}>{request?"Check approval":"Ask Owner for this price"}</button>{message&&<small role="status">{message}</small>}</div>;
+  return <div>
+    <button className="btn sm" type="button" disabled={busy} onClick={()=>void check()}
+      style={{width:"100%",whiteSpace:"normal",overflowWrap:"anywhere",minHeight:36}}>
+      {request?"Check approval":"Ask Owner"}
+    </button>
+    {message&&<small role="status" style={{display:"block",overflowWrap:"anywhere"}}>{message}</small>}
+  </div>;
 }
 
 export function OwnerPriceInbox({store}:{store:string}){

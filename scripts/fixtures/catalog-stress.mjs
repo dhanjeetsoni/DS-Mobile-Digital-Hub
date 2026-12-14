@@ -113,7 +113,7 @@ export async function checkGlassPresets(page,readPhoto) {
  for(const [label,value] of glassValues)assert.equal(await fast.getByLabel(label,{exact:true}).inputValue(),value);
  assert.equal(await fast.getByLabel("Wholesaler",{exact:true}).inputValue(),"Balaji Chakia");
  await model.fill("Realme C65");
- await fast.getByRole("button",{name:"Save pending & add next",exact:true}).click();
+ await model.press("Enter");
  await fast.getByRole("heading",{name:/2 saved/}).waitFor();
  await fast.getByRole("button",{name:"Done",exact:true}).click();
  await page.getByRole("button",{name:"Fast stock add",exact:true}).click();

@@ -111,4 +111,26 @@ begin
  if (select bill_payload->>'total' from public.telegram_outbox where bill_source_key='return:qa-refund')::numeric is distinct from 50::numeric then
   raise exception 'Telegram refund amount mismatch';end if;
 end $$;
+do $$
+declare shop constant uuid:='10000000-0000-4000-8000-000000000001'; checkpoint jsonb;
+begin
+ checkpoint:=ds_counter_inventory.capture_registers(shop);
+ if ds_counter_inventory.register_count(checkpoint)<>9 then raise exception 'Incomplete counter backup: %',checkpoint;end if;
+ begin
+  perform ds_counter_inventory.restore_registers(shop,null,false);
+  raise exception 'Legacy restore did not protect recorded location movements';
+ exception when others then
+  if sqlerrm not like 'Legacy checkpoint lacks counter registers%' then raise;end if;
+ end;
+ perform ds_counter_inventory.restore_registers(shop,null,true);
+ if ds_counter_inventory.register_count(ds_counter_inventory.capture_registers(shop))<>0 then
+  raise exception 'Reset left counter register rows behind';end if;
+ perform ds_counter_inventory.restore_registers(shop,checkpoint,false);
+ if ds_counter_inventory.capture_registers(shop)<>checkpoint then raise exception 'Counter register checkpoint did not round-trip';end if;
+ update public.counter_price_requests set status='approved' where store_id=shop;
+ checkpoint:=ds_counter_inventory.capture_registers(shop);
+ perform ds_counter_inventory.restore_registers(shop,checkpoint,false);
+ if exists(select 1 from public.counter_price_requests where store_id=shop and status in ('pending','approved')) then
+  raise exception 'Restore reactivated a price approval';end if;
+end $$;
 rollback;

@@ -28,6 +28,7 @@ interface QuickStockAddModalProps {
 
 export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,onCreated,onSaveTemplates,toast}:QuickStockAddModalProps) {
   const fileInput=useRef<HTMLInputElement>(null);
+  const modelInput=useRef<HTMLInputElement>(null);
   const generation=useRef(new LatestDraft());
   const [quality,setQuality]=useState<GlassQuality|"">("");
   const [line,setLine]=useState("");
@@ -164,7 +165,11 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,o
         .catch(()=>queueOfflineOperation("product","products",{product},crypto.randomUUID()))
         .catch(()=>toast("Draft saved locally. Cloud sync needs a retry.","amber"));
     }
-    setSessionCount(n=>n+1);reset(Boolean(quality&&repeat));toast("Item saved in Stock Review Queue.","green");
+    const keepPrices=Boolean(quality&&repeat);
+    setSessionCount(n=>n+1);
+    reset(keepPrices);
+    if(keepPrices)modelInput.current?.focus({preventScroll:true});
+    toast("Item saved in Stock Review Queue.","green");
   };
 
   if(!isOpen)return null;
@@ -188,7 +193,14 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,o
     {photoStatus&&<p className="hint">{photoStatus}</p>}
     {!quality&&<label className="field">Product name<input value={name} maxLength={160} onChange={e=>setName(e.target.value)}/></label>}
     {quality&&<label className="field">Glass line<input value={line} maxLength={72} placeholder="e.g. SuperX 280" onChange={e=>setLine(e.target.value)}/></label>}
-    <label className="field">Phone models<input value={models} maxLength={360} placeholder="For example, Samsung Galaxy A54 5G" onChange={e=>setModels(e.target.value)}/></label>
+    <label className="field">Phone models<input ref={modelInput} value={models} maxLength={360}
+      placeholder="For example, Samsung Galaxy A54 5G" enterKeyHint="done" onChange={e=>setModels(e.target.value)}
+      onKeyDown={e=>{
+        if(e.key==="Enter"&&!e.repeat&&!e.nativeEvent.isComposing){
+          e.preventDefault();
+          save();
+        }
+      }}/></label>
     <label className="field">Quantity<div className="jam-stock-stepper">
       <button className="btn" aria-label="Decrease stock quantity" type="button" onClick={()=>setQty(n=>Math.max(1,n-1))}><Minus size={14}/></button>
       <input aria-label="Quantity" type="number" min="1" step="1" inputMode="numeric" value={qty||""} onChange={e=>setQty(Number(e.target.value))}/>

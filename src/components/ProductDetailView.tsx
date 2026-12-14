@@ -5,6 +5,7 @@ import { inr, computeDiscountPercent } from "../utils/indianCurrency";
 
 interface ProductDetailViewProps {
   product: Product;
+  batches?:React.ReactNode;
   stock: number;
   isOwner: boolean;
   onBack: () => void;
@@ -41,7 +42,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   onDelete,
   onAddToCart,
   onBuyNow,
-  onConfidentialPrice,
+  onConfidentialPrice,batches,
 }) => {
   const photos = product.photos && product.photos.length > 0 ? product.photos : product.photo ? [product.photo] : [];
   const [activePhoto, setActivePhoto] = useState(0);
@@ -55,6 +56,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
         <ArrowLeft size={14} /> Back
       </button>
 
+      {batches}
       <div className="product-detail-layout">
         {/* Photo gallery */}
         <div className="product-detail-gallery">

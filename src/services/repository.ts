@@ -506,7 +506,7 @@ async function removeMatchingLocal(operationId:string,scope:QueueScope){
   try{const e=JSON.parse(String(local[3]));if(e.scope?.storeId===scope.store_id&&e.scope?.profileId===scope.id&&e.deviceId===deviceId&&e.operationId===operationId){await sqliteRemove(operationId);emitSyncEvent(QUEUE_CHANGED);}}catch(e){console.warn("Local queue cleanup deferred",e);}
 }
 
-type CheckoutLine = Pick<SaleItem,"productId"|"qty"|"price"|"name"|"category"|"warrantyEnabled"|"warrantyMonths"|"warrantyStart"|"warrantyEnd"|"selectedImeis"|"isGift"|"isService"|"customQuote"|"purchasePrice"> & {
+type CheckoutLine = Pick<SaleItem,"priceApproval"|"productId"|"qty"|"price"|"name"|"category"|"warrantyEnabled"|"warrantyMonths"|"warrantyStart"|"warrantyEnd"|"selectedImeis"|"isGift"|"isService"|"customQuote"|"purchasePrice"> & {
   sku?:string | null;
   brand?:string | null;
   minStock?:number;
@@ -529,6 +529,7 @@ export async function resolveCheckoutLine(storeId: string, item: CheckoutLine) {
     p_stock_qty:item.stockAtSale ?? 0, p_min_stock:item.minStock ?? 0,
   });
   return {
+    ...(item.priceApproval?{price_approval:item.priceApproval}:{}),
     product_id:checkoutAcknowledgement(resolution), quantity:item.qty, unit_price:item.price,
     selected_imeis:Array.isArray(item.selectedImeis) ? item.selectedImeis : [],
     is_gift:item.isGift ?? false, warranty_enabled:item.warrantyEnabled,
@@ -771,6 +772,7 @@ async function processOperation(row: any, storeId: string) {
         purchase_price: item.purchasePrice,
         refund_amount: item.refund,
         stock_disposition: item.disposition ?? "sellable",
+        ...(item.refundAllocation?{refund_allocation:item.refundAllocation}:{}),
         ...(item.imei?{returned_imei:item.imei}:{}),
       })),
     });

@@ -105,7 +105,7 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,o
   };
 
   const templates=db.settings.glassStockTemplates??[];
-  const templateKey=(entry:GlassStockTemplate)=>entry.quality+":"+productKey(entry.label);
+  const templateKey=(entry:GlassStockTemplate)=>JSON.stringify([entry.quality,productKey(entry.label),productKey(entry.supplier||"")]);
   const applyTemplate=(key:string)=>{
     const entry=templates.find(template=>templateKey(template)===key);
     if(!entry)return;

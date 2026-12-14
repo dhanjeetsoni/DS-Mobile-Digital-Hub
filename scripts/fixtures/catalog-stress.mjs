@@ -117,8 +117,15 @@ export async function checkGlassPresets(page,readPhoto) {
  await fast.getByRole("heading",{name:/2 saved/}).waitFor();
  await fast.getByRole("button",{name:"Done",exact:true}).click();
  await page.getByRole("button",{name:"Fast stock add",exact:true}).click();
- await fast.getByLabel("Use saved glass template",{exact:true}).selectOption("premium:superx 280");
+ await fast.getByLabel("Use saved glass template",{exact:true}).selectOption({label:"SuperX 280 · Premium · Balaji Chakia"});
  assert.equal(await price.inputValue(),"100");
  assert.equal(await fast.getByLabel("Wholesaler",{exact:true}).inputValue(),"Balaji Chakia");
+ await fast.getByLabel("Wholesaler",{exact:true}).fill("Alternative wholesaler");
+ await fast.getByRole("button",{name:"Save glass template",exact:true}).click();
+ const saved=fast.getByLabel("Use saved glass template",{exact:true});
+ await saved.selectOption({label:"SuperX 280 · Premium · Balaji Chakia"});
+ assert.equal(await fast.getByLabel("Wholesaler",{exact:true}).inputValue(),"Balaji Chakia");
+ await saved.selectOption({label:"SuperX 280 · Premium · Alternative wholesaler"});
+ assert.equal(await fast.getByLabel("Wholesaler",{exact:true}).inputValue(),"Alternative wholesaler");
  await fast.getByRole("button",{name:"Done",exact:true}).click();
 }

@@ -377,7 +377,14 @@ try{
        await p.getByRole("spinbutton",{name}).fill(value);
       }
       const checkout=p.getByRole("button",{name:/Complete Checkout & Print Bill/});
-      await checkout.click();
+      if(!mobile){
+       const search=p.getByRole("textbox",{name:"Search products to sell"});
+       await p.keyboard.press("F10");
+       assert(await search.evaluate(input=>document.activeElement===input),"F10 must focus product scan");
+       await p.keyboard.press("F11");
+       assert(await p.getByRole("combobox",{name:"Counter payment method"}).evaluate(input=>document.activeElement===input),"F11 must focus payment");
+      }
+      if(mobile)await checkout.click();else await p.keyboard.press("F12");
       await p.getByText("Split payments must be non-negative and exactly match the bill total.",{exact:true}).waitFor();
       assert.equal(await p.getByRole("heading",{name:"Customer Details for Invoice"}).count(),0);
       assert.equal(splitPosts,0);

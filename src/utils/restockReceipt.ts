@@ -16,3 +16,21 @@ export function reviewOrderReceipts(po:RestockPurchaseOrder,orders:RestockPurcha
  if(progress.some(i=>i.received>i.ordered))throw Error("Received quantity exceeds order; review separately.");
  return {progress,complete:progress.every(i=>i.received===i.ordered),refs:[...refSet],purchaseIds:[...ids]};
 }
+
+export function outstandingOrderQuantities(orders:RestockPurchaseOrder[], purchases:PurchaseRecord[]){
+  const ordered=new Map<string,number>();
+  const receipts=new Map(purchases.map(p=>[p.id,p]));
+  for(const order of orders){
+    if(order.status==="Cancelled"||order.status==="Received & Added to Stock")continue;
+    const received=new Map<string,number>();
+    for(const id of new Set(order.receiptPurchaseIds||[])){
+      const row=receipts.get(id);
+      if(row && norm(row.supplier)===norm(order.supplierName))received.set(row.productId,(received.get(row.productId)||0)+row.qty);
+    }
+    for(const item of order.items){
+      const pending=Math.max(0,item.orderQty-(received.get(item.productId)||0));
+      ordered.set(item.productId,(ordered.get(item.productId)||0)+pending);
+    }
+  }
+  return ordered;
+}

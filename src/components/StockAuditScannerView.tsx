@@ -4,14 +4,18 @@ import { ClipboardCheck, Barcode, Camera, Download, RotateCcw, AlertTriangle, Ch
 import { playScanPip, playAlertTone } from "../utils/counterAudio";
 import { PasteButton } from "./PasteButton";
 
+import {countValuation,type PhysicalCount} from "../utils/physicalCount";
+import {downloadCsv} from "../utils/csvExport";
+
 interface StockAuditScannerViewProps {
   products: Product[];
-  onApplyReconciliation: (updates: { productId: string; newStock: number }[]) => void;
+  onApplyReconciliation: (updates: PhysicalCount[], operation:string) => Promise<void>;
   showToast: (msg: string, kind?: string) => void;
 }
 
 interface AuditRecord {
   productId: string;
+  expected:number;
   countedQty: number;
   lastScannedAt: number;
 }
@@ -25,6 +29,9 @@ export const StockAuditScannerView: React.FC<StockAuditScannerViewProps> = ({
   const [barcodeInput, setBarcodeInput] = useState("");
   const [filterMode, setFilterMode] = useState<"all" | "discrepancy" | "counted">("all");
   const [searchFilter, setSearchFilter] = useState("");
+  const lock=useRef(false);
+  const request=useRef<{payload:string;id:string}|null>(null);
+  const [posting,setPosting]=useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   // Focus input automatically
@@ -54,6 +61,7 @@ export const StockAuditScannerView: React.FC<StockAuditScannerViewProps> = ({
           ...prev,
           [found.id]: {
             productId: found.id,
+            expected:prev[found.id]?.expected ?? found.stock,
             countedQty: existing + 1,
             lastScannedAt: Date.now(),
           },
@@ -70,11 +78,13 @@ export const StockAuditScannerView: React.FC<StockAuditScannerViewProps> = ({
   };
 
   const handleManualCountChange = (productId: string, val: number) => {
+    if(!Number.isSafeInteger(val)||val<0)return;
     setAuditRecords((prev) => ({
       ...prev,
       [productId]: {
         productId,
-        countedQty: Math.max(0, val),
+        expected:prev[productId]?.expected ?? products.find(p=>p.id===productId)!.stock,
+        countedQty: val,
         lastScannedAt: Date.now(),
       },
     }));
@@ -84,7 +94,7 @@ export const StockAuditScannerView: React.FC<StockAuditScannerViewProps> = ({
   const auditList = useMemo(() => {
     return products.map((p) => {
       const counted = auditRecords[p.id]?.countedQty ?? 0;
-      const system = p.stock || 0;
+      const system = auditRecords[p.id]?.expected ?? p.stock;
       const diff = counted - system;
       const isCounted = auditRecords[p.id] !== undefined;
 
@@ -131,39 +141,19 @@ export const StockAuditScannerView: React.FC<StockAuditScannerViewProps> = ({
   }, [auditList, filterMode, searchFilter]);
 
   const handleExportCsv = () => {
-    const rows = [
-      ["Product Name", "Barcode / SKU", "Brand", "Category", "System Stock", "Physical Counted", "Variance (Diff)", "Cost Each (₹)", "Loss/Excess Value (₹)"],
-      ...auditList
-        .filter((it) => it.isCounted)
-        .map((it) => {
-          const cost = it.product.purchasePrice || Math.round(it.product.price * 0.7);
-          return [
-            `"${it.product.name.replace(/"/g, '""')}"`,
-            `"${it.product.barcode || it.product.sku || ""}"`,
-            `"${it.product.brand || ""}"`,
-            `"${it.product.category}"`,
-            it.systemStock,
-            it.countedStock,
-            it.diff,
-            cost,
-            Math.round(it.diff * cost),
-          ];
-        }),
-    ];
-
-    const csvContent = "data:text/csv;charset=utf-8," + rows.map((e) => e.join(",")).join("\n");
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `Physical_Stock_Audit_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    const rows=auditList.filter(it=>it.isCounted).map(it=>{
+      const {cost,variance}=countValuation(it.product,it.diff);
+      return [it.product.name,it.product.barcode||it.product.sku||"",it.product.brand,it.product.category,
+        it.systemStock,it.countedStock,it.diff,cost??"Cost missing",variance??"Cost missing"];
+    });
+    downloadCsv("Physical_Stock_Audit_"+new Date().toISOString().slice(0,10),
+      ["Product","Barcode / SKU","Brand","Category","Expected","Counted","Difference","Cost each (₹)","Variance value (₹)"],rows);
     showToast("Audit reconciliation report exported!", "green");
   };
 
-  const handleReconcileAll = () => {
-    const countedOnly = auditList.filter((it) => it.isCounted && it.diff !== 0);
+  const confirmCount = async (productId?:string) => {
+    if(lock.current)return;
+    const countedOnly = auditList.filter(it=>it.isCounted&&it.diff!==0&&(!productId||it.product.id===productId));
     if (countedOnly.length === 0) {
       showToast("Koi discrepancy update karne ke liye nahi hai.", "amber");
       return;
@@ -176,15 +166,28 @@ export const StockAuditScannerView: React.FC<StockAuditScannerViewProps> = ({
 
     const updates = countedOnly.map((it) => ({
       productId: it.product.id,
-      newStock: it.countedStock,
+      counted: it.countedStock, expected:it.systemStock,
     }));
 
-    onApplyReconciliation(updates);
-    showToast(`Successfully reconciled ${updates.length} products stock!`, "green");
+    const payload=JSON.stringify(updates);
+    if(request.current?.payload!==payload)request.current={payload,id:crypto.randomUUID()};
+    lock.current=true;setPosting(true);
+    try {
+      await onApplyReconciliation(updates,request.current.id);
+      setAuditRecords(previous=>{
+        const remaining={...previous};
+        for(const row of updates)delete remaining[row.productId];
+        return remaining;
+      });
+      request.current=null;
+      showToast("Server confirmed the stock count and FIFO movements.","green");
+    }catch(error){showToast(error instanceof Error?error.message:"Count not confirmed. Check connection and retry.","red");}
+    finally{lock.current=false;setPosting(false);}
+
   };
 
   return (
-    <div style={{ padding: "16px 20px", maxWidth: "1200px", margin: "0 auto" }}>
+    <fieldset disabled={posting} style={{border:0, padding: "16px 20px", maxWidth: "1200px", margin: "0 auto" }}>
       {/* Header */}
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "16px", flexWrap: "wrap", gap: "10px" }}>
         <div>
@@ -201,8 +204,8 @@ export const StockAuditScannerView: React.FC<StockAuditScannerViewProps> = ({
           <button className="btn sm" onClick={handleExportCsv} disabled={summary.totalCountedSkus === 0}>
             <Download size={13} /> Export Audit Report
           </button>
-          <button className="btn primary sm" onClick={handleReconcileAll} disabled={summary.totalCountedSkus === 0}>
-            <RotateCcw size={13} /> Apply Counted to System Stock
+          <button className="btn primary sm" onClick={()=>void confirmCount()} disabled={summary.totalCountedSkus === 0}>
+            <RotateCcw size={13} /> Confirm counted stock
           </button>
         </div>
       </div>
@@ -390,7 +393,7 @@ export const StockAuditScannerView: React.FC<StockAuditScannerViewProps> = ({
                         min="0"
                         value={it.isCounted ? it.countedStock : ""}
                         placeholder="Not Counted"
-                        onChange={(e) => handleManualCountChange(it.product.id, Number(e.target.value))}
+                        onChange={(e) => {if(e.target.value==="")setAuditRecords(prev=>{const next={...prev};delete next[it.product.id];return next;});else handleManualCountChange(it.product.id,Number(e.target.value));}}
                         style={{
                           width: "80px",
                           padding: "4px 8px",
@@ -438,10 +441,7 @@ export const StockAuditScannerView: React.FC<StockAuditScannerViewProps> = ({
                     {it.isCounted && hasDiff && (
                       <button
                         className="btn sm"
-                        onClick={() => {
-                          onApplyReconciliation([{ productId: it.product.id, newStock: it.countedStock }]);
-                          showToast(`Updated ${it.product.name} stock to ${it.countedStock}`, "green");
-                        }}
+                        onClick={()=>void confirmCount(it.product.id)}
                         style={{ fontSize: "11px" }}
                       >
                         Match ({it.countedStock})
@@ -454,6 +454,6 @@ export const StockAuditScannerView: React.FC<StockAuditScannerViewProps> = ({
           </tbody>
         </table>
       </div>
-    </div>
+    </fieldset>
   );
 };

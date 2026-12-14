@@ -187,7 +187,7 @@ export const StockAuditScannerView: React.FC<StockAuditScannerViewProps> = ({
   };
 
   return (
-    <fieldset disabled={posting} style={{border:0, padding: "16px 20px", maxWidth: "1200px", margin: "0 auto" }}>
+    <fieldset disabled={posting} style={{border:0,minInlineSize:0,width:"100%",padding:"16px clamp(8px, 3vw, 20px)",maxWidth:"1200px",margin:"0 auto"}}>
       {/* Header */}
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "16px", flexWrap: "wrap", gap: "10px" }}>
         <div>
@@ -200,7 +200,7 @@ export const StockAuditScannerView: React.FC<StockAuditScannerViewProps> = ({
           </div>
         </div>
 
-        <div style={{ display: "flex", gap: "8px" }}>
+        <div style={{display:"flex",gap:"8px",flexWrap:"wrap",minWidth:0}}>
           <button className="btn sm" onClick={handleExportCsv} disabled={summary.totalCountedSkus === 0}>
             <Download size={13} /> Export Audit Report
           </button>
@@ -225,11 +225,11 @@ export const StockAuditScannerView: React.FC<StockAuditScannerViewProps> = ({
         }}
       >
         <Barcode size={32} color="#38bdf8" />
-        <div style={{ flex: 1 }}>
+        <div style={{flex:1,minWidth:0}}>
           <div style={{ fontSize: "13px", fontWeight: 700, color: "#94a3b8", marginBottom: "4px" }}>
             RAPID SCANNER LISTENING (USB Barcode Gun / Keyboard Input)
           </div>
-          <form onSubmit={handleBarcodeSubmit} style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+          <form onSubmit={handleBarcodeSubmit} style={{display:"flex",gap:"8px",alignItems:"center",flexWrap:"wrap"}}>
             <input
               ref={inputRef}
               type="text"
@@ -237,7 +237,9 @@ export const StockAuditScannerView: React.FC<StockAuditScannerViewProps> = ({
               onChange={(e) => setBarcodeInput(e.target.value.toUpperCase())}
               placeholder="Shelf ka barcode scan karein (Press Enter to count)..."
               style={{
-                flex: 1,
+                flex:"1 1 9rem",
+                minWidth:0,
+                maxWidth:"100%",
                 padding: "10px 14px",
                 borderRadius: "8px",
                 border: "2px solid #38bdf8",
@@ -305,7 +307,7 @@ export const StockAuditScannerView: React.FC<StockAuditScannerViewProps> = ({
           borderRadius: "8px",
         }}
       >
-        <div style={{ position: "relative", flex: 1, minWidth: "220px" }}>
+        <div style={{position:"relative",flex:"1 1 14rem",minWidth:0}}>
           <Search size={14} style={{ position: "absolute", left: "10px", top: "50%", transform: "translateY(-50%)", color: "var(--ink-soft)" }} />
           <input
             type="text"
@@ -316,7 +318,7 @@ export const StockAuditScannerView: React.FC<StockAuditScannerViewProps> = ({
           />
         </div>
 
-        <div style={{ display: "flex", gap: "6px" }}>
+        <div style={{display:"flex",gap:"6px",flexWrap:"wrap",minWidth:0}}>
           <button
             className={`btn sm ${filterMode === "all" ? "primary" : ""}`}
             onClick={() => setFilterMode("all")}
@@ -340,7 +342,7 @@ export const StockAuditScannerView: React.FC<StockAuditScannerViewProps> = ({
       </div>
 
       {/* Audit Table */}
-      <div style={{ overflowX: "auto", border: "1px solid var(--line)", borderRadius: "10px", background: "var(--bg)" }}>
+      <div className="table-wrap" style={{maxWidth:"100%",overflowX:"auto",border: "1px solid var(--line)", borderRadius: "10px", background: "var(--bg)" }}>
         <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px" }}>
           <thead>
             <tr style={{ background: "var(--paper)", textAlign: "left", borderBottom: "1px solid var(--line)" }}>

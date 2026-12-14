@@ -173,7 +173,8 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,o
   };
 
   if(!isOpen)return null;
-  return <div className="overlay show"><section className="modal ds-fast-stock" role="dialog" aria-modal="true" aria-label="Fast Stock Add">
+  return <div className="overlay show"><form className="modal ds-fast-stock" role="dialog" aria-modal="true" aria-label="Fast Stock Add"
+    onSubmit={event=>{event.preventDefault();save();}}>
     <div className="modal-head"><h3>Fast Stock Add{sessionCount>0?" · "+sessionCount+" saved":""}</h3><button type="button" aria-label="Close fast stock" onClick={onClose}>×</button></div>
     {onOpenBillReview&&<button type="button" className="btn jam-import-action" onClick={onOpenBillReview}>Import purchase bills</button>}
     {templates.length>0&&<label className="field">Use saved glass template
@@ -194,13 +195,7 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,o
     {!quality&&<label className="field">Product name<input value={name} maxLength={160} onChange={e=>setName(e.target.value)}/></label>}
     {quality&&<label className="field">Glass line<input value={line} maxLength={72} placeholder="e.g. SuperX 280" onChange={e=>setLine(e.target.value)}/></label>}
     <label className="field">Phone models<input ref={modelInput} value={models} maxLength={360}
-      placeholder="For example, Samsung Galaxy A54 5G" enterKeyHint="done" onChange={e=>setModels(e.target.value)}
-      onKeyDown={e=>{
-        if(e.key==="Enter"&&!e.repeat&&!e.nativeEvent.isComposing){
-          e.preventDefault();
-          save();
-        }
-      }}/></label>
+      placeholder="For example, Samsung Galaxy A54 5G" enterKeyHint="done" onChange={e=>setModels(e.target.value)}/></label>
     <label className="field">Quantity<div className="jam-stock-stepper">
       <button className="btn" aria-label="Decrease stock quantity" type="button" onClick={()=>setQty(n=>Math.max(1,n-1))}><Minus size={14}/></button>
       <input aria-label="Quantity" type="number" min="1" step="1" inputMode="numeric" value={qty||""} onChange={e=>setQty(Number(e.target.value))}/>
@@ -222,6 +217,6 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,o
       <button className="btn sm" type="button" onClick={saveTemplate}>Save glass template</button>
     </div>}
     <div className="modal-actions"><button className="btn" type="button" onClick={onClose}>Done</button>
-      <button className="btn primary" type="button" disabled={reading||(!photo&&!name.trim()&&!models.trim())} onClick={save}>Save pending &amp; add next</button></div>
-  </section></div>;
+      <button className="btn primary" type="submit" disabled={reading||(!photo&&!name.trim()&&!models.trim())}>Save pending &amp; add next</button></div>
+  </form></div>;
 }

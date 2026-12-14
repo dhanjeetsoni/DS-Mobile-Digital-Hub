@@ -647,7 +647,7 @@ try{
       console.log("PASS original screenshot input, OCR candidate crop, unverified prices and private archive reopen (mocked cloud)");
       results.push({platform,role,feature:"owner-purchase-review-save-and-post",status:"functional"});
       console.log("PASS owner purchase review UI: blank prices blocked, draft save no posting, verified posting once; mocked cloud");
-      await checkGlassPresets(p,!mobile||shell==="mobile");
+      await checkGlassPresets(p,!mobile||shell==="mobile",!mobile);
       results.push({platform,role,feature:"glass presets, local packaging OCR and pending stock",status:"functional"});
       // Actual production-variant UI navigation, not a desktop build
       // merely resized to phone width. Mock data only, no live writes.

@@ -60,7 +60,7 @@ export function verifyDemoStockRequest(body){
  assert.equal(body.p_confidential_price,null);
 }
 
-export async function checkGlassPresets(page,readPhoto) {
+export async function checkGlassPresets(page,readPhoto,keyboard=false) {
  const tool=page.getByRole("button",{name:"Open global tool search"});
  await tool.click();
  await page.getByRole("textbox",{name:"Find a tool"}).fill("stockReview");
@@ -113,8 +113,16 @@ export async function checkGlassPresets(page,readPhoto) {
  for(const [label,value] of glassValues)assert.equal(await fast.getByLabel(label,{exact:true}).inputValue(),value);
  assert.equal(await fast.getByLabel("Wholesaler",{exact:true}).inputValue(),"Balaji Chakia");
  await model.fill("Realme C65");
- await model.press("Enter");
- await fast.getByRole("heading",{name:/2 saved/}).waitFor();
+ assert.equal(await model.inputValue(),"Realme C65");
+ if(keyboard)await model.press("Enter");
+ else{
+  await model.blur();
+  await fast.getByRole("button",{name:"Save pending & add next",exact:true}).click();
+ }
+ try{await fast.getByRole("heading",{name:/2 saved/}).waitFor();}
+ catch(error){
+  throw new Error("Second glass model was not saved: "+await fast.innerText(),{cause:error});
+ }
  await fast.getByRole("button",{name:"Done",exact:true}).click();
  await page.getByRole("button",{name:"Fast stock add",exact:true}).click();
  await fast.getByLabel("Use saved glass template",{exact:true}).selectOption({label:"SuperX 280 · Premium · Balaji Chakia"});

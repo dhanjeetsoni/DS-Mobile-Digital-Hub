@@ -602,7 +602,7 @@ try{
       await review.getByLabel(/I am authorized to send this invoice to/).check();
       await review.getByLabel("Upload supplier invoice file",{exact:true}).setInputFiles({name:"ci-original.png",mimeType:"image/png",buffer:archiveBytes});
       await review.getByText("Original saved privately in cloud",{exact:true}).waitFor({timeout:30000});
-      assert.equal(archiveUploads,1);assert.equal(bill.hash,archiveHash);assert.equal(bill.status,"needs_verification");assert.equal(bill.payload.lines[0].sellingPrice,null);assert.equal(bill.payload.lines[0].landedCost,null);assert.match(bill.payload.lines[0].photo,/^data:image\/jpeg;base64,/);assert.equal(billPosts,1);
+      assert.equal(archiveUploads,1);assert.equal(bill.hash,archiveHash);assert.equal(bill.status,"needs_verification");assert.equal(bill.payload.lines[0].sellingPrice,null);assert.equal(bill.payload.lines[0].landedCost,50);assert.equal(bill.payload.lines[0].verified,false);assert.match(bill.payload.lines[0].photo,/^data:image\/jpeg;base64,/);assert.equal(billPosts,1);
       await review.getByRole("button",{name:"Close bill verification"}).click();await review.waitFor({state:"detached"});
       await p.getByRole("button",{name:"Import purchase bill",exact:true}).click();await review.waitFor();
       await review.getByRole("button",{name:/CI archive supplier.*CI-ARCHIVE-2/}).click();

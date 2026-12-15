@@ -1,5 +1,6 @@
 import {purchaseInvoicePrompt, readPurchaseOcr, syntheticPurchasePdf, UnreadablePurchaseInvoice, validSyntheticPurchaseOcr} from "./purchase-ocr.ts";
 import {decodePurchaseDocument} from "./purchase-document.ts";
+import {PURCHASE_TEST_PNG} from "./synthetic-purchase-image.ts";
 import {OCR_TEST_PNG,validSyntheticOcr} from "./synthetic-ocr.ts";
 import {visionFallbackParams} from "./vision-fallback.ts";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
@@ -14,7 +15,7 @@ const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || Deno.env.g
 // can fall back to the documented multimodal model on the same credential.
 const GEMINI_MODEL_TEXT = Deno.env.get("GEMINI_MODEL_TEXT") || "gemini-3.5-flash-lite";
 const GEMINI_MODEL_VISION = Deno.env.get("GEMINI_MODEL_VISION") || Deno.env.get("GEMINI_MODEL") || "gemini-3.5-flash-lite";
-const GEMINI_PURCHASE_MODEL = Deno.env.get("GEMINI_PURCHASE_MODEL") || "gemini-3.8-flash";
+const GEMINI_PURCHASE_MODEL = Deno.env.get("GEMINI_PURCHASE_MODEL") || GEMINI_MODEL_VISION;
 const GEMINI_VISION_FALLBACK = "gemini-3.5-flash-lite";
 const GEMINI_TIMEOUT_MS = Number(Deno.env.get("GEMINI_TIMEOUT_MS")) || 20_000;
 // Do not send legacy thinkingBudget to newer Gemini models.
@@ -1367,13 +1368,15 @@ Deno.serve(async (req: Request) => {
           storeId=ctx.storeId;rateKey="provider-test:"+ctx.userId;
         }
         if(!checkRateLimit(rateKey,60000,2))return json({success:false,error:"Please wait before testing again."},429);
-        const request=await req.json().catch(()=>({}));const mode=request.mode==="purchase-pdf"?"purchase-pdf":request.mode==="ocr"?"ocr":"text";
+        const request=await req.json().catch(()=>({}));const mode=["purchase-pdf","purchase-image","ocr"].includes(request.mode)?request.mode:"text";
         const started=Date.now();
         try{
-          if(mode==="purchase-pdf"){
-            const result=await extractPurchaseInvoice(storeId,{mimeType:"application/pdf",base64Data:syntheticPurchasePdf()});
+          if(mode==="purchase-pdf"||mode==="purchase-image"){
+            const result=await extractPurchaseInvoice(storeId,mode==="purchase-pdf"
+              ? {mimeType:"application/pdf",base64Data:syntheticPurchasePdf()}
+              : {mimeType:"image/png",base64Data:PURCHASE_TEST_PNG});
             if(!validSyntheticPurchaseOcr(result))return json({
-              success:false,error:"The provider replied but the printed PDF fields did not match.",elapsedMs:Date.now()-started,
+              success:false,error:"The provider replied but the printed invoice fields did not match.",elapsedMs:Date.now()-started,
               fields:{reference:result.invoiceRef==="UPGRADE-OCR-019",date:result.invoiceDate==="2026-12-11",total:Number(result.total)===100,
                 quantity:Number(result.lines?.[0]?.quantity)===2,rate:Number(result.lines?.[0]?.unitPrice)===50},
             },502);
@@ -1388,7 +1391,7 @@ Deno.serve(async (req: Request) => {
           if(!/^DSMDH_TEST_OK[.!]?$/.test(String(response.text||"").trim()))return json({success:false,error:"Provider replied but the synthetic verification marker did not match.",elapsedMs:Date.now()-started},502);
           return json({success:true,verified:"text",elapsedMs:Date.now()-started});
         }catch(error){
-          if(mode==="purchase-pdf")return purchaseOcrFailure(error);
+          if(mode==="purchase-pdf"||mode==="purchase-image")return purchaseOcrFailure(error);
           return json({success:false,error:"No configured provider completed the requested synthetic test. Check key status, quota and model availability."},503);
         }
       }

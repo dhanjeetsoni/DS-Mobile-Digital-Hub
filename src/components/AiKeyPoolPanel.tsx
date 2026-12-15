@@ -22,7 +22,7 @@ export const AiKeyPoolPanel: React.FC = () => {
   const [savingSlot, setSavingSlot] = useState<number | null>(null);
   const [toast, setToast] = useState("");
   const [testBusy,setTestBusy]=useState(false),[testResult,setTestResult]=useState("");
-  const testProvider=async(mode:"text"|"ocr"|"purchase-pdf"="text")=>{
+  const testProvider=async(mode:"text"|"ocr"|"purchase-pdf"|"purchase-image"="text")=>{
     if(testBusy||!isCloudConfigured||!window.confirm("Run one synthetic provider test? It uses configured quota and only generated test data."))return;
     setTestBusy(true);
     setTestResult("");
@@ -36,7 +36,7 @@ export const AiKeyPoolPanel: React.FC = () => {
       });
       const result=await response.json();
       if(!response.ok||result.success!==true||result.verified!==mode)throw Error(result.error||"Provider test failed");
-      const label=mode==="purchase-pdf"?"Invoice PDF":mode==="ocr"?"OCR label":"AI text";
+      const label=mode==="purchase-pdf"?"Invoice PDF":mode==="purchase-image"?"Invoice photo":mode==="ocr"?"OCR label":"AI text";
       setTestResult(label+" verified against generated test data in "+Math.round(Number(result.elapsedMs))+" ms.");
       await refresh();
     } catch(e) {setTestResult(e instanceof Error?e.message:"AI test unavailable.");}
@@ -162,6 +162,7 @@ export const AiKeyPoolPanel: React.FC = () => {
         <p className="hint">Tests use generated text, a sample label, or a sample supplier PDF.</p>
         <button type="button" className="btn sm" disabled={testBusy||!isCloudConfigured} onClick={()=>void testProvider("text")}>{testBusy?"Testing configured provider…":"Test AI text provider"}</button>{" "}
         <button type="button" className="btn sm" disabled={testBusy||!isCloudConfigured} onClick={()=>void testProvider("ocr")}>Test OCR label</button>{" "}
+        <button type="button" className="btn sm" disabled={testBusy||!isCloudConfigured} onClick={()=>void testProvider("purchase-image")}>Test invoice photo OCR</button>
         <button type="button" className="btn sm" disabled={testBusy||!isCloudConfigured} onClick={()=>void testProvider("purchase-pdf")}>Test invoice PDF OCR</button>
         {testResult&&<p role="status" className="hint">{testResult}</p>}
       </div>

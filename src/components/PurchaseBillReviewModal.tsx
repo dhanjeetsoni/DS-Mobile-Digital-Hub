@@ -125,7 +125,6 @@ export function PurchaseBillReviewModal({connected,storeId,products,purchases,gl
  <label className="field">Read bills on this device<input aria-label="Read supplier PDF on this device" type="file" accept={purchaseFileTypes} multiple onChange={e=>selectFiles(e,"device")}/></label>
  <p className="hint">Reads text and English scans locally. The original is archived privately with your draft.</p>
  <label className="jam-check"><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/> I am authorized to send this invoice to the configured AI provider.</label>
- <label className="field">Read bill files on this device<input aria-label="Read supplier invoice on this device" type="file" accept={purchaseFileTypes} multiple onChange={e=>selectFiles(e,"device")}/></label>
  <div className="jam-field-pair"><label className="field">Send bills to AI<input aria-label="Upload supplier invoice file" type="file" accept={purchaseFileTypes} multiple disabled={!consent} onChange={e=>selectFiles(e,"cloud")}/></label><label className="field">Capture bill photo<input aria-label="Capture purchase bill photo" type="file" capture="environment" accept="image/jpeg,image/png,image/webp" onChange={e=>selectFiles(e,consent?"cloud":"device")}/></label></div>
  <details><summary>Enter bill manually without AI</summary>
  <p className="hint">Save the original in the private cloud archive and enter each item yourself. No OCR request will be made.</p>

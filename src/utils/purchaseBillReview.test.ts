@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {purchasePreflight,blankLine,reviewFromOcr,billReviewIssues,reviewTotal,emptyReview} from "./purchaseBillReview";
+import {purchasePreflight,reconcilePrintedCosts,blankLine,reviewFromOcr,billReviewIssues,reviewTotal,emptyReview} from "./purchaseBillReview";
 import {normalizePurchaseInvoiceDraft,normalizePhotoBox} from "./purchaseInvoiceDraft";
 describe("purchase bill verification",()=>{
  const valid=()=>({...emptyReview(),supplier:"Vendor",invoiceRef:"B-1",invoiceDate:"2026-12-08",billTotal:125.5,payment:"Paid Cash" as const,reviewed:true,lines:[{...blankLine("1"),name:"Cable",category:"Cable",quantity:2,landedCost:62.75,sellingPrice:90,verified:true}]});
@@ -24,4 +24,18 @@ describe("owner posting preflight",()=>{
   const errors=purchasePreflight({...bill,lines:[fresh,fresh]},bill.invoiceDate,[product],[]).join(" ");
   expect(errors).toContain("matching catalog");expect(errors).toContain("repeated new item");expect(errors).toContain("repeated draft line");
  });
+});
+
+it("preserves package units and original prices when net costs reconcile",()=>{
+ const draft=normalizePurchaseInvoiceDraft({
+  invoiceDate:"2026-12-11",total:2994.6,lines:[
+   {name:"1000 ml flask",quantity:3,unit:"PCS",unitPrice:1315,discountPercent:38,lineAmount:2445.90},
+   {name:"500 ml flask",quantity:1,unit:"SET",unitPrice:885,discountPercent:38,lineAmount:548.70},
+  ],
+ });
+ const payload=reviewFromOcr(draft,()=>"row");
+ expect(payload.lines[1]).toMatchObject({printedUnit:"SET",printedRate:885,printedLineAmount:548.7,verified:false});
+ expect(reconcilePrintedCosts(payload)).toEqual([815.3,548.7]);
+ expect(reconcilePrintedCosts({...payload,billTotal:2994.61})).toBeNull();
+ expect(reconcilePrintedCosts({...payload,lines:[{...payload.lines[0],quantity:2},payload.lines[1]]})).toBeNull();
 });

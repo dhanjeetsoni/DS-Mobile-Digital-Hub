@@ -310,7 +310,7 @@ export async function getProductSpecifications(input: {
 export async function scanPurchaseInvoice(image:string):Promise<unknown>{
  if(!AI_GATEWAY_URL)throw Error("Cloud AI is not configured.");
  const headers=await authHeaders();if(!headers.Authorization)throw Error("Sign in before scanning invoices.");
- const response=await fetchWithRetry(AI_GATEWAY_URL+"/ocr-purchase-invoice",{method:"POST",headers,body:JSON.stringify({image})});
+ const response=await fetchWithRetry(AI_GATEWAY_URL+"/ocr-purchase-invoice",{method:"POST",headers,body:JSON.stringify({image}),signal:AbortSignal.timeout(28_000)},{retries:0});
  const data=await response.json().catch(()=>null);
  if(!response.ok||!data?.success||!data.data)throw Error(data?.error||"Purchase scanner unavailable. Enter manually.");
  return data.data;

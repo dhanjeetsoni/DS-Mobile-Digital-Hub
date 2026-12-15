@@ -176,7 +176,18 @@ try{
         batchDrafts.set(b.p_hash,draft);return json(draft);
        }
        if(name==="get_purchase_bill_review")return json(bill);
-       if(name==="save_purchase_bill_review"){billSaves++;if(b.p_id===null){assert.equal(b.p_hash,archiveHash);bill={id:billId,hash:b.p_hash,revision:1,status:"needs_verification",payload:b.p_payload};}else{assert.equal(b.p_expected_revision,bill.revision);bill={...bill,revision:bill.revision+1,payload:b.p_payload};}return json(bill);}
+       if(name==="save_purchase_bill_review"){
+        billSaves++;
+        if(b.p_id===null){
+         assert.equal(b.p_hash,archiveHash);
+         if(bill.hash===b.p_hash)return json(bill);
+         bill={id:billId,hash:b.p_hash,revision:1,status:"needs_verification",payload:b.p_payload};
+        }else{
+         assert.equal(b.p_expected_revision,bill.revision);
+         bill={...bill,revision:bill.revision+1,payload:b.p_payload};
+        }
+        return json(bill);
+       }
        if(name==="post_purchase_bill_review"){assert.equal(b.p_revision,bill.revision);assert.equal(bill.payload.reviewed,true);assert.equal(bill.payload.lines[0].landedCost,50);assert.equal(bill.payload.lines[0].sellingPrice,80);assert.equal(bill.payload.lines[0].verified,true);billPosts++;bill={...bill,status:"posted",purchaseId:"66666666-6666-4666-8666-666666666666"};return json({purchaseId:bill.purchaseId,alreadyPosted:false});}
       }
       // Unimplemented RPCs must fail explicitly; rendered module coverage
@@ -580,49 +591,79 @@ try{
       results.push({platform,role,feature:"Owner creates stock with private cost fields",status:"functional"});
       await p.getByRole("button",{name:"Import purchase bill",exact:true}).click();
       const review=p.getByRole("dialog",{name:"Purchase bill verification"});
-      await review.waitFor();await review.getByRole("button",{name:/CI supplier.*CI-IMPORT-1/}).click();
-      await review.getByText("Verify supplier bill",{exact:true}).waitFor();
-      assert.equal(await review.getByRole("button",{name:"Verify & post purchase"}).isDisabled(),true,"Unverified invoice became postable");
+      const savedBills=()=>review.getByText(/^Saved bills/).click();
+      const openOriginal=()=>review.getByText("Original bill and draft options",{exact:true}).click();
+      const chooseBills=async files=>{
+       await review.getByLabel("Choose bill files",{exact:true}).setInputFiles(files);
+      };
+      await review.waitFor();
+      await savedBills();
+      await review.getByRole("button",{name:/CI supplier.*CI-IMPORT-1/}).click();
+      await review.getByRole("heading",{name:"Bill CI-IMPORT-1",exact:true}).waitFor();
+      const next=review.getByRole("button",{name:"Review & post",exact:true});
+      assert(await next.isDisabled(),"Incomplete invoice became ready to post");
       assert.equal(billPosts,0);
+      assert.equal(await review.getByLabel("Payment status",{exact:true}).count(),0,"Payment should be in the final step");
       if(mobile)await checkMobileLayout(p,"owner-purchase-review",true);
+      await review.getByLabel("Purchase cost per unit (₹)",{exact:true}).fill("50");
+      await review.getByLabel("Selling price (₹)",{exact:true}).fill("80");
+      assert.equal(await next.isEnabled(),true);
+      await review.getByRole("button",{name:"Save draft",exact:true}).click();
+      await review.getByText("Draft saved.",{exact:true}).waitFor();
+      assert.equal(billPosts,0);
+      assert.equal(billSaves,1);
+      assert.equal(bill.payload.lines[0].verified,false,"Saving a draft must leave the item unverified");
+      await next.click();
+      const post=review.getByRole("button",{name:"Post purchase",exact:true});
+      assert(await post.isDisabled(),"Payment and final verification are required");
       await review.getByLabel("Payment status",{exact:true}).selectOption("Paid Cash");
-      await review.getByLabel("Verified landed cost / unit ₹",{exact:true}).fill("50");
-      await review.getByLabel("Selling price ₹",{exact:true}).fill("80");
-      await review.getByLabel("I have verified this item, quantity, purchase and selling prices.").check();
-      await review.getByLabel("I have checked the original bill, all lines, tax allocation, prices and payment.").check();
-      assert.equal(await review.getByRole("button",{name:"Verify & post purchase"}).isEnabled(),true);
-      await review.getByRole("button",{name:"Save verification draft"}).click();
-      await review.getByText("Draft saved. Stock still unchanged.",{exact:true}).waitFor();assert.equal(billPosts,0);assert.equal(billSaves,1);
-      p.once("dialog",d=>d.accept());await review.getByRole("button",{name:"Verify & post purchase"}).click();
-      await review.getByText("Posted purchase",{exact:true}).waitFor();assert.equal(billPosts,1);assert.equal(await review.getByRole("button",{name:"Verify & post purchase"}).isDisabled(),true);
+      assert(await post.isDisabled(),"Final verification is required");
+      await review.getByLabel("I checked the original bill, item quantities, prices, taxes and payment.").check();
+      await review.getByRole("button",{name:"Check items",exact:true}).click();
+      await next.click();
+      assert(await post.isDisabled(),"Returning from review should require fresh confirmation");
+      await review.getByLabel("I checked the original bill, item quantities, prices, taxes and payment.").check();
+      await post.click();
+      await review.getByRole("heading",{name:"Purchase posted",exact:true}).waitFor();
+      assert.equal(billPosts,1);
+      assert.equal(bill.payload.lines[0].verified,true);
+      assert.equal(bill.payload.reviewed,true);
       await p.screenshot({path:"visual-review/platforms/"+platform+"-purchase-review.png",animations:"disabled"});
+      await review.getByRole("button",{name:"Back to bills",exact:true}).click();
       // Actual image input and crop, with mocked OCR and private object API.
       const png=await p.evaluate(()=>{const c=document.createElement("canvas");c.width=120;c.height=120;const x=c.getContext("2d");x.fillStyle="#ffffff";x.fillRect(0,0,120,120);x.fillStyle="#003377";x.fillRect(12,12,48,48);return c.toDataURL("image/png").split(",")[1];});
       archiveBytes=Buffer.from(png,"base64");archiveHash=createHash("sha256").update(archiveBytes).digest("hex");
-      await review.getByLabel(/I am authorized to send this invoice to/).check();
-      await review.getByLabel("Upload supplier invoice file",{exact:true}).setInputFiles({name:"ci-original.png",mimeType:"image/png",buffer:archiveBytes});
+      await chooseBills({name:"ci-original.png",mimeType:"image/png",buffer:archiveBytes});
+      assert.equal(cloudInvoiceScans,0,"Choosing a file must not send it to AI before confirmation");
+      await review.getByRole("button",{name:"Read with AI",exact:true}).click();
+      await openOriginal();
       await review.getByText("Original saved privately in cloud",{exact:true}).waitFor({timeout:30000});
       assert.equal(archiveUploads,1);assert.equal(bill.hash,archiveHash);assert.equal(bill.status,"needs_verification");assert.equal(bill.payload.lines[0].sellingPrice,null);assert.equal(bill.payload.lines[0].landedCost,50);assert.equal(bill.payload.lines[0].verified,false);assert.match(bill.payload.lines[0].photo,/^data:image\/jpeg;base64,/);assert.equal(billPosts,1);
       await review.getByRole("button",{name:"Close bill verification"}).click();await review.waitFor({state:"detached"});
       await p.getByRole("button",{name:"Import purchase bill",exact:true}).click();await review.waitFor();
+      await savedBills();
       await review.getByRole("button",{name:/CI archive supplier.*CI-ARCHIVE-2/}).click();
+      await openOriginal();
       await review.getByText("Original saved privately in cloud",{exact:true}).waitFor({timeout:30000});
-      assert.equal(await review.getByRole("button",{name:"Verify & post purchase"}).isDisabled(),true);
+      assert.equal(await next.isDisabled(),true);
       await review.getByRole("button",{name:"Close bill verification"}).click();await review.waitFor({state:"detached"});
       const pdfPage=await ctx.newPage();
       await pdfPage.setContent("<p>Supplier invoice page one</p><p style='break-before:page'>Invoice lines page two</p>");
       archiveBytes=await pdfPage.pdf();await pdfPage.close();
       archiveHash=createHash("sha256").update(archiveBytes).digest("hex");archiveMime="application/pdf";
       await p.getByRole("button",{name:"Import purchase bill",exact:true}).click();
-      await review.getByLabel(/I am authorized to send this invoice to/).check();
-      await review.getByLabel("Upload supplier invoice file").setInputFiles({name:"supplier.pdf",mimeType:archiveMime,buffer:archiveBytes});
+      await chooseBills({name:"supplier.pdf",mimeType:archiveMime,buffer:archiveBytes});
+      await review.getByRole("button",{name:"Read with AI",exact:true}).click();
+      await openOriginal();
       await review.getByText("Original saved privately in cloud",{exact:true}).waitFor();
       assert.equal(archiveUploads,2);assert.equal(bill.hash,archiveHash);
       assert.equal(bill.payload.invoiceRef,"CI-PDF-3");assert.equal(bill.payload.lines[0].photo,"");
-      assert.equal(billPosts,1);assert.equal(await review.getByRole("button",{name:"Verify & post purchase"}).isDisabled(),true);
+      assert.equal(billPosts,1);assert.equal(await next.isDisabled(),true);
       await review.getByRole("button",{name:"Close bill verification"}).click();
       await p.getByRole("button",{name:"Import purchase bill",exact:true}).click();
+      await savedBills();
       await review.getByRole("button",{name:/CI archive supplier.*CI-PDF-3/}).click();
+      await openOriginal();
       await review.getByText("Original saved privately in cloud",{exact:true}).waitFor();
       const downloadEvent=p.waitForEvent("download");
       await review.getByRole("button",{name:"Download original"}).click();
@@ -632,14 +673,25 @@ try{
       await review.getByRole("button",{name:"Close bill verification"}).click();await review.waitFor({state:"detached"});
       archiveBytes=readFileSync("scripts/fixtures/purchase-digital.pdf");
       archiveHash=createHash("sha256").update(archiveBytes).digest("hex");
+      // Represents an earlier failed scan with the same original. A readable
+      // retry should fill the same row and preserve its confirmed header.
+      bill={id:billId,hash:archiveHash,revision:3,status:"needs_verification",payload:{
+       supplier:"Larkfield Stationers",invoiceRef:"",invoiceDate:"",billTotal:null,payment:"",reviewed:false,
+       lines:[{id:"old-empty",name:"",brand:"",category:"General",quantity:null,printedRate:null,gstPercent:null,
+        landedCost:null,sellingPrice:null,confidentialPrice:null,mrp:null,existingId:"",serialized:false,photo:"",photoVerified:false,verified:false,photoRequired:true}],
+      }};
       await p.getByRole("button",{name:"Import purchase bill",exact:true}).click();
-      await review.getByLabel("Read supplier PDF on this device",{exact:true}).setInputFiles({name:"device-supplier.pdf",mimeType:archiveMime,buffer:archiveBytes});
-      await review.getByText(/PDF read on this device · 6 items found/).waitFor({timeout:30000});
+      await chooseBills({name:"device-supplier.pdf",mimeType:archiveMime,buffer:archiveBytes});
+      await review.getByText("Other ways to import",{exact:true}).click();
+      await review.getByRole("button",{name:"Read on this device",exact:true}).click();
+      await review.getByRole("heading",{name:"6 items",exact:true}).waitFor({timeout:30000});
+      await openOriginal();
+      await review.getByText("Original saved privately in cloud",{exact:true}).waitFor();
       assert.equal(archiveUploads,3);assert.equal(cloudInvoiceScans,2);
-      assert.equal(bill.payload.invoiceRef,"INV-2026-0142");assert.equal(bill.payload.billTotal,17348.36);
+      assert.equal(bill.id,billId);assert.equal(bill.revision,4);assert.equal(bill.payload.invoiceRef,"INV-2026-0142");assert.equal(bill.payload.billTotal,17348.36);
       assert.equal(bill.payload.lines.length,6);assert.equal(bill.payload.lines[0].printedRate,285);
       assert.equal(bill.payload.lines[0].landedCost,null);assert.equal(billPosts,1);
-      assert.equal(await review.getByRole("button",{name:"Verify & post purchase"}).isDisabled(),true);
+      assert.equal(await next.isDisabled(),true);
       await review.getByRole("button",{name:"Close bill verification"}).click();await review.waitFor({state:"detached"});
       const batchFiles=[
        {name:"CI-BATCH-1.pdf",mimeType:"application/pdf",buffer:readFileSync("scripts/fixtures/purchase-scanned.pdf")},
@@ -647,13 +699,13 @@ try{
       ];
       for(const file of batchFiles)batchOriginals.set(createHash("sha256").update(file.buffer).digest("hex"),file);
       await p.getByRole("button",{name:"Import purchase bill",exact:true}).click();
-      await review.getByLabel(/I am authorized to send this invoice to/).check();
-      await review.getByLabel("Upload supplier invoice file").setInputFiles([...batchFiles,batchFiles[0],{name:"invalid-bill.pdf",mimeType:"application/pdf",buffer:Buffer.from("Not a bill")}]);
-      await review.getByText("2 pending bills · 2 originals archived · 0 already posted",{exact:true}).waitFor({timeout:30000});
+      await chooseBills([...batchFiles,batchFiles[0],{name:"invalid-bill.pdf",mimeType:"application/pdf",buffer:Buffer.from("Not a bill")}]);
+      await review.getByRole("button",{name:"Read with AI",exact:true}).click();
+      await review.getByText("2 drafts ready.",{exact:true}).waitFor({timeout:30000});
       await review.getByText(/invalid-bill.pdf/).waitFor();
       assert.equal(batchDrafts.size,2);assert.equal(archiveUploads,5);assert.equal(cloudInvoiceScans,4);
       assert([...batchDrafts.values()].every(draft=>draft.payload.lines.length===2&&draft.payload.lines.every(item=>item.photoRequired&&item.sellingPrice===null)));
-      assert.equal(await review.getByRole("button",{name:"Verify & post purchase"}).isDisabled(),true);
+      assert.equal(await next.isDisabled(),true);
       assert.equal(billPosts,1);
       await review.getByRole("button",{name:"Close bill verification"}).click();
       await review.waitFor({state:"detached"});

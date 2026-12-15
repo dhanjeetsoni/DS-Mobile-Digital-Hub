@@ -710,7 +710,7 @@ export function PurchaseBillReviewModal({ connected, storeId, products, purchase
                 <div><h4>{billName}</h4><p>{payload.supplier} · {items.length} items</p></div>
                 <strong>{payload.billTotal === null ? "Total pending" : inr(payload.billTotal)}</strong>
               </div>
-              <label className="field">Payment status<select value={payload.payment} onChange={event => change({ payment: event.target.value as BillPayment | "" })}>
+              <label className="field">Payment status<select aria-label="Payment status" value={payload.payment} onChange={event => change({ payment: event.target.value as BillPayment | "" })}>
                 <option value="">Choose payment status</option>{BILL_PAYMENTS.map(payment => <option key={payment}>{payment}</option>)}
               </select></label>
               <div className="jam-bill-reconcile"><span>Item total {inr(reviewTotal(payload))}</span><span>Bill total {payload.billTotal === null ? "pending" : inr(payload.billTotal)}</span></div>

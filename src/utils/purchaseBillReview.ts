@@ -4,7 +4,7 @@ import {normalizePhotoBox} from "./purchaseInvoiceDraft";
 import {productKey} from "./glassStock";
 export const BILL_PAYMENTS=["Paid Cash","Paid Online","Purchased on Credit (Udhaar)"] as const;
 export type BillPayment=(typeof BILL_PAYMENTS)[number];
-export type BillReviewLine={id:string;name:string;brand:string;category:string;quantity:number|null;printedRate:number|null;gstPercent:number|null;landedCost:number|null;sellingPrice:number|null;confidentialPrice:number|null;mrp:number|null;existingId:string;serialized:boolean;photo:string;photoVerified:boolean;verified:boolean;photoRequired?:boolean};
+export type BillReviewLine={id:string;name:string;brand:string;category:string;quantity:number|null;printedRate:number|null;printedUnit?:string;printedLineAmount?:number;printedDiscountPercent?:number;gstPercent:number|null;landedCost:number|null;sellingPrice:number|null;confidentialPrice:number|null;mrp:number|null;existingId:string;serialized:boolean;photo:string;photoVerified:boolean;verified:boolean;photoRequired?:boolean};
 export type BillReviewPayload={supplier:string;invoiceRef:string;invoiceDate:string;billTotal:number|null;payment:BillPayment|"";reviewed:boolean;lines:BillReviewLine[]};
 export type BillReviewRecord={id:string;hash:string;revision:number;status:"needs_verification"|"posted";payload:BillReviewPayload;purchaseId?:string|null};
 export type BillReviewSummary={id:string;revision:number;status:BillReviewRecord["status"];supplier:string;invoiceRef:string;invoiceDate:string;total:number|null;lineCount:number;updatedAt:string;purchaseId?:string|null};
@@ -12,7 +12,7 @@ export const blankLine=(id:string):BillReviewLine=>({id,name:"",brand:"",categor
 export const emptyReview=():BillReviewPayload=>({supplier:"",invoiceRef:"",invoiceDate:"",billTotal:null,payment:"",reviewed:false,lines:[]});
 export const serializedCategory=(s:string)=>/^(new mobile|second-hand mobile|mobile phones?|smartphones?|keypad phones?|mobiles?)$/i.test(s.trim());
 export function reviewFromOcr(draft:PurchaseInvoiceDraft,makeId:()=>string):BillReviewPayload{
- return {...emptyReview(),supplier:draft.supplier,invoiceRef:draft.invoiceRef,invoiceDate:draft.invoiceDate,billTotal:draft.total,lines:draft.lines.map(x=>({...blankLine(makeId()),name:x.name,brand:x.brand||"",category:x.category||"General",quantity:Number.isSafeInteger(x.quantity)&&Number(x.quantity)>0?x.quantity:null,printedRate:x.unitPrice,gstPercent:x.gstPercent,serialized:serializedCategory(x.category||"")}))};
+ return {...emptyReview(),supplier:draft.supplier,invoiceRef:draft.invoiceRef,invoiceDate:draft.invoiceDate,billTotal:draft.total,lines:draft.lines.map(x=>({...blankLine(makeId()),name:x.name,brand:x.brand||"",category:x.category||"General",quantity:Number.isSafeInteger(x.quantity)&&Number(x.quantity)>0?x.quantity:null,printedRate:x.unitPrice,printedUnit:x.unit,printedLineAmount:x.lineAmount,printedDiscountPercent:x.discountPercent,gstPercent:x.gstPercent,serialized:serializedCategory(x.category||"")}))};
 }
 const isMoney=(n:unknown):n is number=>typeof n==="number"&&Number.isFinite(n)&&n>=0&&n<=100000000&&Math.abs(n*100-Math.round(n*100))<0.00001;
 type CatalogLine={id:string;name:string;brand:string;category:string;sellingPrice:number;isMobilePhone?:boolean;reviewStatus?:string};
@@ -40,14 +40,26 @@ export function invoiceLineMissingFields(line:BillReviewLine){
  if(line.photo&&!line.photoVerified)fields.push("Photo verification");
  return fields;
 }
-export function printedRatesMatchBill(draft:BillReviewPayload){
- if(typeof draft.billTotal!=="number"||!draft.lines.length)return false;
- let paise=0;
- for(const line of draft.lines){
-  if(!isMoney(line.printedRate)||!Number.isSafeInteger(line.quantity)||Number(line.quantity)<1||Number(line.quantity)>100000)return false;
-  paise+=Number(line.quantity)*Math.round(line.printedRate*100);
- }
- return Number.isSafeInteger(paise)&&paise===Math.round(draft.billTotal*100);
+// Prefill only when the whole invoice reconciles and each candidate is exact
+// to one paise per billing unit. The owner still verifies every line.
+export function reconcilePrintedCosts(draft:BillReviewPayload):number[]|null {
+  if(!isMoney(draft.billTotal)||!draft.lines.length)return null;
+  let fullTotal=0;
+  const costs:number[]=[];
+  for(const line of draft.lines){
+    const count=line.quantity;
+    if(!Number.isSafeInteger(count)||!count||count<1||count>100000||!isMoney(line.printedRate))return null;
+    const beforeDiscount=Math.round(line.printedRate*100)*count;
+    const discount=line.printedDiscountPercent??0;
+    if(!Number.isFinite(discount)||discount<0||discount>100)return null;
+    const expected=Math.round(beforeDiscount*(100-discount)/100);
+    const amount=isMoney(line.printedLineAmount)?Math.round(line.printedLineAmount*100):null;
+    if(amount!==null&&amount!==expected||discount>0&&amount===null)return null;
+    if(expected%count!==0)return null;
+    fullTotal+=expected;
+    costs.push(expected/count/100);
+  }
+  return Number.isSafeInteger(fullTotal)&&fullTotal===Math.round(draft.billTotal*100)?costs:null;
 }
 export function reviewTotal(p:BillReviewPayload){return p.lines.reduce((sum,l)=>sum+(Number.isSafeInteger(l.quantity)&&Number(l.quantity)>0&&isMoney(l.landedCost)?Number(l.quantity)*Math.round(l.landedCost*100):0),0)/100;}
 export function billReviewIssues(p:BillReviewPayload):string[]{

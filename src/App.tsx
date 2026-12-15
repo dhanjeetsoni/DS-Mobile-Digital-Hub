@@ -61,6 +61,7 @@ import { ModelSearchView } from "./components/ModelSearchView";
 import { AiAdviceCard } from "./components/AiAdviceCard";
 import { ProductDetailView } from "./components/ProductDetailView";
 import { CloudAuthPanel } from "./components/CloudAuthPanel";
+import { PersonalSecuritySettings } from "./components/PersonalSecuritySettings";
 import { AiKeyPoolPanel } from "./components/AiKeyPoolPanel";
 import { OfflineCatalogDownload } from "./components/OfflineCatalogDownload";
 import { AppVersionsPanel } from "./components/AppVersionsPanel";
@@ -124,7 +125,8 @@ import { playScanPip, playPaymentChime, playHoldTone } from "./utils/counterAudi
 import { PettyCashExpenseModal } from "./components/PettyCashExpenseModal";
 import { roleAllowedInAndroidShell } from "./services/androidShellRole";
 import { staffSignIn, isAccessWindowExpired, isOutsideDailyWindow, cacheStaffSession, readCachedStaffSession, clearCachedStaffSession } from "./services/staffAuth";
-import { syncPinFromServer, verifyPin, setMyPin, hasPinConfigured, isBiometricEnabled, setBiometricEnabled } from "./services/pinAuth";
+import { androidUnlockScope, androidSessionUnlocked, rememberAndroidUnlock } from "./services/androidUnlockSession";
+import { syncPinFromServer, verifyPin, setMyPin, isBiometricEnabled } from "./services/pinAuth";
 import { biometricCheck, authenticateBiometric, getMyStaffAccessPolicy } from "./services/phase6";
 import { MOBILE_LOCK_SERVICES } from "./utils/mobileLockServices";
 import { supabase, getCurrentProfile, isCloudConfigured } from "./services/supabaseClient";
@@ -455,7 +457,8 @@ export default function App() {
   const [privacyMode, setPrivacyMode] = useState(false);
   // Phase 2: self-service "My PIN" form state (used by owner/manager in
   // Settings, and by anyone via the account menu — see myPinForm usage).
-  const [myPinForm, setMyPinForm] = useState({ current: "", next: "", confirm: "", busy: false, msg: "" });
+  const [personalSecurityOpen, setPersonalSecurityOpen] = useState(false);
+  const [aiKeysOpen, setAiKeysOpen] = useState(false);
   // Phase 7: Product Catalog view mode — "grid" (default, Amazon/Flipkart-
   // style photo-forward cards) or "table" (dense spreadsheet view, opt-in).
   const [productViewMode, setProductViewMode] = useState<"grid" | "table">("grid");
@@ -522,6 +525,13 @@ export default function App() {
   // the VITE_APP_VARIANT="staff"/"owner" code paths below are kept only for
   // anyone still running one of those old, no-longer-built APKs.)
   const APP_VARIANT = (import.meta as any).env?.VITE_APP_VARIANT || "full";
+  const mobileLogin = APP_VARIANT === "mobile" || APP_VARIANT === "staff";
+  const unlockScopeRef = useRef("");
+  const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
+  const unlockGate = () => {
+    if (mobileLogin) rememberAndroidUnlock(unlockScopeRef.current);
+    setGateUnlocked(true);
+  };
   const ANDROID_SHELL_ROLE = (import.meta as any).env?.VITE_APP_ANDROID_ROLE;
   const [gateStage, setGateStage] = useState<"choose" | "ownerAuth" | "staffAuth" | "staffDenied" | "personalPin">(
     APP_VARIANT === "staff" || APP_VARIANT === "mobile" ? "staffAuth" : APP_VARIANT === "owner" ? "ownerAuth" : "choose"
@@ -676,13 +686,10 @@ export default function App() {
             : `Welcome, ${result.profile?.staff_name || staffLoginId}!`,
           "green"
         );
-        // The Supabase session is now persisted to local storage by
-        // supabase-js itself; reloading lets the existing bootstrap effect
-        // (cloud profile load, realtime channel, offline queue flush) pick
-        // it up the normal way instead of duplicating that logic here — the
-        // bootstrap effect already sets ownerMode true for role
-        // owner/manager, so a "manager" (full-access) Android Access Area
-        // login lands straight in the full app, no separate PIN needed.
+        if (mobileLogin && result.profile?.id) {
+          const { data } = await supabase.auth.getSession();
+          rememberAndroidUnlock(androidUnlockScope(result.profile.id, data.session?.access_token));
+        }
         window.location.reload();
         return;
       }
@@ -782,7 +789,7 @@ export default function App() {
       // "personalPin, resuming my own staff session" case, which must NOT
       // silently grant owner mode just because it shares this handler.
       if (wantsOwnerAccessSpecifically || isOwnerOrManager) setOwnerMode(true);
-      setGateUnlocked(true);
+      unlockGate();
       setGatePassInput("");
       setGatePinConfirm("");
       setGatePinError("");
@@ -850,27 +857,8 @@ export default function App() {
     return () => { cancelled = true; };
   }, [gateStage, isOwnerLoginOpen, cloudProfile?.id]);
 
-  // Phase 6: separate availability check for the Settings "My PIN" card's
-  // enable/disable toggle — deliberately independent of the gate-screen
-  // effect above (that one only ever checks when biometric is ALREADY on,
-  // to decide whether to show the unlock button; this one needs to know
-  // whether hardware exists in the first place, to decide whether to offer
-  // turning it on at all).
-  const [settingsBiometricAvailable, setSettingsBiometricAvailable] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    if (cloudProfile?.id) {
-      biometricCheck().then((status) => {
-        if (!cancelled) setSettingsBiometricAvailable(Boolean(status?.isAvailable));
-      });
-    } else {
-      setSettingsBiometricAvailable(false);
-    }
-    return () => { cancelled = true; };
-  }, [cloudProfile?.id]);
-
   const handleBiometricUnlock = async () => {
-    if (!cloudProfile?.id) return;
+    if (!cloudProfile?.id || gateAttempts.lockUntil > Date.now()) return;
     if (navigator.onLine) await syncPinFromServer(cloudProfile.id);
     if (!isBiometricEnabled(cloudProfile.id)) {
       showToast("Please verify your personal PIN again.", "amber");
@@ -878,6 +866,8 @@ export default function App() {
     }
     try {
       await authenticateBiometric(`Unlock as ${cloudProfile.staff_name || cloudProfile.full_name || "yourself"}`);
+      const {data} = await supabase.auth.getSession();
+      if (data.session?.user.id !== cloudProfile.id || !isBiometricEnabled(cloudProfile.id)) return;
       // Success is a hard native OS guarantee (fingerprint/Face match) —
       // exactly the same "unlocked" outcome as a correct typed PIN, so it
       // reuses the identical branch handleGateOwnerSubmit's `correct` path
@@ -885,7 +875,7 @@ export default function App() {
       // unlock the gate.
       persistGateAttempts({ count: 0, lockUntil: 0 });
       if (cloudProfile.role === "owner" || cloudProfile.role === "manager") setOwnerMode(true);
-      setGateUnlocked(true);
+      unlockGate();
       setGatePassInput("");
       setIsOwnerLoginOpen(false);
       if (ownerLoginPurpose === "proMode") {
@@ -1079,6 +1069,7 @@ export default function App() {
     try{await writeScopedSnapshot(base,local);return true;}catch(error){console.warn("Scoped cache unavailable",error);if(scopeMatches(cloudBaseRef.current,base))setCloudStatus("sync-error");return false;}
   };
   const discardCloudView=()=>{
+    if (mobileLogin) rememberAndroidUnlock("");
     // Existing durable recovery is retained. Remove sensitive in-memory
     // state and invalidate all callbacks captured by the revoked session.
     cloudBaseRef.current=null;offlineBootstrapRef.current=false;snapshotReviewRef.current=false;
@@ -1129,39 +1120,67 @@ export default function App() {
 
   // Supabase bootstrap, realtime sync, offline queue replay, and Telegram retry pump.
   useEffect(() => {
+    if (!mobileLogin || !isCloudConfigured) return;
+    const { data } = supabase.auth.onAuthStateChange(event => {
+      if (event === "SIGNED_OUT") rememberAndroidUnlock("");
+    });
+    return () => data.subscription.unsubscribe();
+  }, [mobileLogin]);
+
+  useEffect(() => {
     let active = true;
     let staffStatePoll: number|undefined;
     let staffResume:(()=>void)|undefined;
     let channel: any = null;
     let catalogChannel: any = null;
-    const bootstrap = async () => {
+    let connecting = false;
+    const resolvePinGate = async (profileId: string, accessToken?: string) => {
+      const needsPin = await syncPinFromServer(profileId);
+      if (!active) return;
+      unlockScopeRef.current = mobileLogin ? androidUnlockScope(profileId, accessToken) : "";
+      if (!needsPin || (mobileLogin && androidSessionUnlocked(unlockScopeRef.current))) unlockGate();
+      else setGateStage("personalPin");
+    };
+    const bootstrap = async (reconnecting = false) => {
+      if (connecting) return;
+      connecting = true;
       try {
-        setCloudStatus("connecting");
-        if(isCloudConfigured&&!navigator.onLine){
-          const {data:sessionData}=await supabase.auth.getSession();
-          const sessionUser=sessionData.session?.user;
-          if(sessionUser){
-            const profile=JSON.parse(localStorage.getItem(profileCacheKey(sessionUser.id))||"null");
-            const cached=profile?.store_id?await readScopedSnapshot(sessionUser.id,profile.store_id):null;
-            if(!profile||profile.id!==sessionUser.id||!cached?.base||!cached?.local||cached.storeId!==profile.store_id)throw new Error("Reconnect to verify account and load its offline data");
-            if(!roleAllowedInAndroidShell(ANDROID_SHELL_ROLE,profile.role))throw new Error("Account role does not match this Android app");
-            if(profile.role!=="owner"&&(!profile.access_enabled||isAccessWindowExpired(profile)))throw new Error("Account disabled or expired");
-            if(profile.role==="staff"){
-              const policy=readCachedStaffSession();
-              if(!policy||policy.staffId!==profile.id||isOutsideDailyWindow(policy.dailyStart??null,policy.dailyEnd??null))throw new Error("Reconnect to verify staff policy");
-            }
-            let next=normalizeCloudState(cached.local);
-            const pending=await readSnapshotRecovery(profile.id,profile.store_id);
-            if(pending&&sameState(cached.base,cached.local))next=normalizeCloudState(pending.local);
-            cloudBaseRef.current={state:normalizeCloudState(cached.base),version:Number(cached.version),profileId:profile.id,storeId:profile.store_id};
-            dbRef.current=next;setDb(next);setCloudVersion(Number(cached.version));
-            setCloudUser(sessionUser);setCloudProfile(profile);setOwnerMode(profile.role==="owner"||profile.role==="manager");
-            setGateStage("personalPin");setGateUnlocked(!(await syncPinFromServer(profile.id)));
-            setCloudStatus("offline");setCloudReady(true);offlineBootstrapRef.current=true;return;
-          }
-        }
-        const { data } = await supabase.auth.getUser();
+        if (!reconnecting) setCloudStatus("connecting");
+        const {data: sessionData, error: sessionError} = await supabase.auth.getSession();
+        const session = sessionData.session;
+        const transient = (error: {name?: string; status?: number} | null) =>
+          error?.name === "AuthRetryableFetchError" || Number(error?.status) >= 500;
+        const auth = isCloudConfigured && !navigator.onLine ? null : await supabase.auth.getUser();
         if (!active) return;
+        if (session && (!auth || transient(auth.error)) && !reconnecting) {
+          const profile = JSON.parse(localStorage.getItem(profileCacheKey(session.user.id)) || "null");
+          const cached = profile?.store_id ? await readScopedSnapshot(session.user.id, profile.store_id) : null;
+          if (!profile || profile.id !== session.user.id || !cached?.base || !cached?.local || cached.storeId !== profile.store_id) throw Error("Reconnect to verify the account and load offline data.");
+          if (!roleAllowedInAndroidShell(ANDROID_SHELL_ROLE, profile.role)) throw Error("Account role does not match this Android app.");
+          if (profile.role !== "owner" && (!profile.access_enabled || isAccessWindowExpired(profile))) throw Error("Account disabled or expired.");
+          if (profile.role === "staff") {
+            const policy = readCachedStaffSession();
+            if (!policy || policy.staffId !== profile.id || isOutsideDailyWindow(policy.dailyStart ?? null, policy.dailyEnd ?? null)) throw Error("Reconnect to verify staff access.");
+          }
+          let next = normalizeCloudState(cached.local);
+          const pending = await readSnapshotRecovery(profile.id, profile.store_id);
+          if (pending && sameState(cached.base, cached.local)) next = normalizeCloudState(pending.local);
+          if (!active) return;
+          cloudBaseRef.current = {state:normalizeCloudState(cached.base),version:Number(cached.version),profileId:profile.id,storeId:profile.store_id};
+          dbRef.current=next;setDb(next);setCloudVersion(Number(cached.version));
+          setCloudUser(session.user);setCloudProfile(profile);setOwnerMode(profile.role==="owner"||profile.role==="manager");
+          await resolvePinGate(profile.id, session.access_token);
+          setCloudStatus("offline");setCloudReady(true);offlineBootstrapRef.current=true;return;
+        }
+        if (transient(auth?.error ?? sessionError)) throw Error("Could not reconnect to the account.");
+        const data = auth?.data ?? { user: null };
+        if (reconnecting && (!data.user || data.user.id !== cloudBaseRef.current?.profileId)) {
+          discardCloudView();
+          setGateUnlocked(false);setGateStage(gateBackStage);setOwnerMode(false);
+          setCloudUser(null);setCloudProfile(null);setCloudStatus("offline");
+          offlineBootstrapRef.current=false;
+          return;
+        }
         setCloudUser(data.user ?? null);
         if (!data.user && !localStorage.getItem("dsmdh_cloud_identity_seen")) {
           try {
@@ -1175,7 +1194,8 @@ export default function App() {
             console.warn("Local cache bootstrap failed", error);
           }
         }
-        const profile = await getCurrentProfile();
+        const profile = data.user ? await getCurrentProfile(data.user.id) : null;
+        if (!active) return;
         if(profile&&!roleAllowedInAndroidShell(ANDROID_SHELL_ROLE,profile.role)){
           clearCachedStaffSession();await supabase.auth.signOut({scope:"local"}).catch(()=>{});
           setCloudUser(null);setCloudProfile(null);setOwnerMode(false);setGateUnlocked(false);setGateStage("staffAuth");setStaffLoginError("Account role does not match this Android app.");setCloudStatus("offline");setCloudReady(true);return;
@@ -1248,17 +1268,7 @@ export default function App() {
               visibilityFrom: profile.visibility_from,
             });
             setOwnerMode(false);
-            // Phase 2: staff now get the same per-person PIN lock as
-            // owner/manager, instead of always being waved straight in on a
-            // resumed session. If this staff member has never set a PIN,
-            // behaviour is unchanged (straight in) — the PIN is opt-in for
-            // everyone, same as it always was for the owner.
-            const staffPin = await syncPinFromServer(profile.id);
-            if (!staffPin) {
-              setGateUnlocked(true);
-            } else {
-              setGateStage("personalPin");
-            }
+
           }
         }
         if (!profile?.store_id) { setCloudStatus("offline"); setCloudReady(true); return; }
@@ -1287,31 +1297,11 @@ export default function App() {
           if (clientId) setLiveCatalogByClientId(prev => ({ ...prev, [clientId]: entry }));
           else if (sku) setLiveCatalogBySku(prev => ({ ...prev, [sku]: entry }));
         });
+        if (!reconnecting) await resolvePinGate(profile.id, session?.access_token);
+        if (!active) return;
+        offlineBootstrapRef.current=false;
         setCloudStatus(initialSnapshotClean?"online":"sync-error");
         setCloudReady(true);
-        // 2026-09-05 fix: a valid cloud session (real owner Cloud Sign In,
-        // or a "manager" full-access Login ID/Password from the Android
-        // Access Area) used to still hit the Owner Device PIN screen on
-        // every single app relaunch, with no way to skip it — "baar baar
-        // login" even though the account was already authenticated.
-        // Now: if this person has never set a personal PIN, a valid
-        // owner/manager cloud session skips the PIN screen and opens
-        // straight into the app, same relaunch behaviour as any other app.
-        // Setting a PIN is opt-in, not mandatory.
-        //
-        // Phase 2 update (2026-09-06): this used to check the single shared
-        // db.settings.ownerPasscode. Replaced with a real per-person PIN
-        // (profiles.pin_hash/pin_salt via pinAuth.ts) so owner, manager, and
-        // every staff member each have their own PIN instead of one shared
-        // device passcode — see PROJECT_PLAN.md Phase 2.
-        if (profile.role === "owner" || profile.role === "manager") {
-          const pin = await syncPinFromServer(profile.id);
-          if (!pin) {
-            setGateUnlocked(true);
-          } else {
-            setGateStage("personalPin");
-          }
-        }
         if (profile.role !== "staff") {
           channel = supabase.channel(`store-state-${profile.store_id}`).on('postgres_changes', { event: '*', schema: 'public', table: 'store_state', filter: `store_id=eq.${profile.store_id}` }, (payload: any) => {
             const row = payload.new;
@@ -1339,13 +1329,21 @@ export default function App() {
 
         }
         await flushOfflineQueue();
-      } catch (e) { console.warn("Cloud bootstrap failed", e); setGateUnlocked(false);setOwnerMode(false);setCloudStatus("error"); setCloudReady(true); }
+      } catch (e) {
+        if (!active) return;
+        console.warn("Cloud bootstrap failed", e);
+        if (!reconnecting) { setGateUnlocked(false);setOwnerMode(false);setCloudStatus("error");setCloudReady(true); }
+      } finally {
+        connecting=false;
+      }
     };
-    bootstrap();
-    const reconnect=async()=>{if(offlineBootstrapRef.current){const base=cloudBaseRef.current;if(!base||await cacheCloudSnapshot(base,dbRef.current))window.location.reload();else showToast("Local recovery cache unavailable; reconnect reload paused to protect unsynced records.","red");}};
+    void bootstrap();
+    const reconnect=()=>{if(offlineBootstrapRef.current&&navigator.onLine&&!document.hidden)void bootstrap(true);};
     window.addEventListener("online",reconnect);
-    return () => { window.removeEventListener("online",reconnect); active = false; if(staffStatePoll!==undefined)window.clearInterval(staffStatePoll); if(staffResume){window.removeEventListener("online",staffResume);document.removeEventListener("visibilitychange",staffResume);} if (channel) supabase.removeChannel(channel); if (catalogChannel) supabase.removeChannel(catalogChannel); };
-  }, []);
+    window.addEventListener("focus",reconnect);
+    document.addEventListener("visibilitychange",reconnect);
+    return () => { window.removeEventListener("online",reconnect); window.removeEventListener("focus",reconnect); document.removeEventListener("visibilitychange",reconnect); active = false; if(staffStatePoll!==undefined)window.clearInterval(staffStatePoll); if(staffResume){window.removeEventListener("online",staffResume);document.removeEventListener("visibilitychange",staffResume);} if (channel) supabase.removeChannel(channel); if (catalogChannel) supabase.removeChannel(catalogChannel); };
+  }, [bootstrapAttempt]);
 
   // Realtime is an invalidation signal, not an ordering guarantee. Always
   // re-read scoped authoritative stock after a change, on resume and periodically.
@@ -5268,83 +5266,9 @@ export default function App() {
                     placeholder="e.g. storename@upi"
                   />
                 </div>
-                <div className="field full">
-                  <label>My PIN (personal, this account only)</label>
-                  <div className="card" style={{ padding: 12, display: "grid", gap: 8 }}>
-                    <span className="hint" style={{ margin: 0 }}>Individual 4-digit device PIN • works offline.</span>
-                    {!cloudProfile?.id ? (
-                      <span className="hint" style={{ margin: 0, color: "#f59e0b" }}>Pehle Cloud Sign In karein PIN set karne ke liye.</span>
-                    ) : (
-                      <form
-                        onSubmit={async (e) => {
-                          e.preventDefault();
-                          if (myPinForm.next !== myPinForm.confirm) {
-                            setMyPinForm((f) => ({ ...f, msg: "Naya PIN dono jagah same hona chahiye." }));
-                            return;
-                          }
-                          setMyPinForm((f) => ({ ...f, busy: true, msg: "" }));
-                          const result = await setMyPin(cloudProfile.id, myPinForm.next, myPinForm.current || undefined);
-                          if (!result.ok) {
-                            setMyPinForm((f) => ({ ...f, busy: false, msg: result.message }));
-                            return;
-                          }
-                          setMyPinForm({ current: "", next: "", confirm: "", busy: false, msg: "PIN set ho gaya." });
-                          showToast("PIN updated.", "green");
-                        }}
-                        style={{ display: "grid", gap: 8, gridTemplateColumns: "repeat(3, 1fr)", alignItems: "end" }}
-                      >
-                        <div className="field" style={{ margin: 0 }}>
-                          <label style={{ fontSize: 12 }}>Current PIN {!hasPinConfigured(cloudProfile.id) && "(pehli baar khali chhodo)"}</label>
-                          <input type="password" inputMode="numeric" maxLength={4} value={myPinForm.current} onChange={(e) => setMyPinForm((f) => ({ ...f, current: e.target.value }))} />
-                        </div>
-                        <div className="field" style={{ margin: 0 }}>
-                          <label style={{ fontSize: 12 }}>New PIN</label>
-                          <input type="password" inputMode="numeric" maxLength={4} value={myPinForm.next} onChange={(e) => setMyPinForm((f) => ({ ...f, next: e.target.value }))} />
-                        </div>
-                        <div className="field" style={{ margin: 0 }}>
-                          <label style={{ fontSize: 12 }}>Confirm New PIN</label>
-                          <input type="password" inputMode="numeric" maxLength={4} value={myPinForm.confirm} onChange={(e) => setMyPinForm((f) => ({ ...f, confirm: e.target.value }))} />
-                        </div>
-                        <div style={{ gridColumn: "1 / -1" }}>
-                          <button type="submit" className="btn primary sm" disabled={myPinForm.busy || myPinForm.next.length !== 4}>
-                            {myPinForm.busy ? <Loader2 size={14} className="spin" /> : <Lock size={14} />} Save PIN
-                          </button>
-                          {myPinForm.msg && <span className="hint" style={{ marginLeft: 10 }}>{myPinForm.msg}</span>}
-                        </div>
-                      </form>
-                    )}
-                    {cloudProfile?.id && hasPinConfigured(cloudProfile.id) && settingsBiometricAvailable && (
-                      <label style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 4, fontWeight: 600, fontSize: 13 }}>
-                        <input
-                          type="checkbox"
-                          checked={isBiometricEnabled(cloudProfile.id)}
-                          onChange={async (e) => {
-                            const enabling = e.target.checked;
-                            if (enabling) {
-                              // Require one successful native prompt before
-                              // turning this on — never trust the OS-level
-                              // "hardware available" check alone as proof
-                              // the person can actually authenticate (no
-                              // finger enrolled, sensor faulty, etc).
-                              try {
-                                await authenticateBiometric("Enable fingerprint/Face unlock for DS Mobile & Digital Hub");
-                              } catch {
-                                showToast("Fingerprint verify nahi ho paya — enable nahi kiya.", "red");
-                                return;
-                              }
-                            }
-                            setBiometricEnabled(cloudProfile.id, enabling);
-                            showToast(enabling ? "Fingerprint/Face unlock is device ke liye ON kar diya." : "Fingerprint/Face unlock OFF kar diya.", "green");
-                            // Force a re-render so the checkbox reflects the
-                            // just-written localStorage value immediately.
-                            setMyPinForm((f) => ({ ...f }));
-                          }}
-                        />
-                        <Fingerprint size={14} /> Fingerprint / Face se bhi unlock karne do (is device par)
-                      </label>
-                    )}
-                  </div>
-                </div>
+                {cloudProfile?.id && <div className="field full">
+                  <button type="button" className="btn" onClick={() => setPersonalSecurityOpen(true)}><Fingerprint size={16} /> Sign-in &amp; PIN</button>
+                </div>}
                 <div className="field full" style={{ background: "var(--paper)", padding: "14px", borderRadius: "10px", border: "1px solid var(--border)" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
                     <div>
@@ -5610,6 +5534,28 @@ export default function App() {
     }
   };
 
+  if (!cloudReady && (mobileLogin && isCloudConfigured || gateUnlocked && cloudUser)) {
+    return (
+      <div className="gate-screen">
+        <div className="gate-auth-card" role="status">
+          <div className="gate-auth-head">
+            <div className="warn-badge"><Loader2 size={22} className="spin" /></div>
+            <div><h3>Opening Jai Ambey…</h3></div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+  if (mobileLogin && cloudStatus === "error" && !gateUnlocked) {
+    return (
+      <div className="gate-screen"><div className="gate-auth-card">
+        <p role="alert">Could not restore the shop session. Check your connection and try again.</p>
+        <button className="btn primary" type="button" onClick={() => {setCloudReady(false);setBootstrapAttempt(n=>n+1);}}>Retry</button>
+        <button className="btn" type="button" onClick={async()=>{rememberAndroidUnlock("");await supabase.auth.signOut({scope:"local"});window.location.reload();}}>Sign out</button>
+      </div></div>
+    );
+  }
+
   if (!gateUnlocked) {
     const devotionalLogin=gateStage==="staffAuth"&&(APP_VARIANT==="mobile"||APP_VARIANT==="staff");
     const locked = gateAttempts.lockUntil > Date.now();
@@ -5709,6 +5655,7 @@ export default function App() {
               <button
                 className="gate-back-link"
                 onClick={async () => {
+                  rememberAndroidUnlock("");
                   clearCachedStaffSession();
                   await supabase.auth.signOut().catch(() => {});
                   setCloudUser(null);
@@ -5845,37 +5792,6 @@ export default function App() {
           </div>
         )}
         {showCloudAuth && <CloudAuthPanel userEmail={cloudUser?.email} onClose={()=>setShowCloudAuth(false)} onChanged={async()=>window.location.reload()} />}
-      </div>
-    );
-  }
-
-  // Phase 2: on a fresh login (new device, or right after reinstall), the
-  // gate can unlock (no PIN configured yet) slightly before the cloud data
-  // has actually finished loading — without this, a person could briefly
-  // see what looks like an empty store instead of their real stock/
-  // invoices. Block on that gap explicitly rather than flashing emptiness.
-  //
-  // (Independently built twice this session — this version kept for its
-  // gate-screen/gate-auth-card styling, consistent with the rest of the
-  // gate UI; functionally identical either way, since by this point in the
-  // render `gateUnlocked` is already guaranteed true — the `if
-  // (!gateUnlocked)` block above already returned otherwise. `cloudReady`
-  // is confirmed set `true` in every bootstrap exit path — success,
-  // offline/no store_id, staff-denied, and the catch-all error handler —
-  // so this can never hang forever, and gating on `cloudUser` means a
-  // local-only/offline device that never touches the cloud never sees it.)
-  if (cloudUser && !cloudReady) {
-    return (
-      <div className="gate-screen">
-        <div className="gate-auth-card">
-          <div className="gate-auth-head">
-            <div className="warn-badge"><Loader2 size={22} className="spin" /></div>
-            <div>
-              <h3>Restoring your data…</h3>
-              <p>Aapka stock, invoices aur customers cloud se load ho rahe hain</p>
-            </div>
-          </div>
-        </div>
       </div>
     );
   }
@@ -6055,6 +5971,9 @@ export default function App() {
 
           <button type="button" className="btn sm ds-mobile-tools-toggle" aria-expanded={mobileToolsOpen} aria-controls="ds-mobile-tools ds-mobile-quick-rail" onClick={()=>setMobileToolsOpen(v=>!v)}>{mobileToolsOpen?"Close tools":"Tools"}</button>
           <div className="top-actions" id="ds-mobile-tools">
+            {mobileLogin && cloudProfile?.id && <button type="button" className="btn sm" onClick={() => {setPersonalSecurityOpen(true);setMobileToolsOpen(false);}}><Fingerprint size={16} /> Fingerprint &amp; PIN</button>}
+            {mobileLogin && cloudProfile?.id && ownerMode && !isStaffIdentity && <button type="button" className="btn sm" onClick={() => {setAiKeysOpen(true);setMobileToolsOpen(false);}}>AI key slots</button>}
+
             {isMobileStaffFixedNavActive&&staffAllowedSections?.includes("staffAttendance")&&<button type="button" className="btn sm" onClick={()=>navigateRetail("staffAttendance")}>Attendance</button>}
             {canOpenBills&&<button className="btn sm ds-always-top" type="button" onClick={()=>setBillRegisterOpen(true)}>Bills</button>}
             {cloudProfile?.store_id && cloudProfile?.id && <button className="btn sm ds-always-top" type="button" onClick={()=>setBillStatusOpen(true)}>Bills &amp; Sync</button>}
@@ -7154,6 +7073,19 @@ export default function App() {
         cloudBaseRef.current=null;
         window.location.reload();
       }} />}
+
+      {personalSecurityOpen && cloudProfile?.id && <div className="modal-backdrop" onClick={() => setPersonalSecurityOpen(false)}>
+        <section className="modal" role="dialog" aria-modal="true" aria-label="Fingerprint & PIN" onClick={event => event.stopPropagation()}>
+          <div className="modal-head"><h3>Fingerprint &amp; PIN</h3><button type="button" aria-label="Close" onClick={() => setPersonalSecurityOpen(false)}>&times;</button></div>
+          <div className="modal-body"><PersonalSecuritySettings key={cloudProfile.id} profileId={cloudProfile.id} android={mobileLogin} /></div>
+        </section>
+      </div>}
+      {aiKeysOpen && cloudProfile?.id && ownerMode && !isStaffIdentity && <div className="modal-backdrop" onClick={() => setAiKeysOpen(false)}>
+        <section className="modal" role="dialog" aria-modal="true" aria-label="AI key slots" onClick={event => event.stopPropagation()}>
+          <div className="modal-head"><h3>AI key slots</h3><button type="button" aria-label="Close" onClick={() => setAiKeysOpen(false)}>&times;</button></div>
+          <div className="modal-body"><AiKeyPoolPanel /></div>
+        </section>
+      </div>}
 
       {/* Quick Add Custom Service Modal */}
       {isQuickServiceOpen && (

@@ -11,7 +11,7 @@ const results=[];
 const navSource=readFileSync("src/components/Sidebar.tsx","utf8");
 const modules=[...navSource.matchAll(/\{\s*key:\s*"([^"]+)",\s*label:\s*"([^"]+)"/g)].map(m=>m[1]);
 mkdirSync("visual-review/platforms",{recursive:true});
-const token=role=>["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",Buffer.from(JSON.stringify({sub:ids[role],aud:"authenticated",role:"authenticated",exp:Math.floor(Date.now()/1000)+3600})).toString("base64url"),"ci-only-signature"].join(".");
+const token=role=>["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",Buffer.from(JSON.stringify({sub:ids[role],aud:"authenticated",role:"authenticated",session_id:"qa-session-"+role,exp:Math.floor(Date.now()/1000)+3600})).toString("base64url"),"ci-only-signature"].join(".");
 const user=role=>({id:ids[role],aud:"authenticated",role:"authenticated",email:role+"@staff.dsmdh.internal",app_metadata:{provider:"email",providers:["email"]},user_metadata:{},created_at:"2026-01-01T00:00:00Z"});
 const profile=(role,enabled=true)=>({id:ids[role],email:user(role).email,full_name:"CI "+role,staff_name:"CI "+role,staff_login_id:role,store_id:shop,role,access_enabled:enabled,access_mode:"no_restriction",access_expires_at:null,access_granted_at:null,visibility_from:null,force_logout_at:null});
 const policy={policy:{allowed_sections:["sell","products","photoFinder","lowstock","salesToday","billHistory","staffAttendance"],daily_start:null,daily_end:null}};
@@ -97,6 +97,7 @@ try{
       if(name==="read_counter_bill_status")return json(counterBillFixture(role,req.postDataJSON(),shop));
       if(name==="get_my_staff_access_policy")return json(policy);
       if(name==="read_staff_work_records")return json({leave:[],payroll:[]});
+      if(name==="get_gemini_key_status"&&role==="manager")return json(Array.from({length:10},(_,index)=>({slot:index+1,has_key:index===0,status:index===0?"active":"unset",provider:"gemini"})));
       if(name==="get_own_pin_status")return json({hasPin,revision:hasPin?"fixture-r1":"fixture-r0",lockedUntil:null});
       if(name==="change_my_pin"){const b=req.postDataJSON();if(role!=="manager"||b?.p_new_pin!=="5826"||hasPin)return json({ok:false});hasPin=true;return json({ok:true,revision:"fixture-r1"});}
       if(name==="verify_own_pin")return json({ok:req.postDataJSON()?.p_pin==="5826",revision:"fixture-r1"});
@@ -270,6 +271,37 @@ try{
      await p.locator("#app").waitFor({timeout:30000});
      assert.equal(signInCount,2);
      assert.equal(await p.locator("#staff-gate-password").count(),0);
+     if(mobile&&shell==="mobile"){
+      hasPin=true;
+      await p.reload();
+      await p.locator("#app").waitFor({timeout:30000});
+      await p.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+      assert.equal(await p.locator("#staff-gate-password,.gate-pass-input").count(),0);
+      await p.getByRole("button",{name:"Tools",exact:true}).click();
+      await p.getByRole("button",{name:"Fingerprint & PIN",exact:true}).click();
+      const security=p.getByRole("dialog",{name:"Fingerprint & PIN"});
+      await security.getByRole("button",{name:"Enable fingerprint unlock",exact:true}).waitFor();
+      await security.getByRole("button",{name:"Close",exact:true}).click();
+      if(role==="manager"){
+       await p.getByRole("button",{name:"Tools",exact:true}).click();
+       await p.getByRole("button",{name:"AI key slots",exact:true}).click();
+       const keys=p.getByRole("dialog",{name:"AI key slots"});
+       await keys.getByText(/Slot 10/i).first().waitFor();
+       await keys.getByRole("button",{name:"Close",exact:true}).click();
+      }
+      const reopened=await ctx.newPage();
+      try{
+       await reopened.goto(url);
+       await reopened.getByText("Enter your PIN to continue",{exact:false}).waitFor();
+       assert.equal(await reopened.locator("#staff-gate-password").count(),0);
+       const pin=reopened.locator(".gate-pass-input");
+       await pin.fill("5826");
+       await reopened.getByRole("button",{name:"Unlock",exact:true}).click();
+       await reopened.locator("#app").waitFor({timeout:30000});
+      }finally{await reopened.close();}
+      hasPin=false;
+      results.push({platform,role,feature:"personal unlock survives open Android window only",status:"functional"});
+     }
      await checkCounterBillStatus(p,role);
      results.push({platform,role,feature:"counter-bill-delivery-and-sync-status",status:"functional"});
      await p.getByRole("button",{name:"Bills",exact:true}).click();

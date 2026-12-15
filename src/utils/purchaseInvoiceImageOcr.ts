@@ -10,10 +10,9 @@ export async function createInvoiceImageReader() {
     workerPath:address(workerPath),corePath:address(corePath),langPath:new URL(".",address(language)).href,
     workerBlobURL:false, cacheMethod:"none",
   });
-  try {await worker.setParameters({tessedit_pageseg_mode:PSM.SINGLE_BLOCK});}
-  catch (error) {await worker.terminate();throw error;}
   return {
     async read(canvas:HTMLCanvasElement):Promise<InvoiceWord[]> {
+      await worker.setParameters({tessedit_pageseg_mode:PSM.SINGLE_BLOCK});
       const {data}=await worker.recognize(canvas,{}, {blocks:true,text:false});
       return (data.blocks||[]).flatMap(block=>block.paragraphs.flatMap(p=>p.lines.flatMap(l=>l.words.flatMap(w=>{
         const {x0,x1,y0,y1}=w.bbox;

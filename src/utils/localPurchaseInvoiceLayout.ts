@@ -9,7 +9,7 @@ function invoiceRows(words: InvoiceWord[], scanned:boolean): InvoiceWord[][] {
     const center = word.top + word.height/2;
     const current = rows.at(-1);
     const tolerance = current ? Math.min(current.height, word.height)*0.55 : 0;
-    if (current && Math.abs(current.top-center) <= (scanned ? Math.max(0.0105,tolerance) : tolerance)) current.words.push(word);
+    if (current && Math.abs(current.top-center) <= (scanned ? Math.max(0.0058,tolerance) : tolerance)) current.words.push(word);
     else rows.push({top:center,height:word.height,words:[word]});
   }
   return rows.map(row => row.words.sort((a,b) => a.left-b.left));
@@ -29,13 +29,14 @@ function cells(row: InvoiceWord[]): InvoiceWord[] {
 
 const plain = (s:string) => s.normalize("NFKC").trim().replace(/[\u200b-\u200f\u202a-\u202e]/g, "");
 const label = (s:string) => plain(s).toLowerCase().replace(/[.:#]/g, "").replace(/\s+/g, " ");
-const desc = /^(?:item(?: name| description| details)?|description(?: of goods)?|product(?: name| description)?|particulars|goods\/services)$/;
+const desc = /^(?:item(?: name| description| details)?|description(?: of goo(?:ds)?)?|product(?: name| description)?|particulars|goods\/services)$/;
+const unitPattern = /^(pcs?|pieces?|nos?|units?|sets?|doz(?:en)?|packets?|packs?|boxes?|pairs?|rolls?|kg|g|m|l)$/i;
 const qty = /^(?:qty|quantity)(?: \(?(?:pcs|nos|units)\)?)?$/;
 const rate = /^(?:rate|unit (?:price|rate|cost)|price\s*\/\s*unit|price per unit)(?: \(?(?:₹|inr|rs)\)?)?$/;
 const totalLabel = /^(?:grand total|total due|invoice total|invoice value|amount (?:due|payable)|net (?:amount|payable)|total)\b(?:\s*\(?(?:inr|₹|rs\.?|rounded)\)?)?(?:\s*[:=]\s*|\s+)?/i;
 
 function printedNumber(value:string, ocrCurrency=false): number | null {
-  let clean = plain(value).replace(/^(?:₹|INR\b|Rs\.?\s*)\s*/i, "");
+  let clean = plain(value).replace(/^[|\[\]{}]+|[|\[\]{}]+$/g,"").trim().replace(/^(?:₹|INR\b|Rs\.?\s*)\s*/i, "");
   // OCR sometimes reads the printed rupee sign as a nonnumeric glyph. Only
   // accept that correction for two-place money on an Indian invoice.
   if (ocrCurrency && /\.\d{2}$/.test(clean)) clean=clean.replace(/^[=¥€$%"“]\s*(?=\d)/," ").trim();
@@ -50,39 +51,61 @@ function dateFrom(value:string): string {
     const [,isoYear,isoMonth,isoDay,day,month,year] = numeric;
     return `${isoYear||year}-${(isoMonth||month).padStart(2,"0")}-${(isoDay||day).padStart(2,"0")}`;
   }
-  const written = value.match(/\b(\d{1,2})[\s-]+([A-Za-z]{3,9})[\s,-]+(\d{4})\b/);
+  const written = value.match(/\b(\d{1,2})[\s/-]+([A-Za-z]{3,9})[\s,/-]+(\d{4}|\d{2})\b/);
   if (!written) return "";
   const month = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ").indexOf(written[2].slice(0,3).toLowerCase())+1;
-  return month ? `${written[3]}-${String(month).padStart(2,"0")}-${written[1].padStart(2,"0")}` : "";
+  const year=written[3].length===2?"20"+written[3]:written[3];
+  return month ? `${year}-${String(month).padStart(2,"0")}-${written[1].padStart(2,"0")}` : "";
 }
 
-type Header = {description:InvoiceWord; quantity:InvoiceWord; rate:InvoiceWord; amount?:InvoiceWord; next:number};
-function tableHeader(columns: InvoiceWord[]): Header | null {
-  const description=columns.find(c => desc.test(label(c.text)));
-  const quantity=columns.find(c => qty.test(label(c.text)));
-  const unitRate=columns.find(c => rate.test(label(c.text)));
-  if (!description || !quantity || !unitRate || description.left >= quantity.left || quantity.left >= unitRate.left) return null;
-  const next=columns[columns.indexOf(description)+1].left;
-  return {description,quantity,rate:unitRate,next,amount:columns.find(c=>c.left>unitRate.left&&/^(?:amount|line total|total amount|taxable value)$/.test(label(c.text)))};
+type Header = {description:InvoiceWord; quantity:InvoiceWord; rate:InvoiceWord; amount?:InvoiceWord; discount?:InvoiceWord};
+function tableHeader(columns: InvoiceWord[], scanned:boolean): Header | null {
+  const description=columns.find(c=>desc.test(label(c.text))||(scanned&&/^des[a-z]{2,10}\s+of(?:\s+goo[a-z]*)?$/i.test(label(c.text))));
+  const quantity=columns.find(c=>qty.test(label(c.text)));
+  // Some invoices put an empty tax-inclusive Rate before the actual Rate.
+  const unitRate=columns.filter(c=>rate.test(label(c.text))&&c.left>(quantity?.left??1)).at(-1);
+  if(!quantity||!unitRate||description&&description.left>=quantity.left)return null;
+  const probableTable=scanned&&columns.some(c=>/\b(?:amount|per|disc)\b/i.test(c.text)&&c.left>unitRate.left);
+  if(!description&&!probableTable)return null;
+  const itemColumn=description??{left:0.08,right:quantity.left-0.03,top:quantity.top,height:quantity.height,text:""};
+  const afterRate=columns.filter(c=>c.left>unitRate.left);
+  return {
+    description:itemColumn,quantity,rate:unitRate,
+    amount:afterRate.find(c=>/^(?:amount|line total|total amount|taxable value)$/.test(label(c.text))),
+    discount:afterRate.find(c=>/^(?:disc(?:ount)?\s*%?)$/.test(label(c.text))),
+  };
 }
 
-function itemFrom(columns:InvoiceWord[], header:Header, scanned:boolean, ocrCurrency:boolean):DraftLine | null {
-  const candidates = columns.flatMap(c=>{
-    const value=printedNumber(c.text.replace(/\s+(?:pcs|nos|pieces|units?)\.?$/i,""),ocrCurrency);
-    return value===null ? [] : [{...c,value}];
+function itemFrom(words:InvoiceWord[],columns:InvoiceWord[],header:Header,scanned:boolean,ocrCurrency:boolean):DraftLine|null {
+  const candidates = [...words,...columns].flatMap(c=>{
+    const numberText=c.text.replace(/^[|“"\[\]{}+—–_-]+|[|”"!\[\]{}]+$/g,"").replace(/\s*%$/,"").trim().replace(/^(\d[\d,]*)[,.]?\s+(\d{2})$/,"$1.$2");
+    const suffix=numberText.match(/(?:^|[^a-z])([0-9]{1,5})\s*(pcs|set|doz|packet)$/i);
+    if(suffix)return [{...c,value:Number(suffix[1]),unit:suffix[2].toUpperCase(),percent:false}];
+    const tokens=numberText.match(/^(\d[\d,.]*)(?:\s*([A-Za-z]+))?$/);
+    if(tokens?.[2]&&!unitPattern.test(tokens[2]))return [];
+    const value=printedNumber(tokens?.[1]??numberText,ocrCurrency);
+    return value===null?[]:[{...c,value,unit:tokens?.[2]?.toUpperCase(),percent:c.text.endsWith("%")}];
   });
-  const nearest = (column:InvoiceWord) => candidates.reduce<typeof candidates[number] | undefined>((best,current) => {
-    const delta = Math.min(Math.abs(current.right-column.right),Math.abs(current.left-column.left));
-    const bestDelta = best ? Math.min(Math.abs(best.right-column.right),Math.abs(best.left-column.left)) : Infinity;
-    return delta < bestDelta && delta < 0.035 ? current : best;
+  const nearest=(column:InvoiceWord|undefined,tolerance=0.043)=>column&&candidates.reduce<typeof candidates[number]|undefined>((best,candidate)=>{
+    const distance=(part:InvoiceWord)=>Math.min(Math.abs(part.right-column.right),Math.abs(part.left-column.left));
+    const delta=distance(candidate);
+    return delta<tolerance&&(!best||delta<distance(best)||delta===distance(best)&&candidate.unit)?candidate:best;
   },undefined);
-  const quantity=nearest(header.quantity), unit=nearest(header.rate), amount=header.amount&&nearest(header.amount);
-  if (!quantity && !unit && !amount) return null;
-  const name=columns.filter(c=>c.left>=header.description.left-0.021 && c.left<header.next-0.016).map(c=>c.text).join(" ").trim();
-  if (!/[\p{L}]/u.test(name)) return null;
-  const count=quantity && quantity!==unit && quantity!==amount && quantity.value>0 && Number.isInteger(quantity.value) ? quantity.value : null;
-  const checkedRate=!scanned || (count!==null && unit && amount && unit!==amount && Math.abs(count*unit.value-amount.value)<=0.02);
-  return {name,quantity:count,unitPrice:checkedRate?unit?.value??null:null,gstPercent:null};
+  const qty=nearest(header.quantity),unitRate=nearest(header.rate),amount=nearest(header.amount,0.081),discount=nearest(header.discount,0.035);
+  if(!qty&&!unitRate&&!amount)return null;
+  let name=words.filter(c=>c.left>=header.description.left-(scanned?0.11:0.027)&&c.left<header.quantity.left-0.035)
+    .filter(c=>!/^[^\p{L}\p{N}]+$/u.test(c.text)&&!(c.right<header.description.left-0.06&&/^\d{1,2}$/.test(c.text))&&!(c.text.startsWith("—")&&/\d+\s*(?:pcs|set|doz|packet)$/i.test(c.text)))
+    .map(c=>c.text).join(" ").replace(/^[^\p{L}\p{N}]+|[|_\-–—]+$/gu,"").replace(/\s+(?:[|_—-]+\s*)+$/u,"").trim();
+  if(!name)name=columns.find(c=>c.left>=header.description.left-0.027&&c.left<header.quantity.left-0.035)?.text.trim()||"";
+  if(!/\p{L}{2}/u.test(name))return null;
+  const separate=(a:InvoiceWord|undefined,b:InvoiceWord|undefined)=>!a||!b||Math.abs(a.left-b.left)>0.02;
+  const count=qty&&!qty.percent&&separate(qty,unitRate)&&separate(qty,amount)&&qty.value>0&&Number.isInteger(qty.value)?qty.value:null;
+  const unit=qty?.unit||words.find(c=>qty&&c.left>=qty.right-0.005&&c.left<=qty.right+0.035&&unitPattern.test(c.text))?.text.toUpperCase();
+  const lineAmount=amount&&!amount.percent&&separate(amount,unitRate)&&separate(amount,qty)?amount.value:undefined;
+  const discountPercent=discount&&discount.value<=100&&separate(discount,qty)&&separate(discount,unitRate)&&separate(discount,amount)?discount.value:undefined;
+  const consistent=count!==null&&unitRate&&lineAmount!==undefined&&Math.abs(count*unitRate.value*(100-(discountPercent??0))/100-lineAmount)<=0.02;
+  const unitPrice=unitRate&&!unitRate.percent&&separate(unitRate,qty)&&separate(unitRate,amount)&&(!scanned||consistent)?unitRate.value:null;
+  return {name,quantity:count,unitPrice,gstPercent:null,unit,lineAmount,discountPercent};
 }
 
 export function parseLocalPurchaseInvoice(pages:{words:InvoiceWord[];scanned:boolean}[]):PurchaseInvoiceDraft {
@@ -108,23 +131,26 @@ export function parseLocalPurchaseInvoice(pages:{words:InvoiceWord[];scanned:boo
           if (/^(?=[A-Z0-9/.-]*\d)[A-Z0-9][A-Z0-9/.-]{1,78}$/i.test(value)) {invoiceRef=value;break;}
         }
       }
-      const printedDate=text.match(/\b(?:invoice|bill)\s*date\s*[:\-]?\s*(.*)$/i);
+      const printedDate=text.match(/\b(?:(?:invoice|bill)\s+date|dated|daled)\s*[:\-]?\s*(.*)$/i);
       if (!invoiceDate && printedDate) invoiceDate=dateFrom(printedDate[1]);
 
-      const detected=tableHeader(columns);
-      if (detected) { header=detected;continue; }
+      const nextRow=rows[index+1];
+      const headSpansRows=scanned&&nextRow?.length&&Math.abs(nextRow[0].top-row[0].top)<0.022&&columns.some(c=>qty.test(label(c.text)));
+      const detected=(headSpansRows?tableHeader([...columns,...cells(nextRow)],true):null)||tableHeader(columns,scanned);
+      if(detected){header=detected;continue;}
       const lastIndex=columns.findIndex(c=>totalLabel.test(c.text) && !/^total\s+(?:gst|tax|quantity|qty|items)\b/i.test(c.text));
       if (lastIndex>=0) {
         const name=columns[lastIndex].text;
         const rank=/^total\b(?!\s+due)/i.test(name)?1:2;
-        const value=printedNumber(name.replace(totalLabel,""),ocrCurrency) ?? printedNumber(columns[lastIndex+1]?.text||"",ocrCurrency);
+        const value=printedNumber(name.replace(totalLabel,""),ocrCurrency) ?? printedNumber(columns[lastIndex+1]?.text||"",ocrCurrency) ??
+          (lastIndex===0 ? printedNumber(columns.at(-1)?.text||"",ocrCurrency):null);
         if (value!==null && rank>=totalRank) {total=value;totalRank=rank;}
         header=null;
         continue;
       }
       if (/^(?:sub\s*total|taxable value|(?:[csiu]gst|gst at)\b)/i.test(first)) { header=null;continue; }
       if (lines.length>=100) continue;
-      const line=header&&itemFrom(columns,header,scanned,ocrCurrency);
+      const line=header&&itemFrom(row,columns,header,scanned,ocrCurrency);
       if (line) lines.push(line);
     }
   }

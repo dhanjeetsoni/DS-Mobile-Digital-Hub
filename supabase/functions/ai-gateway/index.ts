@@ -14,6 +14,7 @@ const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || Deno.env.g
 // can fall back to the documented multimodal model on the same credential.
 const GEMINI_MODEL_TEXT = Deno.env.get("GEMINI_MODEL_TEXT") || "gemini-3.5-flash-lite";
 const GEMINI_MODEL_VISION = Deno.env.get("GEMINI_MODEL_VISION") || Deno.env.get("GEMINI_MODEL") || "gemini-3.5-flash-lite";
+const GEMINI_PURCHASE_MODEL = Deno.env.get("GEMINI_PURCHASE_MODEL") || "gemini-3.8-flash";
 const GEMINI_VISION_FALLBACK = "gemini-3.5-flash-lite";
 const GEMINI_TIMEOUT_MS = Number(Deno.env.get("GEMINI_TIMEOUT_MS")) || 20_000;
 // Do not send legacy thinkingBudget to newer Gemini models.
@@ -540,6 +541,7 @@ async function runWithGeminiFailover<T>(storeId: string | null, fn: (ai: GoogleG
         return result;
       } catch (err) {
         lastError = err;
+        if (err instanceof UnreadablePurchaseInvoice) continue;
         const failure = classifyGeminiFailure(err);
         if (!failure) throw err;
         if (failure === "unavailable") {
@@ -550,29 +552,61 @@ async function runWithGeminiFailover<T>(storeId: string | null, fn: (ai: GoogleG
           `AI key (store=${poolId}, slot=${entry.slot}, provider=${entry.provider}) failed (${failure}) — ` +
             (failure === "invalid" ? "marking invalid, removing from rotation." : "cooling down, rotating to next key.")
         );
-        void markKeyResult(storeId, entry.slot, false, err?.message || (err instanceof GeminiTimeoutError ? "Timed out" : String(err)), failure === "invalid" ? "invalid" : "exhausted");
+        void markKeyResult(storeId, entry.slot, false, err instanceof Error ? err.message : String(err), failure === "invalid" ? "invalid" : "exhausted");
       }
     }
   }
   throw lastError || new Error("All AI API keys exhausted or on cooldown.");
 }
 
+const invoiceText = {type:Type.STRING,nullable:true};
+const invoiceNumber = {type:Type.NUMBER,nullable:true};
+const purchaseInvoiceSchema = {
+  type:Type.OBJECT,
+  properties:{
+    supplier:invoiceText,invoiceRef:invoiceText,invoiceDate:invoiceText,total:invoiceNumber,
+    lines:{type:Type.ARRAY,items:{type:Type.OBJECT,properties:{
+      name:invoiceText,quantity:invoiceNumber,unit:invoiceText,unitPrice:invoiceNumber,
+      lineAmount:invoiceNumber,discountPercent:invoiceNumber,gstPercent:invoiceNumber,
+      brand:invoiceText,category:invoiceText,
+      photoBox:{type:Type.OBJECT,nullable:true,properties:{
+        x:invoiceNumber,y:invoiceNumber,width:invoiceNumber,height:invoiceNumber,
+      }},
+    }}},
+  },
+};
+
 async function extractPurchaseInvoice(storeId:string|null, document:{mimeType:string;base64Data:string}) {
-  const result = await runWithGeminiFailover(storeId, ai => ai.models.generateContent({
-    model: GEMINI_MODEL_VISION,
-    contents: {parts: [
-      {inlineData:{data:document.base64Data, mimeType:document.mimeType}},
-      {text:purchaseInvoicePrompt},
-    ]},
-    config: {...FAST_MODE_CONFIG, responseMimeType:"application/json"},
-  }), document.mimeType === "application/pdf");
-  return readPurchaseOcr(result.text);
+  return await runWithGeminiFailover(storeId, async ai => {
+    const params = {
+      model:GEMINI_PURCHASE_MODEL,
+      contents:{parts:[
+        {inlineData:{data:document.base64Data,mimeType:document.mimeType}},
+        {text:purchaseInvoicePrompt},
+      ]},
+      config:{responseMimeType:"application/json"},
+    };
+    const promptResult=await ai.models.generateContent(params);
+    const raw=readPurchaseOcr(promptResult.text);
+    if(raw.lines?.some((line:{name?:string;quantity?:number;unitPrice?:number})=>line?.name&&typeof line.quantity==="number"&&typeof line.unitPrice==="number"))return raw;
+    try {
+      const structured=await ai.models.generateContent({...params,config:{...params.config,responseSchema:purchaseInvoiceSchema}});
+      const draft=readPurchaseOcr(structured.text);
+      if(Array.isArray(draft.lines)&&draft.lines.length>(raw.lines?.length??0))return draft;
+    }catch{/* A partial draft remains usable for owner review. */}
+    return raw;
+  }, document.mimeType === "application/pdf");
 }
 
 function purchaseOcrFailure(error:unknown) {
   if (error instanceof NoCompatibleAiProvider) return json({success:false,error:error.message},503);
   if (error instanceof UnreadablePurchaseInvoice) return json({success:false,error:error.message+" Enter the draft manually."},422);
-  return json({success:false,error:"The invoice AI provider is unavailable. Check the shop's AI provider status or enter the draft manually."},503);
+  const failure=classifyGeminiFailure(error);
+  if(failure==="quota") return json({success:false,error:"Invoice AI reached its quota or took too long. Try again after cooldown."},503);
+  if(failure==="invalid") return json({success:false,error:"The invoice provider rejected its credentials. Check the AI key slots."},503);
+  const status=Number((error as {status?:number;code?:number})?.status ?? (error as {code?:number})?.code);
+  console.warn("Purchase invoice provider failed", Number.isFinite(status)?status:"no provider status");
+  return json({success:false,error:"The invoice AI provider is temporarily unavailable. Try again or read on this device."},503);
 }
 
 async function requireUserAndStore(req: Request): Promise<{userId:string;storeId:string|null}|null>{
@@ -1317,14 +1351,19 @@ Deno.serve(async (req: Request) => {
         if(route==="provider-self-test-system"){
           const cronSecret=Deno.env.get("CRON_SECRET")||"",provided=req.headers.get("x-cron-secret")||"";
           if(!cronSecret||provided!==cronSecret||!supabaseAdmin)return json({success:false,error:"Access denied."},403);
-          const {data:owners,error}=await supabaseAdmin.from("profiles").select("store_id").eq("role","owner").not("store_id","is",null).limit(2);
-          if(error||owners?.length!==1||!owners[0].store_id)return json({success:false,error:"System probe needs exactly one owner shop."},409);
-          storeId=owners[0].store_id;rateKey="provider-system-test:"+storeId;
+          const {data:keys,error}=await supabaseAdmin.from("gemini_api_keys").select("store_id")
+            .eq("provider","gemini").not("api_key","is",null).neq("status","invalid");
+          const stores=[...new Set((keys??[]).map(key=>String(key.store_id)))];
+          if(error||stores.length!==1)return json({success:false,error:"System probe needs exactly one configured Gemini shop."},409);
+          const {data:owner,error:ownerError}=await supabaseAdmin.from("profiles").select("store_id")
+            .eq("role","owner").eq("store_id",stores[0]).limit(1).maybeSingle();
+          if(ownerError||!owner)return json({success:false,error:"Configured shop has no owner."},409);
+          storeId=stores[0];rateKey="provider-system-test:"+storeId;
         }else{
           const ctx=await requireUserAndStore(req);
           if(!ctx)return json({success:false,error:"Authentication required."},401);
           const {data:profile,error}=await supabaseAdmin!.from("profiles").select("role,store_id").eq("id",ctx.userId).maybeSingle();
-          if(error||profile?.role!=="owner"||profile.store_id!==ctx.storeId)return json({success:false,error:"Owner access required."},403);
+          if(error||!profile||!["owner","manager"].includes(profile.role)||profile.store_id!==ctx.storeId)return json({success:false,error:"Owner access required."},403);
           storeId=ctx.storeId;rateKey="provider-test:"+ctx.userId;
         }
         if(!checkRateLimit(rateKey,60000,2))return json({success:false,error:"Please wait before testing again."},429);
@@ -1333,7 +1372,11 @@ Deno.serve(async (req: Request) => {
         try{
           if(mode==="purchase-pdf"){
             const result=await extractPurchaseInvoice(storeId,{mimeType:"application/pdf",base64Data:syntheticPurchasePdf()});
-            if(!validSyntheticPurchaseOcr(result))return json({success:false,error:"The provider replied but the printed PDF fields did not match.",elapsedMs:Date.now()-started},502);
+            if(!validSyntheticPurchaseOcr(result))return json({
+              success:false,error:"The provider replied but the printed PDF fields did not match.",elapsedMs:Date.now()-started,
+              fields:{reference:result.invoiceRef==="UPGRADE-OCR-019",date:result.invoiceDate==="2026-12-11",total:Number(result.total)===100,
+                quantity:Number(result.lines?.[0]?.quantity)===2,rate:Number(result.lines?.[0]?.unitPrice)===50},
+            },502);
             return json({success:true,verified:mode,elapsedMs:Date.now()-started});
           }
           if(mode==="ocr"){

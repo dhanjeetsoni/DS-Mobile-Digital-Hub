@@ -338,16 +338,16 @@ export async function setStaffAccessConfig(profileId: string, input: {
 // plugin is never registered, a call simply fails at the Tauri IPC layer
 // — which biometricCheck()'s catch below already turns into a clean
 // "not available" instead of an uncaught error.
-import { checkStatus, authenticate } from "@tauri-apps/plugin-biometric";
+import { checkStatus, authenticate, BiometryType, type Status } from "@tauri-apps/plugin-biometric";
 
-export async function biometricCheck() {
+export async function biometricCheck(): Promise<Status> {
   try {
     return await checkStatus();
   } catch {
-    return { isAvailable: false, biometryType: 0 };
+    return { isAvailable: false, biometryType: BiometryType.None };
   }
 }
 
 export async function authenticateBiometric(reason = "Unlock DS Mobile & Digital Hub") {
-  await authenticate(reason, { allowDeviceCredential: true });
+  await authenticate(reason, { allowDeviceCredential: false });
 }

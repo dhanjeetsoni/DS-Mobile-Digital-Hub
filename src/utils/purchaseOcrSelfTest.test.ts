@@ -9,13 +9,13 @@ describe("live purchase PDF diagnostic fixture",()=>{
     const text=atob(fixture);
     const xref=Number(text.match(/startxref\n(\d+)[\s\S]*%%EOF/)?.[1]);
     expect(text.slice(xref,xref+4)).toBe("xref");
-    expect(text).toContain("Invoice reference: UPGRADE-OCR-019");
-    expect(text).toContain("USB Cable | Quantity 2 | Unit price INR 50.00");
+    expect(text).toContain("Invoice No. UPGRADE-OCR-019");
+    expect(text).toContain("USB Cable | 2 | PCS | 50.00 | 100.00");
     expect(text).toContain("Invoice total: INR 100.00");
   });
 
   it("requires the exact reference, amount, quantity and rate from the provider",()=>{
-    const data={invoiceRef:"UPGRADE-OCR-019",total:100,lines:[{name:"USB Cable",quantity:2,unitPrice:50}]};
+    const data={invoiceRef:"UPGRADE-OCR-019",invoiceDate:"2026-12-11",total:100,lines:[{name:"USB Cable",quantity:2,unitPrice:50}]};
     expect(validSyntheticPurchaseOcr(readPurchaseOcr(JSON.stringify(data)))).toBe(true);
     expect(validSyntheticPurchaseOcr({...data,total:101})).toBe(false);
     expect(validSyntheticPurchaseOcr({...data,lines:[{name:"USB Cable",quantity:1,unitPrice:100}]})).toBe(false);

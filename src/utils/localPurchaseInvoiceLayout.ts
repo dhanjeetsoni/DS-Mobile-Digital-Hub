@@ -3,13 +3,13 @@ import {normalizePurchaseInvoiceDraft, type DraftLine, type PurchaseInvoiceDraft
 export type InvoiceWord = {text:string; left:number; right:number; top:number; height:number};
 type Row = {top:number; height:number; words:InvoiceWord[]};
 
-function invoiceRows(words: InvoiceWord[], scanned:boolean): InvoiceWord[][] {
+function invoiceRows(words: InvoiceWord[], scanned:boolean, photograph:boolean): InvoiceWord[][] {
   const rows: Row[] = [];
   for (const word of words.slice().sort((a,b) => a.top+a.height/2-b.top-b.height/2)) {
     const center = word.top + word.height/2;
     const current = rows.at(-1);
     const tolerance = current ? Math.min(current.height, word.height)*0.55 : 0;
-    if (current && Math.abs(current.top-center) <= (scanned ? Math.max(0.0058,tolerance) : tolerance)) current.words.push(word);
+    if (current && Math.abs(current.top-center) <= (scanned ? Math.max(photograph?0.0058:0.0105,tolerance) : tolerance)) current.words.push(word);
     else rows.push({top:center,height:word.height,words:[word]});
   }
   return rows.map(row => row.words.sort((a,b) => a.left-b.left));
@@ -108,12 +108,12 @@ function itemFrom(words:InvoiceWord[],columns:InvoiceWord[],header:Header,scanne
   return {name,quantity:count,unitPrice,gstPercent:null,unit,lineAmount,discountPercent};
 }
 
-export function parseLocalPurchaseInvoice(pages:{words:InvoiceWord[];scanned:boolean}[]):PurchaseInvoiceDraft {
+export function parseLocalPurchaseInvoice(pages:{words:InvoiceWord[];scanned:boolean;photograph?:boolean}[]):PurchaseInvoiceDraft {
   let supplier="", invoiceRef="", invoiceDate="", total:number|null=null, totalRank=0;
   const lines:DraftLine[]=[];
-  for (const {words,scanned} of pages) {
+  for (const {words,scanned,photograph=false} of pages) {
     let header:Header|null=null;
-    const rows=invoiceRows(words,scanned);
+    const rows=invoiceRows(words,scanned,photograph);
     const printed=words.map(w=>w.text).join(" ");
     const ocrCurrency=scanned && /₹|\b(?:GSTIN|[CSIU]?GST|INR|paisa|India)\b/i.test(printed) && !/\b(?:USD|EUR|JPY|GBP|CNY)\b/i.test(printed);
     for (const [index,row] of rows.entries()) {
@@ -135,7 +135,7 @@ export function parseLocalPurchaseInvoice(pages:{words:InvoiceWord[];scanned:boo
       if (!invoiceDate && printedDate) invoiceDate=dateFrom(printedDate[1]);
 
       const nextRow=rows[index+1];
-      const headSpansRows=scanned&&nextRow?.length&&Math.abs(nextRow[0].top-row[0].top)<0.022&&columns.some(c=>qty.test(label(c.text)));
+      const headSpansRows=photograph&&nextRow?.length&&Math.abs(nextRow[0].top-row[0].top)<0.022&&columns.some(c=>qty.test(label(c.text)));
       const detected=(headSpansRows?tableHeader([...columns,...cells(nextRow)],true):null)||tableHeader(columns,scanned);
       if(detected){header=detected;continue;}
       const lastIndex=columns.findIndex(c=>totalLabel.test(c.text) && !/^total\s+(?:gst|tax|quantity|qty|items)\b/i.test(c.text));

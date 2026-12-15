@@ -21,9 +21,9 @@ export async function readPurchaseInvoiceDraft(file:Blob, original:{data:string;
       device=await readPurchasePdfOnDevice(file);
     }else{
       const [{readInvoiceImageWords},{parseLocalPurchaseInvoice}]=await Promise.all([import("./deviceInvoiceImage"),import("./localPurchaseInvoiceLayout")]);
-      device=parseLocalPurchaseInvoice([{words:await readInvoiceImageWords(file),scanned:true}]);
+      device=parseLocalPurchaseInvoice([{words:await readInvoiceImageWords(file),scanned:true,photograph:true}]);
       if(!device.lines.length){
-        const alternate=parseLocalPurchaseInvoice([{words:await readInvoiceImageWords(file,"detail"),scanned:true}]);
+        const alternate=parseLocalPurchaseInvoice([{words:await readInvoiceImageWords(file,"detail"),scanned:true,photograph:true}]);
         if(score(alternate)>score(device)||!hasFields(device))device={
           ...alternate,invoiceRef:alternate.invoiceRef||device.invoiceRef,
           invoiceDate:alternate.invoiceDate||device.invoiceDate,total:alternate.total??device.total,

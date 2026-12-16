@@ -1,13 +1,13 @@
 import {createInvoiceImageReader} from "./purchaseInvoiceImageOcr";
 
-export async function readInvoiceImageWords(blob:Blob, layout:"block"|"detail"="block"){
+export async function readInvoiceImageWords(blob:Blob, layout:"block"|"detail"|"sparse"="block"){
   const image=await createImageBitmap(blob);
   const canvas=document.createElement("canvas");
   let reader:Awaited<ReturnType<typeof createInvoiceImageReader>>|undefined;
   try {
     // Recover small print when a phone photo includes a large surrounding
     // area. The full image remains available for the first OCR pass.
-    const detail=layout==="detail";
+    const detail=layout!=="block";
     const x=detail?Math.round(image.width*0.055):0;
     const y=detail?Math.round(image.height*0.12):0;
     const width=image.width-2*x;
@@ -40,7 +40,7 @@ export async function readInvoiceImageWords(blob:Blob, layout:"block"|"detail"="
       ctx.putImageData(pixels,0,0);
     }
     reader=await createInvoiceImageReader();
-    return await reader.read(canvas);
+    return await reader.read(canvas,layout==="sparse");
   } finally {
     await reader?.close().catch(()=>{});
     image.close();canvas.width=0;canvas.height=0;

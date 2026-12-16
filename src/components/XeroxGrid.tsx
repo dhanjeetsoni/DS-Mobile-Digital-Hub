@@ -13,6 +13,7 @@ interface XeroxGridProps {
   onUpdate: () => void;
   toast: (msg: string, kind?: string) => void;
   ownerMode: boolean;
+  onSalesReport?: () => void;
   scope?:string;
 }
 
@@ -35,7 +36,7 @@ export const DEFAULT_CYBERCAFE_SERVICES: CybercafeService[] = [
   { id: "money-20", serviceType: "Money Transfer Fee", rate: 20, label: "Money Transfer (₹20)", icon: "💸", color: "var(--green)" },
 ];
 
-export const XeroxGrid: React.FC<XeroxGridProps> = ({ db, onUpdate, toast, ownerMode,scope="" }) => {
+export const XeroxGrid: React.FC<XeroxGridProps> = ({ db, onUpdate, toast, ownerMode,onSalesReport,scope="" }) => {
   const [copiesCount, setCopiesCount] = useState<number>(1);
   const favorites=useScopedFavorites(scope,"services");
   const [favoritesOnly,setFavoritesOnly]=useState(false);
@@ -214,7 +215,8 @@ export const XeroxGrid: React.FC<XeroxGridProps> = ({ db, onUpdate, toast, owner
       <div className="section">
         <div className="section-head">
           <h2>1-Tap Cyber Cafe &amp; Xerox Counter</h2>
-          <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", alignItems: "center" }}>
+            {ownerMode && onSalesReport && <button className="btn sm" onClick={onSalesReport}><TrendingUp size={13}/> Sales reports</button>}
             {ownerMode ? (
               <button className="btn sm" onClick={openRateEditor}>
                 <SettingsIcon size={13} /> Manage Rates &amp; Products

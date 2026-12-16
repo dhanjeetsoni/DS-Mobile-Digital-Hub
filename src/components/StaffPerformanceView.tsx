@@ -1,22 +1,17 @@
 import React, { useEffect, useState } from "react";
 import { TrendingUp, RefreshCw } from "lucide-react";
 import { getStaffPerformance, StaffPerformanceRow } from "../services/repository";
+import { todayStr } from "../utils/fifoEngine";
+import { periodFor } from "../utils/businessPeriod";
 
 interface StaffPerformanceViewProps {
   showToast: (msg: string, color?: string) => void;
 }
 
-function todayStr(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-function firstOfMonthStr(): string {
-  const d = new Date();
-  return new Date(d.getFullYear(), d.getMonth(), 1).toISOString().slice(0, 10);
-}
-
 export const StaffPerformanceView: React.FC<StaffPerformanceViewProps> = ({ showToast }) => {
-  const [startDate, setStartDate] = useState(firstOfMonthStr());
-  const [endDate, setEndDate] = useState(todayStr());
+  const [{ from, to }] = useState(() => periodFor("month", todayStr()));
+  const [startDate, setStartDate] = useState(from);
+  const [endDate, setEndDate] = useState(to);
   const [rows, setRows] = useState<StaffPerformanceRow[]>([]);
   const [loading, setLoading] = useState(true);
 

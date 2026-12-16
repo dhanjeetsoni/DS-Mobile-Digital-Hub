@@ -1,3 +1,4 @@
+import type { BarcodeCatalogProduct } from "../../supabase/functions/_shared/stockBarcode";
 import { supabase, SUPABASE_URL } from "../services/supabaseClient";
 import { fetchWithRetry } from "./fetchWithRetry";
 
@@ -18,6 +19,16 @@ async function authHeaders(): Promise<Record<string, string>> {
   const { data } = await supabase.auth.getSession();
   const token = data?.session?.access_token;
   return { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) };
+}
+
+export async function lookupStockBarcode(barcode: string, signal: AbortSignal): Promise<BarcodeCatalogProduct | null> {
+  if (!AI_GATEWAY_URL) throw new Error("Online barcode lookup is unavailable.");
+  const result = await fetch(AI_GATEWAY_URL+"/lookup-stock-barcode", {
+    method:"POST", headers:await authHeaders(), body:JSON.stringify({barcode}), signal,
+  });
+  const body = await result.json().catch(()=>null);
+  if (!result.ok || !body?.success) throw new Error(body?.error || "Online barcode lookup is unavailable.");
+  return body.data ?? null;
 }
 
 export interface OcrPhoneResult {
@@ -47,6 +58,7 @@ export interface OcrAccessoryResult {
   category: string;
   compatibleModels: string[];
   notes?: string;
+  printedMrp?: number;
   // Step 3.4b: min (or exact, if no range) screen size in inches.
   screenSizeInches?: number;
   // Step 3.4b: only present/non-zero when the pack covers a genuine RANGE
@@ -116,13 +128,14 @@ export async function lookupScreenSizeRange(modelNames: string[]): Promise<Scree
 // FULL list of compatible phone models printed on it. Used to auto-fill the
 // "Add New Product" form so one photo -> one catalog item with many models,
 // instead of the staff typing every model by hand.
-export async function processAccessoryOcr(imageDataUrl: string): Promise<OcrAccessoryResult> {
+export async function processAccessoryOcr(imageDataUrl: string, signal?: AbortSignal): Promise<OcrAccessoryResult> {
   if (!AI_GATEWAY_URL) throw new Error("AI unavailable — cloud not configured.");
   const res = await fetchWithRetry(`${AI_GATEWAY_URL}/ocr-accessory`, {
     method: "POST",
     headers: await authHeaders(),
     body: JSON.stringify({ image: imageDataUrl }),
-  });
+    signal,
+  }, signal ? {retries:0} : undefined);
 
   if (res.ok) {
     const json = await res.json();
@@ -133,6 +146,7 @@ export async function processAccessoryOcr(imageDataUrl: string): Promise<OcrAcce
         category: json.data.category || "Accessories",
         compatibleModels: Array.isArray(json.data.compatibleModels) ? json.data.compatibleModels : [],
         notes: json.data.notes || "",
+        printedMrp: typeof json.data.printedMrp === "number" && Number.isFinite(json.data.printedMrp) && json.data.printedMrp > 0 ? json.data.printedMrp : undefined,
         screenSizeInches: Number(json.data.screenSizeInches) || 0,
         screenSizeMaxInches: Number(json.data.screenSizeMaxInches) || 0,
       };

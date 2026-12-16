@@ -11,8 +11,8 @@ export async function createInvoiceImageReader() {
     workerBlobURL:false, cacheMethod:"none",
   });
   return {
-    async read(canvas:HTMLCanvasElement):Promise<InvoiceWord[]> {
-      await worker.setParameters({tessedit_pageseg_mode:PSM.SINGLE_BLOCK});
+    async read(canvas:HTMLCanvasElement, sparse=false):Promise<InvoiceWord[]> {
+      await worker.setParameters({tessedit_pageseg_mode:sparse?PSM.SPARSE_TEXT:PSM.SINGLE_BLOCK});
       const {data}=await worker.recognize(canvas,{}, {blocks:true,text:false});
       return (data.blocks||[]).flatMap(block=>block.paragraphs.flatMap(p=>p.lines.flatMap(l=>l.words.flatMap(w=>{
         const {x0,x1,y0,y1}=w.bbox;

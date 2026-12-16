@@ -1,9 +1,12 @@
+import {readAndroidCounterDraft,saveAndroidCounterDraft,type AndroidCounterDraft} from "./services/androidCounterDraft";
+import {dismissAndroidPopup} from "./utils/androidBack";
+import {sameStockBarcode} from "../supabase/functions/_shared/stockBarcode";
 import {exceedsKhataLimit,openKhataInvoices} from "./utils/khataAllocation";
 import {BillRegister} from "./components/BillRegister";
 import {BillPhotoPicker,SaleBillPhotos} from "./components/BillPhotos";
 import {discardStagedBillPhotos,readPendingBillPhotos,stageBillPhotos,wakeBillPhotos,type BillPhotoDraft} from "./services/saleBillPhotos";
 import {estimateToCart} from "./utils/estimateToCart";
-import React, { useState, useEffect, useRef, useMemo } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef, useMemo } from "react";
 import {
   Database,
   Product,
@@ -26,7 +29,8 @@ import { recentCounterProducts } from "./utils/quickCounter";
 import {favoriteRows} from "./utils/scopedFavorites";
 import {useScopedFavorites} from "./hooks/useScopedFavorites";
 import {takeRepairPart} from "./utils/repairPart";
-import {appendRepairStatus,REPAIR_STAGES,REPAIR_PAYMENT_METHODS,repairMoneyValid,repairPaymentMethodValid,repairDeliveryError,completeRepairDelivery,editRepairEstimate} from "./utils/repairProgress";
+import {appendRepairStatus,REPAIR_STAGES,REPAIR_PAYMENT_METHODS,repairMoneyValid,repairPaymentMethodValid,repairDeliveryError,completeRepairDelivery,editRepairEstimate,matchesRepairQuery} from "./utils/repairProgress";
+import {shiftCalendarMonths} from "./utils/businessPeriod";
 import {applyRepaymentDraft,type RepaymentInput,type RepaymentResult} from "./utils/repaymentDraft";
 import {supplierPaymentIssue,supplierBalanceAfterPayment} from "./utils/supplierPaymentGuard";
 import {preferExactCatalogMatches} from "./utils/catalogIdentitySearch";
@@ -131,7 +135,7 @@ import { biometricCheck, authenticateBiometric, getMyStaffAccessPolicy } from ".
 import { MOBILE_LOCK_SERVICES } from "./utils/mobileLockServices";
 import { supabase, getCurrentProfile, isCloudConfigured } from "./services/supabaseClient";
 import {checkoutAcknowledgement,checkoutNeedsReplay} from "./utils/saleConfirmation";
-import {validMoney} from "./utils/counterValidation";
+import {cashChange,validMoney} from "./utils/counterValidation";
 import { resolveCheckoutLine,submitSale,enqueueScopedCheckout,enqueueScopedCustomerPayment,enqueueScopedSupplierPayment,wakeScopedPaymentQueue,deviceId, loadCloudState, saveCloudState, flushOfflineQueue, persistLocalState, startConnectivitySync, fetchLiveStock, subscribeToLiveStock, fetchLiveCatalog, subscribeToLiveCatalog, fetchFullBackup, type LiveCatalogEntry } from "./services/repository";
 import { backfillLegacyProductPhotos, deleteProductPhotoByUrl, cleanupStaleOutOfStockPhotos } from "./services/photoStorage";
 import {applyProductPhotoMigration,clearConfirmedDeletedPhotos} from "./utils/productPhotoIntegrity";
@@ -334,9 +338,19 @@ export default function App() {
     // for pages that actually need it.
     return page || ((import.meta as any).env?.VITE_APP_VARIANT==="mobile"?"sell":"products");
   })();
-  const [currentPage, setCurrentPage] = useState(initialRoutePage);
+  const [currentPage, setRoutePage] = useState(initialRoutePage);
+  const routeTrail = useRef<string[]>([]);
+  const routeRef = useRef(currentPage);
+  const setCurrentPage = (page:string, clearBackHistory=false) => {
+    if(clearBackHistory)routeTrail.current=[];
+    if (routeRef.current === page) return;
+    if(!clearBackHistory)routeTrail.current = [...routeTrail.current.slice(-23),routeRef.current];
+    routeRef.current = page;
+    setRoutePage(page);
+  };
   useEffect(()=>{const page=document.getElementById("page");if(page){page.scrollTop=0;page.scrollLeft=0;}},[currentPage]);
   const [cart, setCart] = useState<CartItem[]>([]);
+  const [cartRemoval, setCartRemoval] = useState<{scope:string; before:CartItem[]; after:CartItem[]; item:CartItem} | null>(null);
   const [toasts, setToasts] = useState<{ id: string; msg: string; kind?: string }[]>([]);
   const [cloudUser, setCloudUser] = useState<any>(null);
   const [cloudProfile, setCloudProfile] = useState<any>(null);
@@ -432,6 +446,12 @@ export default function App() {
   const [isAddProductOpen, setIsAddProductOpen] = useState(false);
   const [isPurchaseBillReviewOpen,setIsPurchaseBillReviewOpen]=useState(false);
   const [isQuickStockAddOpen, setIsQuickStockAddOpen] = useState(false);
+  const [barcodeInwardProduct,setBarcodeInwardProduct] = useState<Product|null>(null);
+  const openBarcodeInward=(product:Product)=>{
+    setIsAddProductOpen(false);
+    setIsQuickStockAddOpen(false);
+    setBarcodeInwardProduct(product);
+  };
   const [isEditProductOpen, setIsEditProductOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [isKycModalOpen, setIsKycModalOpen] = useState(false);
@@ -720,7 +740,7 @@ export default function App() {
 
   const handleGateOwnerSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if(proPinFlight.current)return;
+    if(proPinFlight.current||biometricFlight.current)return;
     if (gateAttempts.lockUntil > Date.now()) return;
 
     setGatePinError("");
@@ -832,68 +852,66 @@ export default function App() {
     }
   };
 
-  // Phase 6: Biometric unlock — an alternate, faster path to the exact same
-  // "correct PIN" success branch above, never a separate/weaker check. Only
-  // ever offered when (a) this profile has actually turned it on for this
-  // device (isBiometricEnabled) and (b) the device itself confirms it has
-  // usable hardware right now (checkStatus, re-checked every time this
-  // screen is shown rather than trusted from whenever it was last toggled
-  // on — hardware/enrollment can change between sessions).
-  const [biometricAvailable, setBiometricAvailable] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    // Phase 17.4: `isOwnerLoginOpen` added as a second trigger alongside the
-    // existing "personalPin" full-screen gate — the same modal now also
-    // opens mid-session for the DS Mobile Lite->Pro switch
-    // (requestSwitchToProMode), which should offer fingerprint too, not
-    // force a typed PIN every time.
-    if ((gateStage === "personalPin" || isOwnerLoginOpen) && cloudProfile?.id && isBiometricEnabled(cloudProfile.id)) {
-      biometricCheck().then((status) => {
-        if (!cancelled) setBiometricAvailable(Boolean(status?.isAvailable));
-      });
-    } else {
-      setBiometricAvailable(false);
-    }
-    return () => { cancelled = true; };
-  }, [gateStage, isOwnerLoginOpen, cloudProfile?.id]);
+  const [biometricReadyFor, setBiometricReadyFor] = useState("");
+  const [biometricBusy, setBiometricBusy] = useState(false);
+  const biometricFlight = useRef(false);
+  const biometricAttempt = useRef<string|null>(null);
+  const lockScope = cloudProfile?.id && !proPinSetup && !proPinBusy && !gateLockRemaining &&
+    isBiometricEnabled(cloudProfile.id)
+    ? isOwnerLoginOpen && cloudProfile.role!=="staff" ? cloudProfile.id+":"+ownerLoginPurpose
+      : !gateUnlocked && gateStage==="personalPin" ? cloudProfile.id+":personalPin" : ""
+    : "";
+  const currentLock = useRef({scope:lockScope});
+  if(currentLock.current.scope!==lockScope)currentLock.current={scope:lockScope};
+  const biometricAvailable = Boolean(lockScope&&biometricReadyFor===lockScope);
+  useEffect(()=>{
+    let active=true;
+    setBiometricReadyFor("");
+    biometricAttempt.current=null;
+    if(lockScope)void biometricCheck().then(status=>{
+      if(active&&status.isAvailable)setBiometricReadyFor(lockScope);
+    });
+    return ()=>{active=false;};
+  },[lockScope]);
 
   const handleBiometricUnlock = async () => {
-    if (!cloudProfile?.id || gateAttempts.lockUntil > Date.now()) return;
-    if (navigator.onLine) await syncPinFromServer(cloudProfile.id);
-    if (!isBiometricEnabled(cloudProfile.id)) {
-      showToast("Please verify your personal PIN again.", "amber");
-      return;
-    }
+    const profile=cloudProfile;
+    const challenge=currentLock.current;
+    if (!profile?.id || !challenge.scope || !biometricAvailable || biometricFlight.current ||
+        gateAttempts.lockUntil > Date.now()) return;
+    biometricFlight.current=true;
+    setBiometricBusy(true);
     try {
-      await authenticateBiometric(`Unlock as ${cloudProfile.staff_name || cloudProfile.full_name || "yourself"}`);
+      if (navigator.onLine) await syncPinFromServer(profile.id);
+      if (currentLock.current!==challenge || !isBiometricEnabled(profile.id)) return;
+      await authenticateBiometric(`Unlock as ${profile.staff_name || profile.full_name || "yourself"}`);
       const {data} = await supabase.auth.getSession();
-      if (data.session?.user.id !== cloudProfile.id || !isBiometricEnabled(cloudProfile.id)) return;
-      // Success is a hard native OS guarantee (fingerprint/Face match) —
-      // exactly the same "unlocked" outcome as a correct typed PIN, so it
-      // reuses the identical branch handleGateOwnerSubmit's `correct` path
-      // takes above: reset attempts, restore owner mode if applicable,
-      // unlock the gate.
-      persistGateAttempts({ count: 0, lockUntil: 0 });
-      if (cloudProfile.role === "owner" || cloudProfile.role === "manager") setOwnerMode(true);
+      if (currentLock.current!==challenge || data.session?.user.id!==profile.id || !isBiometricEnabled(profile.id)) return;
+      persistGateAttempts({count:0,lockUntil:0});
+      if (profile.role==="owner" || profile.role==="manager") setOwnerMode(true);
       unlockGate();
       setGatePassInput("");
+      setGatePinError("");
       setIsOwnerLoginOpen(false);
-      if (ownerLoginPurpose === "proMode") {
+      if (challenge.scope.endsWith(":proMode")) {
         persistOwnerMobileMode("pro");
-        setOwnerLoginPurpose("ownerMode");
-        showToast("Pro Mode unlocked.", "green");
-      } else {
-        showToast(`Welcome back, ${cloudProfile.staff_name || cloudProfile.full_name || "back"}!`, "green");
+        showToast("Pro Mode unlocked.","green");
       }
+      setOwnerLoginPurpose("ownerMode");
     } catch {
-      // Cancelled by the person, or a genuine failed match — never treat
-      // this as a wrong-PIN attempt (no lockout counter, no Telegram
-      // alert): the OS's own biometric prompt already enforces its own
-      // retry/lockout policy before ever calling back here, and the PIN
-      // field right below remains available as a fallback either way.
-      showToast("Fingerprint match nahi hua — PIN se try karein.", "amber");
+      if (currentLock.current===challenge) setGatePinError("Fingerprint unlock cancelled or unavailable. Use your PIN.");
+    } finally {
+      biometricFlight.current=false;
+      setBiometricBusy(false);
     }
   };
+  useEffect(()=>{
+    if(!mobileLogin||!biometricAvailable||biometricBusy||biometricFlight.current||
+       biometricAttempt.current===lockScope||gatePassInput)return;
+    biometricAttempt.current=lockScope;
+    document.activeElement instanceof HTMLElement && document.activeElement.blur();
+    void handleBiometricUnlock();
+  },[mobileLogin,biometricAvailable,biometricBusy,lockScope,gatePassInput]);
 
   // Catch PWA Install Prompt for Windows App
   useEffect(() => {
@@ -959,6 +977,7 @@ export default function App() {
   const [customBillDiscount, setCustomBillDiscount] = useState<number>(0);
   const cartDiscount = customBillDiscount;
   const [paymentMode, setPaymentMode] = useState<string>("Cash");
+  const [cashReceivedInput, setCashReceivedInput] = useState("");
   const [isFinanceMode, setIsFinanceMode] = useState<boolean>(false);
   const [financeForm, setFinanceForm] = useState({
     company: "Bajaj Finserv" as const,
@@ -1722,12 +1741,12 @@ export default function App() {
     if(cloudProfile?.role==="staff"){
       const configured=readCachedStaffSession()?.allowedSections;
       const allowed=APP_VARIANT==="mobile"?mobileStaffToolRoutes(configured):(Array.isArray(configured)&&configured.length?configured:["sell","photoFinder"]);
-      if(isOwnerOnlyPage||!allowed.includes(currentPage)){const fallback=allowed.find(key=>!SECONDARY_NAV_ITEMS.some(item=>item.key===key&&item.ownerOnly))||"sell";if(currentPage!==fallback)setCurrentPage(fallback);}
+      if(isOwnerOnlyPage||!allowed.includes(currentPage)){const fallback=allowed.find(key=>!SECONDARY_NAV_ITEMS.some(item=>item.key===key&&item.ownerOnly))||"sell";if(currentPage!==fallback)setCurrentPage(fallback,true);}
       return;
     }
-    if(APP_VARIANT==="mobile"&&ownerMode&&cloudProfile?.role!=="staff"&&ownerMobileMode==="lite"&&currentPage!=="sell"){setViewingProductId(null);setCurrentPage("sell");return;}
+    if(APP_VARIANT==="mobile"&&ownerMode&&cloudProfile?.role!=="staff"&&ownerMobileMode==="lite"&&currentPage!=="sell"){setViewingProductId(null);setCurrentPage("sell",true);return;}
     if (isOwnerOnlyPage && !ownerMode) {
-      setCurrentPage("dashboard");
+      setCurrentPage("dashboard",true);
     }
   }, [currentPage, ownerMode, cloudProfile,ownerMobileMode]);
 
@@ -2040,7 +2059,7 @@ export default function App() {
     // Search in products by generated Barcode, SKU, or IMEI/Serial
     const prodBySku = catalogProducts.find(
       (p) =>
-        (p.barcode && p.barcode === clean) ||
+        sameStockBarcode(p.barcode,clean) ||
         (p.sku || "").toLowerCase() === clean.toLowerCase() ||
         (p.units || []).some((u) => u.imei1 === clean || u.imei2 === clean || u.serialNo === clean)
     );
@@ -2193,12 +2212,38 @@ export default function App() {
     showToast(`Confidential price ${inr(price)} cart mein apply ho gaya — ${product.name}`, "green");
   };
 
+  const removeCartLine = (idx: number) => {
+    const item = cart[idx];
+    if (!item || checkoutBusy) return;
+    const after = cart.filter((_, index) => index !== idx);
+    setCartRemoval({scope:parkedScope, before:cart, after, item});
+    setCart(after);
+  };
+
+  const canUndoCartRemoval = Boolean(cartRemoval && parkedScope && cartRemoval.scope === parkedScope && cartRemoval.after === cart);
+  const undoCartRemoval = () => {
+    if (!cartRemoval || !canUndoCartRemoval || checkoutBusy) return;
+    const { item, before } = cartRemoval;
+    if (!item.isService) {
+      const product = catalogProducts.find(candidate => candidate.id === item.productId);
+      const chosenUnits = item.selectedImeis ?? [];
+      if (!product || cartStockQuantity(before, product.id) > stockOf(product) ||
+          chosenUnits.some(imei => !product.units?.some(unit => unit.imei1 === imei && unit.status === "In Stock"))) {
+        showToast("Stock changed. Check the item before adding it again.", "red");
+        setCartRemoval(null);
+        return;
+      }
+    }
+    setCart(before);
+    setCartRemoval(null);
+  };
+
   const updateCartQty = (idx: number, delta: number) => {
     const item = cart[idx];
     const prod = catalogProducts.find((p) => p.id === item.productId);
     const newQty = item.qty + delta;
     if (newQty <= 0) {
-      setCart(cart.filter((_, i) => i !== idx));
+      removeCartLine(idx);
       return;
     }
     if (prod && newQty+cartStockQuantity(cart,prod.id,idx)>stockOf(prod)) {
@@ -2232,6 +2277,7 @@ export default function App() {
 
   const checkoutInFlight=useRef(false);
   const [checkoutBusy,setCheckoutBusy]=useState(false);
+  const [pendingCounterPost,setPendingCounterPost]=useState<string|null>(null);
   const [checkoutBillPhotos,setCheckoutBillPhotos]=useState<BillPhotoDraft[]>([]);
   const [checkoutPhotoBusy,setCheckoutPhotoBusy]=useState(false);
   const updateCounterBusy=useRef(false);
@@ -2245,12 +2291,23 @@ export default function App() {
     address?: string;
   }) => {
     if (cart.length === 0 || checkoutInFlight.current || checkoutPhotoBusy) return;
+    if (pendingCounterPost) {
+      showToast("Review the previous bill attempt in Bill History and Sync before posting.","amber");
+      return;
+    }
     checkoutInFlight.current=true;setCheckoutBusy(true);
     try {
     if(!cartIdentifiersValid(cart)||cart.some(i=>!validMoney(i.price)||!Number.isSafeInteger(i.qty)||i.qty<=0)){showToast("Invalid quantity, price or duplicate device identifier.","red");return;}
     const subtotal = cart.reduce((a, i) => a + i.price * i.qty, 0);
     if(!Number.isFinite(subtotal)||!Number.isFinite(cartDiscount)||cartDiscount<0||cartDiscount>subtotal){showToast("Invalid bill amount or discount.","red");return;}
     const { taxAmount, total } = computeSaleTotals(subtotal, cartDiscount, db.settings.gstEnabled, db.settings.gstPercent);
+    if (paymentMode === "Cash" && cashReceivedInput.trim() !== "") {
+      const tender = cashChange(total, cashReceivedInput);
+      if (!tender || tender.remaining > 0) {
+        showToast(tender ? `Collect ${inr(tender.remaining)} more before posting this cash sale.` : "Enter the cash received to two decimal places.", "red");
+        return;
+      }
+    }
     const checkoutScope=cloudBaseRef.current;
     const checkoutBase:Database=structuredClone(dbRef.current);
     const workingDb: Database = structuredClone(checkoutBase);
@@ -2258,6 +2315,7 @@ export default function App() {
     // Online: the server reserves the authoritative invoice number atomically.
     // Offline: use a temporary number; sync replaces it with the server number.
     const provisionalInvoiceNo = `OFF-${new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14)}-${idempotencyKey.slice(0, 8).toUpperCase()}`;
+    const saleDate = todayStr();
     let invoiceNo = provisionalInvoiceNo;
     let pendingCloudSale = false;
     workingDb.invoiceSeq = (workingDb.invoiceSeq || 1) + 1;
@@ -2428,11 +2486,8 @@ export default function App() {
       let warrantyStart = null;
       let warrantyEnd = null;
       if (item.warrantyEnabled) {
-        const start = new Date();
-        warrantyStart = start.toISOString().slice(0, 10);
-        const end = new Date(start);
-        end.setMonth(end.getMonth() + Number(item.warrantyMonths || 0));
-        warrantyEnd = end.toISOString().slice(0, 10);
+        warrantyStart = saleDate;
+        warrantyEnd = shiftCalendarMonths(warrantyStart, Number(item.warrantyMonths || 0));
       }
 
       return {
@@ -2511,6 +2566,13 @@ export default function App() {
 
         const resolvedItems = await Promise.all(saleItems.map(item => resolveCheckoutLine(cloudProfile.store_id,item)));
 
+        if (mobileLogin && parkedScope) {
+          if (!saveAndroidCounterDraft(parkedScope,{...counterDraftSnapshot,pendingOperation:idempotencyKey})) {
+            showToast("The bill draft could not be stored on this device. Free some space and retry.","red");
+            return;
+          }
+          setPendingCounterPost(idempotencyKey);
+        }
         const committed = await submitSale({
           p_store_id: cloudProfile.store_id,
           p_invoice_no: reservedInvoiceNo,
@@ -2532,12 +2594,17 @@ export default function App() {
       } catch (e: any) {
         const msg = String(e?.message || e || "");
         if (!checkoutNeedsReplay(e)) {
+          setPendingCounterPost(null);
           if(stagedPhotoIds.length)await discardStagedBillPhotos(stagedPhotoIds).catch(error=>console.warn("Bill photo cleanup deferred",error));
           showToast(msg || "Sale rejected by server.", "red");
           return;
         }
         console.warn("Cloud sale unavailable; queuing offline transaction", e);
         try {
+          if(mobileLogin&&parkedScope) {
+            saveAndroidCounterDraft(parkedScope,{...counterDraftSnapshot,pendingOperation:idempotencyKey});
+            setPendingCounterPost(idempotencyKey);
+          }
           await enqueueScopedCheckout({storeId:cloudProfile.store_id,profileId:cloudProfile.id},"sale", { invoiceNo, items: saleItems, total, payment: isFinanceMode ? `Finance (${financeForm.company})` : paymentMode, customer: customerData, discount: cartDiscount, taxAmount, amountPaid, dueAmount, splitPayments:splitDetails, financeLoanAmount: financeDetails?.loanAmount ?? null, financeNetReceivable: financeDetails?.netBankReceivable ?? null, whatsappConsent:officialWhatsApp }, idempotencyKey);
           pendingCloudSale = true;
         } catch (queueError) {
@@ -2566,7 +2633,7 @@ export default function App() {
       id: localSaleId,
       syncOperationId: idempotencyKey,
       invoiceNo,
-      date: todayStr(),
+      date: saleDate,
       time: nowTimeStr(),
       customer: customerData.name||customerData.phone||customerData.address?customerData:null,
       customerId,
@@ -2693,7 +2760,10 @@ export default function App() {
   const [showCustomerSuggestions, setShowCustomerSuggestions] = useState(false);
   useEffect(()=>{setAutoSendWhatsApp(false);setOfficialWhatsApp(false);},[checkoutCustomer.phone]);
   const resetCounterDraft=()=>{
+    setPendingCounterPost(null);
     setCart([]);setCustomBillDiscount(0);setPaymentMode("Cash");
+    setCartRemoval(null);
+    setCashReceivedInput("");
     setIsFinanceMode(false);setIsSplitPayment(false);
     setSplitCash("");setSplitUpi("");setSplitCard("");setSplitCredit("");
     setFinanceForm({company:"Bajaj Finserv",loanAccountNo:"",downPayment:0,loanAmount:0,processingFee:0,dbdAmount:0});
@@ -2701,6 +2771,53 @@ export default function App() {
     setCheckoutBillPhotos([]);
     setAutoSendWhatsApp(false);setOfficialWhatsApp(false);setShowCustomerSuggestions(false);
   };
+  const [restoredCounterScope,setRestoredCounterScope] = useState("");
+  const counterDraftSnapshot = useMemo<AndroidCounterDraft>(()=>({
+    page:currentPage,cart,customer:checkoutCustomer,discount:customBillDiscount,payment:paymentMode,
+    cashReceived:cashReceivedInput,split:{active:isSplitPayment,cash:splitCash,upi:splitUpi,card:splitCard,credit:splitCredit},
+    checkoutOpen:isCustomerModalOpen,
+    receiptId:isInvoiceViewerOpen&&!viewingCreditNote&&!viewingExchange?viewingSale?.id??null:null,
+    pendingOperation:pendingCounterPost,
+  }),[currentPage,cart,checkoutCustomer,customBillDiscount,paymentMode,cashReceivedInput,isSplitPayment,splitCash,splitUpi,splitCard,splitCredit,isCustomerModalOpen,isInvoiceViewerOpen,viewingCreditNote,viewingExchange,viewingSale?.id,pendingCounterPost]);
+  useLayoutEffect(()=>{
+    if(!mobileLogin||!parkedScope||restoredCounterScope===parkedScope)return;
+    const draft=readAndroidCounterDraft(parkedScope);
+    setRestoredCounterScope(parkedScope);
+    if(!draft)return;
+    const posted=draft.pendingOperation?dbRef.current.sales.find(sale=>sale.syncOperationId===draft.pendingOperation):undefined;
+    const receipt=posted||(draft.receiptId?dbRef.current.sales.find(sale=>sale.id===draft.receiptId):undefined);
+    if(receipt){setViewingSale(receipt);setIsInvoiceViewerOpen(true);}
+    if(posted)return;
+    setCart(draft.cart);
+    setCheckoutCustomer(draft.customer);
+    setCustomBillDiscount(draft.discount);
+    setPaymentMode(draft.payment);
+    setCashReceivedInput(draft.cashReceived);
+    setIsSplitPayment(draft.split.active);
+    setSplitCash(draft.split.cash);setSplitUpi(draft.split.upi);setSplitCard(draft.split.card);setSplitCredit(draft.split.credit);
+    setPendingCounterPost(draft.pendingOperation);
+    if(draft.checkoutOpen&&draft.cart.length&&!draft.pendingOperation)setIsCustomerModalOpen(true);
+    if(!new URLSearchParams(location.search).has("page") && [...PRIMARY_NAV_ITEMS,...SECONDARY_NAV_ITEMS].some(item=>item.key===draft.page)){
+      routeRef.current=draft.page;
+      setRoutePage(draft.page);
+    }
+  },[mobileLogin,parkedScope,restoredCounterScope]);
+
+  // Store the draft as it changes so a low-memory process restart can
+  // restore it even when Android never delivers an unload event.
+  useLayoutEffect(()=>{
+    if(!mobileLogin||!parkedScope||restoredCounterScope!==parkedScope||checkoutBusy)return;
+    saveAndroidCounterDraft(parkedScope,counterDraftSnapshot);
+  },[mobileLogin,parkedScope,restoredCounterScope,checkoutBusy,counterDraftSnapshot]);
+  useEffect(()=>{
+    if(!pendingCounterPost)return;
+    const posted=db.sales.find(sale=>sale.syncOperationId===pendingCounterPost);
+    if(posted&&!checkoutInFlight.current){
+      resetCounterDraft();setIsCustomerModalOpen(false);
+      setViewingSale(posted);setIsInvoiceViewerOpen(true);
+    }
+  },[db.sales,pendingCounterPost,checkoutBusy]);
+
   const holdCurrentCart=(note:string)=>{
     if(!cart.length||checkoutBusy||!parkedScope)return;
     try{
@@ -2820,12 +2937,19 @@ export default function App() {
       showToast("Cart is empty!", "red");
       return;
     }
-    if (isSplitPayment) {
+    if (isSplitPayment || (paymentMode === "Cash" && cashReceivedInput.trim() !== "")) {
       const subtotal = cart.reduce((sum, item) => sum + item.price * item.qty, 0);
       const { total } = computeSaleTotals(subtotal, cartDiscount, db.settings.gstEnabled, db.settings.gstPercent);
-      if (!paymentAllocationValid(total, [splitCash, splitUpi, splitCard, splitCredit].map(Number))) {
+      if (isSplitPayment && !paymentAllocationValid(total, [splitCash, splitUpi, splitCard, splitCredit].map(Number))) {
         showToast("Split payments must be non-negative and exactly match the bill total.", "red");
         return;
+      }
+      if (paymentMode === "Cash") {
+        const tender = cashChange(total, cashReceivedInput);
+        if (!tender || tender.remaining > 0) {
+          showToast(tender ? `Collect ${inr(tender.remaining)} more before checkout.` : "Enter the cash received to two decimal places.", "red");
+          return;
+        }
       }
     }
 
@@ -3799,6 +3923,13 @@ export default function App() {
             <div className="section" id="pos-cart-section">
               <div className="section-head">
                 <h2>Current Bill Cart ({cart.reduce((a, i) => a + i.qty, 0)} Items)</h2>
+                {pendingCounterPost&&!checkoutBusy&&<div className="hint" role="alert">
+                  The previous bill was interrupted during posting. Check Bill History and pending sync first.
+                  <button type="button" className="btn sm" onClick={()=>setBillRegisterOpen(true)}>Bill history</button>
+                  <button type="button" className="btn sm" onClick={()=>{
+                    if(window.confirm("Have you verified that this bill is absent from Bill History and the sync queue?"))setPendingCounterPost(null);
+                  }}>Keep draft for posting</button>
+                </div>}
                 <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
                   <button
                     className="btn sm"
@@ -3828,6 +3959,7 @@ export default function App() {
                   >
                     <Layers size={13} /> Held ({parkedCartsCount})
                   </button>
+                  {canUndoCartRemoval && <button type="button" className="btn sm" onClick={undoCartRemoval} disabled={checkoutBusy}>Undo item removal</button>}
                   {cartHasPhone && (
                     <button className="btn sm" onClick={() => setIsAddGiftOpen(true)} title="Poore stock mein se koi bhi product search karke customer ko free gift ke roop mein add karein">
                       <Gift size={13} /> Add Gift
@@ -3913,7 +4045,7 @@ export default function App() {
                           <button className="qtybtn" aria-label={"Decrease quantity of "+item.name} onClick={() => updateCartQty(idx, -1)}>-</button>
                           <span className="qtyval">{item.qty}</span>
                           <button className="qtybtn" aria-label={"Increase quantity of "+item.name} onClick={() => updateCartQty(idx, 1)}>+</button>
-                          <button className="btn sm danger" aria-label={"Remove "+item.name+" from cart"} onClick={() => setCart(cart.filter((_, i) => i !== idx))}>
+                          <button className="btn sm danger" aria-label={"Remove "+item.name+" from cart"} onClick={() => removeCartLine(idx)}>
                             ✕
                           </button>
                         </div>
@@ -3940,6 +4072,7 @@ export default function App() {
                         value={paymentMode}
                         onChange={(e) => {
                           setPaymentMode(e.target.value);
+                          setCashReceivedInput("");
                           setIsFinanceMode(e.target.value === "Mobile Finance / EMI");
                           setIsSplitPayment(e.target.value === "Split Payment (Multi-Mode)");
                           if (e.target.value === "Split Payment (Multi-Mode)") {
@@ -3959,6 +4092,18 @@ export default function App() {
                         <option value="Split Payment (Multi-Mode)">⚡ Split Payment Matrix (Cash + UPI + Card + Credit)</option>
                       </select>
                     </div>
+
+                    {paymentMode === "Cash" && (() => {
+                      const tender = cashChange(total, cashReceivedInput);
+                      return <div className="field" style={{ marginTop: "10px" }}>
+                        <label htmlFor="counter-cash-received">Cash received (optional)</label>
+                        <input id="counter-cash-received" inputMode="decimal" value={cashReceivedInput}
+                          onChange={event => setCashReceivedInput(event.target.value)} aria-invalid={!tender || undefined} />
+                        {cashReceivedInput.trim() && <small role="status">
+                          {tender ? tender.remaining > 0 ? `Still to collect ${inr(tender.remaining)}` : `Change to return ${inr(tender.change)}` : "Enter an amount with up to two decimal places."}
+                        </small>}
+                      </div>;
+                    })()}
 
                     {(paymentMode === "Split Payment (Multi-Mode)" || isSplitPayment) && (
                       <div style={{ background: "var(--paper)", border: "1px solid var(--line)", padding: "12px", borderRadius: "8px", marginTop: "10px" }}>
@@ -4234,7 +4379,7 @@ export default function App() {
         );
 
       case "xeroxGrid":
-        return <XeroxGrid key={parkedScope} scope={parkedScope} db={db} onUpdate={() => saveState({ ...db })} toast={showToast} ownerMode={ownerMode} />;
+        return <XeroxGrid key={parkedScope} scope={parkedScope} db={db} onUpdate={() => saveState({ ...db })} toast={showToast} ownerMode={ownerMode} onSalesReport={() => setCurrentPage("dailyreview")} />;
 
       case "simTracker":
         return <SimTrackerView db={db} onUpdate={() => saveState({ ...db })} toast={showToast} />;
@@ -4665,7 +4810,7 @@ export default function App() {
 
       case "jobs": {
         const steps=REPAIR_STAGES.slice(0,4);
-        const repairRows=db.jobs.filter(j=>(repairStatusFilter==="all"||j.status===repairStatusFilter)&&[j.jobNo,j.customerName,j.phone,j.device,j.issue].join(" ").toLowerCase().includes(repairQuery.trim().toLowerCase()));
+        const repairRows=db.jobs.filter(j=>(repairStatusFilter==="all"||j.status===repairStatusFilter)&&matchesRepairQuery(j,repairQuery));
         return (
           <div>
             <div className="section">
@@ -4684,7 +4829,7 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="ds-inline-filter"><input aria-label="Search repairs" placeholder="Ticket, customer, phone or device" value={repairQuery} onChange={e=>setRepairQuery(e.target.value)}/><select aria-label="Filter repair status" value={repairStatusFilter} onChange={e=>setRepairStatusFilter(e.target.value)}><option value="all">All statuses</option>{REPAIR_STAGES.map(s=><option key={s}>{s}</option>)}</select></div>
+              <div className="ds-inline-filter"><input aria-label="Search repairs" placeholder="Ticket, customer, phone, IMEI or device" value={repairQuery} onChange={e=>setRepairQuery(e.target.value)}/><select aria-label="Filter repair status" value={repairStatusFilter} onChange={e=>setRepairStatusFilter(e.target.value)}><option value="all">All statuses</option>{REPAIR_STAGES.map(s=><option key={s}>{s}</option>)}</select></div>
               {repairRows.length===0&&<div className="empty">No matching repairs.</div>}
               <div className="grid cols-3" style={{ gap: "12px" }}>
                 {repairRows.map((j) => (
@@ -5017,6 +5162,7 @@ export default function App() {
             cloudStatus={isCloudConfigured ? cloudStatus : "Local Only"}
             canManageRecovery={cloudProfile?.role==="owner"}
             onSyncNow={cloudProfile?.id?flushOfflineQueue:undefined}
+            onOpenBillStatus={cloudProfile?.id&&cloudProfile.store_id?()=>setBillStatusOpen(true):undefined}
             onUpdateDb={(nextDb) => {
               setDb(nextDb);
               saveState(nextDb);
@@ -5534,6 +5680,24 @@ export default function App() {
     }
   };
 
+  useEffect(()=>{
+    if(!mobileLogin)return;
+    const back = () => {
+      if(dismissAndroidPopup())return true;
+      if(isMobileNavOpen){setIsMobileNavOpen(false);return true;}
+      if(mobileToolsOpen){setMobileToolsOpen(false);return true;}
+      if(viewingProductId){setViewingProductId(null);return true;}
+      if(!gateUnlocked)return false;
+      const previous = routeTrail.current.pop();
+      if(!previous)return false;
+      routeRef.current=previous;
+      setRoutePage(previous);
+      return true;
+    };
+    window.jaiAmbeyHandleAndroidBack=back;
+    return ()=>{if(window.jaiAmbeyHandleAndroidBack===back)delete window.jaiAmbeyHandleAndroidBack;};
+  },[mobileLogin,gateUnlocked,isMobileNavOpen,mobileToolsOpen,viewingProductId]);
+
   if (!cloudReady && (mobileLogin && isCloudConfigured || gateUnlocked && cloudUser)) {
     return (
       <div className="gate-screen">
@@ -5597,7 +5761,7 @@ export default function App() {
               <div className="warn-badge"><ShieldAlert size={22} /></div>
               <div>
                 <h3>{cloudProfile ? `Welcome back${cloudProfile.staff_name ? `, ${cloudProfile.staff_name}` : ""}` : "Owner Confidential Area"}</h3>
-                <p>{cloudProfile ? "Enter your PIN to continue" : settingLocalPin ? "Create a private device PIN" : "Authorized personnel only"}</p>
+                <p>{cloudProfile ? (lockScope ? "Unlock with fingerprint or PIN" : "Enter your PIN to continue") : settingLocalPin ? "Create a private device PIN" : "Authorized personnel only"}</p>
               </div>
             </div>
 
@@ -5609,12 +5773,16 @@ export default function App() {
               </div>
             ) : (
               <form onSubmit={handleGateOwnerSubmit}>
+                {biometricAvailable && <button type="button" className="btn primary" style={{width:"100%",justifyContent:"center",marginBottom:10}} onClick={()=>void handleBiometricUnlock()} disabled={biometricBusy}>
+                  <Fingerprint size={16}/> {biometricBusy?"Waiting for fingerprint…":"Use Fingerprint / Face"}
+                </button>}
                 <input
                   className="gate-pass-input"
                   type="password"
                   inputMode="numeric"
                   maxLength={4}
-                  autoFocus
+                  autoFocus={!lockScope}
+                  disabled={biometricBusy}
                   aria-label={settingLocalPin ? "Create Owner Device PIN" : "Enter Owner Device PIN"}
                   placeholder={cloudProfile ? "Enter your 4-digit PIN" : settingLocalPin ? "Create Owner Device PIN" : "Enter Owner Device PIN"}
                   value={gatePassInput}
@@ -5633,20 +5801,10 @@ export default function App() {
                   ))}
                 </div>
                 <div className="modal-actions" style={{ marginTop: 18 }}>
-                  <button type="submit" className="btn primary" style={{ width: "100%", justifyContent: "center", background: "#dc2626" }} disabled={gateBusy}>
+                  <button type="submit" className="btn primary" style={{ width: "100%", justifyContent: "center", background: "#dc2626" }} disabled={gateBusy||biometricBusy}>
                     {gateBusy ? <Loader2 size={15} className="spin" /> : <Lock size={15} />} {gateBusy ? "Sending alert…" : settingLocalPin ? "Create PIN & Unlock" : "Unlock"}
                   </button>
                 </div>
-                {gateStage === "personalPin" && biometricAvailable && (
-                  <button
-                    type="button"
-                    className="btn"
-                    style={{ width: "100%", justifyContent: "center", marginTop: 10 }}
-                    onClick={handleBiometricUnlock}
-                  >
-                    <Fingerprint size={15} /> Use Fingerprint / Face
-                  </button>
-                )}
               </form>
             )}
 
@@ -6248,6 +6406,7 @@ export default function App() {
           onCreated={() => saveState({ ...db })}
           toast={showToast}
           hideCostFields={isStaffIdentity}
+          onStockInward={openBarcodeInward}
           onOpenBillReview={ownerMode&&!isStaffIdentity?()=>requireOwner(()=>setIsPurchaseBillReviewOpen(true)):undefined}
         />
       )}
@@ -6256,6 +6415,7 @@ export default function App() {
         <QuickStockAddModal
           isOpen={isQuickStockAddOpen}
           onClose={() => setIsQuickStockAddOpen(false)}
+          onStockInward={openBarcodeInward}
           onOpenBillReview={()=>requireOwner(()=>{setIsQuickStockAddOpen(false);setIsPurchaseBillReviewOpen(true);})}
           db={db}
           storeId={cloudProfile?.store_id}
@@ -6263,6 +6423,12 @@ export default function App() {
           onSaveTemplates={templates=>saveState({...dbRef.current,settings:{...dbRef.current.settings,glassStockTemplates:templates}})}
           toast={showToast}
         />
+      )}
+
+      {barcodeInwardProduct && ownerMode && !isStaffIdentity && (
+        <PurchasesView key={barcodeInwardProduct.id} db={db} storeId={cloudProfile?.store_id}
+          inwardProduct={barcodeInwardProduct} onCloseInward={()=>setBarcodeInwardProduct(null)}
+          onUpdate={()=>saveState({...db})} toast={showToast}/>
       )}
 
       {billRegisterOpen&&canOpenBills&&<BillRegister
@@ -7028,13 +7194,16 @@ export default function App() {
                   await handleGateOwnerSubmit(e);
                 }}
               >
+                {biometricAvailable && <button type="button" className="btn primary" style={{width:"100%",justifyContent:"center",marginBottom:10}} onClick={()=>void handleBiometricUnlock()} disabled={biometricBusy}>
+                  <Fingerprint size={16}/> {biometricBusy?"Waiting for fingerprint…":"Use Fingerprint / Face"}
+                </button>}
                 <div className="field">
                   <label>{ownerLoginPurpose==="proMode"&&proPinSetup?"Create personal PIN":ownerLoginPurpose === "proMode" ? "Enter your PIN" : "Enter Owner Passcode"}</label>
                   <input
                     type="password"
                     placeholder="Owner authentication required"
-                    disabled={proPinBusy}
-                    autoFocus
+                    disabled={proPinBusy||biometricBusy}
+                    autoFocus={!lockScope}
                     value={gatePassInput}
                     onChange={(e) => setGatePassInput(e.target.value)}
                   />
@@ -7048,20 +7217,10 @@ export default function App() {
                 </div>
                 <div className="modal-actions" style={{ marginTop: "16px" }}>
                   <button type="button" className="btn" onClick={() => { if(proPinBusy)return;setIsOwnerLoginOpen(false); setGatePassInput("");setGatePinConfirm("");setProPinSetup(false);setGatePinError(""); setOwnerLoginPurpose("ownerMode"); }}>Cancel</button>
-                  <button type="submit" className="btn primary" style={{ background: "#dc2626" }} disabled={gateBusy||proPinBusy}>
+                  <button type="submit" className="btn primary" style={{ background: "#dc2626" }} disabled={gateBusy||proPinBusy||biometricBusy}>
                     {proPinBusy?"Checking PIN…":gateBusy ? "Sending alert…" : ownerLoginPurpose === "proMode" ? "Switch to Pro" : "Unlock Owner Access"}
                   </button>
                 </div>
-                {biometricAvailable && (
-                  <button
-                    type="button"
-                    className="btn"
-                    style={{ width: "100%", justifyContent: "center", marginTop: 10 }}
-                    onClick={handleBiometricUnlock}
-                  >
-                    <Fingerprint size={15} /> Use Fingerprint / Face
-                  </button>
-                )}
               </form>
             )}
           </div>

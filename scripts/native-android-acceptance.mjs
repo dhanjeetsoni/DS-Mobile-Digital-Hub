@@ -255,6 +255,20 @@ for(const role of ["staff","manager"]){
      await line.getByRole("button",{name:"Decrease quantity of CI platform service"}).click();
      assert.equal(await line.locator(".qtyval").innerText(),"1");
 
+     await p.getByRole("button",{name:"+ Custom Service",exact:true}).click();
+     await service.waitFor();
+     adb("shell","input","keyevent","KEYCODE_BACK");
+     await service.waitFor({state:"hidden"});
+     assert.equal(await line.locator(".qtyval").innerText(),"1");
+     const activePid=adb("shell","pidof",packageName).split(/\s+/)[0];
+     adb("shell","input","keyevent","KEYCODE_HOME");
+     adb("shell","am","start","-W","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER","-f","0x10200000","-n",activity);
+     assert.equal(adb("shell","pidof",packageName).split(/\s+/)[0],activePid);
+     await p.locator("#app").waitFor();
+     await line.waitFor();
+     assert.equal(await line.getByRole("spinbutton",{name:"Unit price for CI platform service"}).inputValue(),"49.75");
+     results.push({platform,role,feature:"Android Back closes popup and Home/resume keeps the active bill",status:"functional"});
+
      await p.locator("#pos-cart-section select").first().selectOption("Credit / Udhaar");
      await p.getByRole("button",{name:"Hold Cart (F4)",exact:true}).click();
      await line.waitFor({state:"detached"});

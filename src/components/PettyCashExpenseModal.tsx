@@ -14,6 +14,8 @@ import {
 } from "lucide-react";
 import { Database, Expense, PettyCashPreset } from "../types";
 import { inr } from "../utils/indianCurrency";
+import { todayStr, uid } from "../utils/fifoEngine";
+import { validMoney } from "../utils/counterValidation";
 
 interface PettyCashExpenseModalProps {
   isOpen: boolean;
@@ -44,7 +46,7 @@ export const PettyCashExpenseModal: React.FC<PettyCashExpenseModalProps> = ({
   const [customAmount, setCustomAmount] = useState<number | "">("");
   const [customCategory, setCustomCategory] = useState<PettyCashPreset["category"]>("Refreshment / Chai");
   const [paymentMethod, setPaymentMethod] = useState<"Cash" | "UPI">("Cash");
-  const [recordedVoucher, setRecordedVoucher] = useState<{ id: string; amount: number; desc: string; date: string } | null>(null);
+  const [recordedVoucher, setRecordedVoucher] = useState<{ id: string; amount: number; desc: string; date: string; method: "Cash" | "UPI" } | null>(null);
 
   if (!isOpen) return null;
 
@@ -57,14 +59,14 @@ export const PettyCashExpenseModal: React.FC<PettyCashExpenseModalProps> = ({
 
   const handleSaveExpense = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!customAmount || Number(customAmount) <= 0 || !customDesc.trim()) {
+    if (!validMoney(customAmount) || customAmount <= 0 || !customDesc.trim()) {
       alert("Kripya valid description aur amount enter karein.");
       return;
     }
 
     const newExpense: Expense = {
-      id: `EXP-${Date.now()}`,
-      date: new Date().toISOString().split("T")[0],
+      id: uid("EXP"),
+      date: todayStr(),
       description: `[Petty Cash] ${customDesc.trim()} (By: ${currentStaffName})`,
       amount: Number(customAmount),
       method: paymentMethod,
@@ -83,7 +85,8 @@ export const PettyCashExpenseModal: React.FC<PettyCashExpenseModalProps> = ({
       id: newExpense.id,
       amount: Number(customAmount),
       desc: customDesc.trim(),
-      date: new Date().toLocaleString("en-IN"),
+      date: new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }),
+      method: paymentMethod,
     });
   };
 
@@ -112,7 +115,7 @@ export const PettyCashExpenseModal: React.FC<PettyCashExpenseModalProps> = ({
               Petty Cash Voucher Created!
             </h4>
             <p style={{ fontSize: "12px", color: "var(--text-muted, #94a3b8)", marginTop: "4px" }}>
-              Amount automatic Cash Galla balance se deduct ho gaya hai.
+              {recordedVoucher.method === "Cash" ? "Cash Galla mein expense record ho gaya hai." : "UPI expense Online payments mein record ho gaya hai."}
             </p>
 
             <div
@@ -140,7 +143,7 @@ export const PettyCashExpenseModal: React.FC<PettyCashExpenseModalProps> = ({
               </div>
               <div style={{ display: "flex", justifyContent: "space-between" }}>
                 <span style={{ color: "var(--text-muted, #94a3b8)" }}>Paid Via:</span>
-                <strong>{paymentMethod} (By {currentStaffName})</strong>
+                <strong>{recordedVoucher.method} (By {currentStaffName})</strong>
               </div>
             </div>
 
@@ -222,6 +225,8 @@ export const PettyCashExpenseModal: React.FC<PettyCashExpenseModalProps> = ({
                   </label>
                   <input
                     type="number"
+                    step="0.01"
+                    min="0.01"
                     placeholder="e.g. 50"
                     value={customAmount}
                     onChange={(e) => setCustomAmount(e.target.value === "" ? "" : Number(e.target.value))}

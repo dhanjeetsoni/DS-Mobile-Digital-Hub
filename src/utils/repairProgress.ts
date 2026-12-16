@@ -2,6 +2,12 @@ import {COUNTER_PAYMENT_METHODS, isCounterPaymentMethod} from "./counterValidati
 import {validDay} from "./businessPeriod";
 import type {RepairJob} from "../types";
 export const REPAIR_STAGES:readonly RepairJob["status"][]=["Received","In Progress","Ready","Delivered","Cancelled / Returned"];
+export function matchesRepairQuery(job: RepairJob, query: string) {
+ const term=query.trim().toLowerCase();
+ if([job.jobNo,job.customerName,job.phone,job.imei,job.device,job.issue].join(" ").toLowerCase().includes(term))return true;
+ const identifier=term.replace(/[\s()+-]/g,"");
+ return /^\d{3,15}$/.test(identifier)&&[job.imei,job.phone].some(value=>value?.replace(/\D/g,"").includes(identifier));
+}
 export function appendRepairStatus(job:RepairJob,next:RepairJob["status"],at:string):RepairJob["statusHistory"]{
  if(!REPAIR_STAGES.includes(next)||job.status===next||!Number.isFinite(Date.parse(at)))return job.statusHistory;
  return [...(job.statusHistory||[]),{from:job.status,to:next,at}];

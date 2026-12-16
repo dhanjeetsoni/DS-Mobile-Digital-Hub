@@ -1,4 +1,4 @@
-import {normalizePurchaseInvoiceDraft, type DraftLine, type PurchaseInvoiceDraft} from "./purchaseInvoiceDraft";
+import {normalizePurchaseInvoiceDraft, purchaseInvoiceLineLimit, PurchaseInvoiceLineLimitError, type DraftLine, type PurchaseInvoiceDraft} from "./purchaseInvoiceDraft";
 
 export type InvoiceWord = {text:string; left:number; right:number; top:number; height:number};
 type Row = {top:number; height:number; words:InvoiceWord[]};
@@ -108,7 +108,7 @@ function itemFrom(words:InvoiceWord[],columns:InvoiceWord[],header:Header,scanne
   return {name,quantity:count,unitPrice,gstPercent:null,unit,lineAmount,discountPercent};
 }
 
-export function parseLocalPurchaseInvoice(pages:{words:InvoiceWord[];scanned:boolean;photograph?:boolean}[]):PurchaseInvoiceDraft {
+export function parseLocalPurchaseInvoice(pages:{words:InvoiceWord[];scanned:boolean;photograph?:boolean}[], onPhotoLine?:(line:DraftLine,verticalPosition:number)=>void):PurchaseInvoiceDraft {
   let supplier="", invoiceRef="", invoiceDate="", total:number|null=null, totalRank=0;
   const lines:DraftLine[]=[];
   for (const {words,scanned,photograph=false} of pages) {
@@ -149,10 +149,38 @@ export function parseLocalPurchaseInvoice(pages:{words:InvoiceWord[];scanned:boo
         continue;
       }
       if (/^(?:sub\s*total|taxable value|(?:[csiu]gst|gst at)\b)/i.test(first)) { header=null;continue; }
-      if (lines.length>=100) continue;
       const line=header&&itemFrom(row,columns,header,scanned,ocrCurrency);
-      if (line) lines.push(line);
+      if (line) {
+        if (lines.length >= purchaseInvoiceLineLimit) throw new PurchaseInvoiceLineLimitError();
+        lines.push(line);
+        if (photograph && onPhotoLine) {
+          const centers = row.map(word=>word.top+word.height/2).sort((a,b)=>a-b);
+          onPhotoLine(line,centers[Math.floor(centers.length/2)]);
+        }
+      }
     }
   }
   return normalizePurchaseInvoiceDraft({supplier,invoiceRef,invoiceDate,total,lines});
+}
+
+export function parseDetailPhotoPasses(block: InvoiceWord[], sparse: InvoiceWord[]): PurchaseInvoiceDraft {
+  // Both reads use the same crop. Compare the same physical row before using
+  // a more complete candidate. Keep the quantities and rates from one read.
+  const rows: { line: DraftLine; y: number }[] = [];
+  const primary = parseLocalPurchaseInvoice([{words:block,scanned:true,photograph:true}], (line,y)=>rows.push({line,y}));
+  const originalRows = [...rows];
+  const alternate = parseLocalPurchaseInvoice([{words:sparse,scanned:true,photograph:true}], (line,y)=>{
+    const closest=originalRows.reduce<typeof rows[number]|undefined>((selected,row)=>{
+      const distance=Math.abs(row.y-y);
+      return distance<0.007&&(!selected||distance<Math.abs(selected.y-y))?row:selected;
+    },undefined);
+    if(!closest){ rows.push({line,y}); return; }
+    const complete=(l:DraftLine)=>l.quantity!==null&&l.unitPrice!==null;
+    if(complete(line)&&!complete(closest.line))closest.line=line;
+  });
+  return normalizePurchaseInvoiceDraft({
+    supplier:primary.supplier||alternate.supplier,invoiceRef:primary.invoiceRef||alternate.invoiceRef,
+    invoiceDate:primary.invoiceDate||alternate.invoiceDate,total:primary.total??alternate.total,
+    lines:rows.sort((a,b)=>a.y-b.y).map(row=>row.line),
+  });
 }

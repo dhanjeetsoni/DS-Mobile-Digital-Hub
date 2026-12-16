@@ -25,5 +25,8 @@ describe("live purchase PDF diagnostic fixture",()=>{
     expect(()=>readPurchaseOcr("not JSON")).toThrow(/readable invoice/);
     expect(()=>readPurchaseOcr('{"lines":[]}')).toThrow(/No supplier/);
     expect(readPurchaseOcr('{"invoiceRef":"A-1","lines":[]}').invoiceRef).toBe("A-1");
+    expect(readPurchaseOcr('{"lineLimitExceeded":true,"lines":[]}')).toEqual({lineLimitExceeded:true,lines:[]});
+    expect(readPurchaseOcr(JSON.stringify({lines:Array.from({length:101},()=>({name:"Test item"}))})))
+      .toEqual({lineLimitExceeded:true,lines:[]});
   });
 });

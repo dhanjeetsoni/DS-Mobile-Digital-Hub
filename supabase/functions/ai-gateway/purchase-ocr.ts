@@ -5,8 +5,9 @@ export const purchaseInvoicePrompt = [
   "Take name from Description of Goods, and keep meaningful model codes and sizes, including continuation text of the same row. Exclude the row number.",
   "Read quantity and its printed unit together. Keep PCS, SET, DOZ and PACKET in their printed units. Do not convert pack or dozen quantities to pieces.",
   "unitPrice is the ORIGINAL printed Rate or price per stated billing unit before discount. The Amount column is lineAmount, not unitPrice. Copy printed discountPercent and gstPercent into separate fields. A discount is not a GST percentage.",
-  "Use exactly this JSON structure: {supplier, invoiceRef, invoiceDate, total, lines:[{name, quantity, unit, unitPrice, lineAmount, discountPercent, gstPercent, brand, category, photoBox}]}. Return null for absent, unreadable, or ambiguous fields. Never derive a missing price, quantity, or tax by arithmetic or from handwriting.",
-  "For photoBox return null unless the invoice holds an actual product photo for this item. Only then bound the photo tightly with normalized x,y,width,height. No document, label, barcode or QR crops. Return at most 100 item rows.",
+  "Use exactly this JSON structure: {supplier, invoiceRef, invoiceDate, total, lineLimitExceeded, lines:[{name, quantity, unit, unitPrice, lineAmount, discountPercent, gstPercent, brand, category, photoBox}]}. Return null for absent, unreadable, or ambiguous fields. Never derive a missing price, quantity, or tax by arithmetic or from handwriting.",
+  "If there are more than 100 item rows across the supplied pages, set lineLimitExceeded to true and return an empty lines array. Otherwise set lineLimitExceeded to false and return all rows.",
+  "For photoBox return null unless the invoice holds an actual product photo for this item. Only then bound the photo tightly with normalized x,y,width,height. No document, label, barcode or QR crops.",
 ].join("\n");
 
 export class UnreadablePurchaseInvoice extends Error {}
@@ -17,6 +18,9 @@ export function readPurchaseOcr(text: unknown) {
   catch { throw new UnreadablePurchaseInvoice("The provider did not return a readable invoice draft."); }
   if (!draft || typeof draft !== "object" || Array.isArray(draft)) {
     throw new UnreadablePurchaseInvoice("The provider did not return a readable invoice draft.");
+  }
+  if (draft.lineLimitExceeded === true || Array.isArray(draft.lines) && draft.lines.length > 100) {
+    return {lineLimitExceeded:true, lines:[]};
   }
   const identified = [draft.supplier, draft.invoiceRef].some(value => typeof value === "string" && value.trim());
   const headerFound = identified || typeof draft.invoiceDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(draft.invoiceDate)

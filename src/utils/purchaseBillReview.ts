@@ -4,10 +4,10 @@ import {normalizePhotoBox} from "./purchaseInvoiceDraft";
 import {productKey} from "./glassStock";
 export const BILL_PAYMENTS=["Paid Cash","Paid Online","Purchased on Credit (Udhaar)"] as const;
 export type BillPayment=(typeof BILL_PAYMENTS)[number];
-export type BillReviewLine={id:string;name:string;brand:string;category:string;quantity:number|null;printedRate:number|null;printedUnit?:string;printedLineAmount?:number;printedDiscountPercent?:number;gstPercent:number|null;landedCost:number|null;sellingPrice:number|null;confidentialPrice:number|null;mrp:number|null;existingId:string;serialized:boolean;photo:string;photoVerified:boolean;verified:boolean;photoRequired?:boolean};
+export type BillReviewLine={id:string;name:string;brand:string;category:string;quantity:number|null;unitsPerBillUnit?:number|null;printedRate:number|null;printedUnit?:string;printedLineAmount?:number;printedDiscountPercent?:number;gstPercent:number|null;landedCost:number|null;landedLineTotal?:number|null;sellingPrice:number|null;confidentialPrice:number|null;mrp:number|null;existingId:string;serialized:boolean;photo:string;photoVerified:boolean;verified:boolean;photoRequired?:boolean};
 export type BillReviewPayload={supplier:string;invoiceRef:string;invoiceDate:string;billTotal:number|null;payment:BillPayment|"";reviewed:boolean;lines:BillReviewLine[]};
-export type BillReviewRecord={id:string;hash:string;revision:number;status:"needs_verification"|"posted";payload:BillReviewPayload;purchaseId?:string|null};
-export type BillReviewSummary={id:string;revision:number;status:BillReviewRecord["status"];supplier:string;invoiceRef:string;invoiceDate:string;total:number|null;lineCount:number;updatedAt:string;purchaseId?:string|null};
+export type BillReviewRecord={id:string;hash:string;revision:number;status:"needs_verification"|"posted";payload:BillReviewPayload;purchaseId?:string|null;discardPending?:boolean};
+export type BillReviewSummary={id:string;revision:number;status:BillReviewRecord["status"];supplier:string;invoiceRef:string;invoiceDate:string;total:number|null;lineCount:number;updatedAt:string;purchaseId?:string|null;discardPending?:boolean};
 export const blankLine=(id:string):BillReviewLine=>({id,name:"",brand:"",category:"General",quantity:null,printedRate:null,gstPercent:null,landedCost:null,sellingPrice:null,confidentialPrice:null,mrp:null,existingId:"",serialized:false,photo:"",photoVerified:false,verified:false});
 export const emptyReview=():BillReviewPayload=>({supplier:"",invoiceRef:"",invoiceDate:"",billTotal:null,payment:"",reviewed:false,lines:[]});
 export const serializedCategory=(s:string)=>/^(new mobile|second-hand mobile|mobile phones?|smartphones?|keypad phones?|mobiles?)$/i.test(s.trim());
@@ -15,6 +15,49 @@ export function reviewFromOcr(draft:PurchaseInvoiceDraft,makeId:()=>string):Bill
  return {...emptyReview(),supplier:draft.supplier,invoiceRef:draft.invoiceRef,invoiceDate:draft.invoiceDate,billTotal:draft.total,lines:draft.lines.map(x=>({...blankLine(makeId()),name:x.name,brand:x.brand||"",category:x.category||"General",quantity:Number.isSafeInteger(x.quantity)&&Number(x.quantity)>0?x.quantity:null,printedRate:x.unitPrice,printedUnit:x.unit,printedLineAmount:x.lineAmount,printedDiscountPercent:x.discountPercent,gstPercent:x.gstPercent,serialized:serializedCategory(x.category||"")}))};
 }
 const isMoney=(n:unknown):n is number=>typeof n==="number"&&Number.isFinite(n)&&n>=0&&n<=100000000&&Math.abs(n*100-Math.round(n*100))<0.00001;
+export function needsBillUnitMapping(unit?: string) {
+ const printed=unit?.trim();
+ return !!printed && !/^(pcs?|pieces?|nos?\.?|units?)$/i.test(printed);
+}
+export function invoiceStockQuantity(line: BillReviewLine): number | null {
+ const units=line.unitsPerBillUnit===undefined&&!needsBillUnitMapping(line.printedUnit)?1:line.unitsPerBillUnit;
+ if(!Number.isSafeInteger(line.quantity)||Number(line.quantity)<1||!Number.isSafeInteger(units)||Number(units)<1)return null;
+ const quantity=Number(line.quantity)*Number(units);
+ return quantity<=100000?quantity:null;
+}
+function invoiceLinePaise(line: BillReviewLine): number | null {
+ if(line.landedLineTotal!==undefined)return isMoney(line.landedLineTotal)?Math.round(line.landedLineTotal*100):null;
+ if(!Number.isSafeInteger(line.quantity)||Number(line.quantity)<1||Number(line.quantity)>100000||!isMoney(line.landedCost))return null;
+ return Number(line.quantity)*Math.round(line.landedCost*100);
+}
+export function invoiceStockCost(line: BillReviewLine) {
+ const quantity=invoiceStockQuantity(line), paise=invoiceLinePaise(line);
+ if(quantity===null||paise===null)return null;
+ const cost=Math.floor(paise/quantity),higherUnits=paise%quantity;
+ return {quantity,lowerCost:cost/100,higherCost:(cost+Number(higherUnits>0))/100,higherUnits};
+}
+export function combineRestockLines(lines: BillReviewLine[], selected: BillReviewLine) {
+ if (!selected.existingId || selected.serialized || serializedCategory(selected.category)) return null;
+ const matches=lines.filter(line=>line.existingId===selected.existingId);
+ const selectedCost=invoiceStockCost(selected);
+ if(matches.length<2||new Set(matches.map(line=>line.id)).size!==matches.length||!selectedCost||selectedCost.higherUnits>0)return null;
+ for(const line of matches){
+  const cost=invoiceStockCost(line);
+  if(line.serialized||line.name!==selected.name||line.brand!==selected.brand||line.category!==selected.category||
+    line.sellingPrice!==selected.sellingPrice||line.printedUnit!==selected.printedUnit||line.unitsPerBillUnit!==selected.unitsPerBillUnit||
+    !cost||cost.higherUnits>0||cost.lowerCost!==selectedCost.lowerCost)return null;
+ }
+ const quantity=matches.reduce((sum,line)=>sum+Number(line.quantity),0);
+ const total=matches.reduce((sum,line)=>sum+invoiceLinePaise(line)!,0)/100;
+ const printedLineAmount=matches.every(line=>isMoney(line.printedLineAmount))
+  ? matches.reduce((sum,line)=>sum+Math.round(Number(line.printedLineAmount)*100),0)/100 : undefined;
+ const combined:BillReviewLine={...selected,quantity,landedCost:null,landedLineTotal:total,printedLineAmount,
+  printedRate:matches.every(line=>line.printedRate===selected.printedRate)?selected.printedRate:null,
+  printedDiscountPercent:matches.every(line=>line.printedDiscountPercent===selected.printedDiscountPercent)?selected.printedDiscountPercent:undefined,
+  gstPercent:matches.every(line=>line.gstPercent===selected.gstPercent)?selected.gstPercent:null,verified:false};
+ if(!invoiceStockCost(combined))return null;
+ return {combined,count:matches.length,lines:lines.flatMap(line=>line.id===selected.id?[combined]:line.existingId===selected.existingId?[]:[line])};
+}
 type CatalogLine={id:string;name:string;brand:string;category:string;sellingPrice:number;isMobilePhone?:boolean;reviewStatus?:string};
 export function matchPurchaseCatalog(lines:BillReviewLine[],catalog:readonly CatalogLine[]){
  const byName=new Map<string,CatalogLine[]>();
@@ -34,15 +77,15 @@ export function invoiceLineMissingFields(line:BillReviewLine){
  const fields:string[]=[];
  if(!line.name.trim())fields.push("Product name");
  if(!Number.isSafeInteger(line.quantity)||Number(line.quantity)<=0)fields.push("Quantity");
- if(!isMoney(line.landedCost))fields.push("Purchase cost");
+ if(invoiceLinePaise(line)===null)fields.push("Purchase cost");
+ if(needsBillUnitMapping(line.printedUnit)&&invoiceStockQuantity(line)===null)fields.push("Units per billed unit");
  if(!isMoney(line.sellingPrice)||line.sellingPrice<=0)fields.push("Selling price");
  if(!line.existingId&&line.photoRequired&&!isSafeProductPhoto(line.photo))fields.push("Product photo");
  if(line.photo&&!line.photoVerified)fields.push("Photo verification");
  return fields;
 }
-// Prefill only when the whole invoice reconciles and each candidate is exact
-// to one paise per billing unit. The owner still verifies every line.
-export function reconcilePrintedCosts(draft:BillReviewPayload):number[]|null {
+// Prefill only when the printed amounts reconcile to the whole bill.
+export function reconcilePrintedLineTotals(draft:BillReviewPayload):number[]|null {
   if(!isMoney(draft.billTotal)||!draft.lines.length)return null;
   let fullTotal=0;
   const costs:number[]=[];
@@ -55,13 +98,12 @@ export function reconcilePrintedCosts(draft:BillReviewPayload):number[]|null {
     const expected=Math.round(beforeDiscount*(100-discount)/100);
     const amount=isMoney(line.printedLineAmount)?Math.round(line.printedLineAmount*100):null;
     if(amount!==null&&amount!==expected||discount>0&&amount===null)return null;
-    if(expected%count!==0)return null;
     fullTotal+=expected;
-    costs.push(expected/count/100);
+    costs.push(expected/100);
   }
   return Number.isSafeInteger(fullTotal)&&fullTotal===Math.round(draft.billTotal*100)?costs:null;
 }
-export function reviewTotal(p:BillReviewPayload){return p.lines.reduce((sum,l)=>sum+(Number.isSafeInteger(l.quantity)&&Number(l.quantity)>0&&isMoney(l.landedCost)?Number(l.quantity)*Math.round(l.landedCost*100):0),0)/100;}
+export function reviewTotal(p:BillReviewPayload){return p.lines.reduce((sum,l)=>sum+(invoiceLinePaise(l)??0),0)/100;}
 export function billReviewIssues(p:BillReviewPayload):string[]{
  const issues:string[]=[];
  if(!p.supplier.trim()||p.supplier.length>200)issues.push("Enter verified supplier.");
@@ -74,9 +116,11 @@ export function billReviewIssues(p:BillReviewPayload):string[]{
  p.lines.forEach((l,i)=>{const prefix="Line "+(i+1)+": ";
   if(!l.name.trim()||!l.category.trim()||l.name.length>200||l.category.length>100||l.brand.length>100)issues.push(prefix+"verify product identity.");
   if(l.serialized||serializedCategory(l.category))issues.push(prefix+"use Mobile & IMEI registration for serial-tracked stock.");
-  if(!Number.isSafeInteger(l.quantity)||Number(l.quantity)<1||Number(l.quantity)>100000||!isMoney(l.landedCost))issues.push(prefix+"enter quantity and verified landed cost.");
+  const cost=invoiceStockCost(l);
+  if(invoiceStockQuantity(l)===null)issues.push(prefix+"check quantity and the number of stock units per billed unit.");
+  if(invoiceLinePaise(l)===null)issues.push(prefix+"enter verified landed cost.");
   if(l.existingId){if(seen.has(l.existingId))issues.push(prefix+"combine duplicate existing product lines.");seen.add(l.existingId);}
-  else if(!isMoney(l.sellingPrice)||l.sellingPrice<=0||(isMoney(l.landedCost)&&l.sellingPrice<l.landedCost)||l.confidentialPrice!==null&&(!isMoney(l.confidentialPrice)||l.confidentialPrice>l.sellingPrice||l.confidentialPrice<Number(l.landedCost))||l.mrp!==null&&(!isMoney(l.mrp)||l.mrp<l.sellingPrice))issues.push(prefix+"verify selling/confidential/MRP prices.");
+  else if(!isMoney(l.sellingPrice)||l.sellingPrice<=0||(cost!==null&&l.sellingPrice<cost.higherCost)||l.confidentialPrice!==null&&(!isMoney(l.confidentialPrice)||l.confidentialPrice>l.sellingPrice||cost!==null&&l.confidentialPrice<cost.higherCost)||l.mrp!==null&&(!isMoney(l.mrp)||l.mrp<l.sellingPrice))issues.push(prefix+"verify selling/confidential/MRP prices.");
   if(!l.existingId&&l.photoRequired&&!isSafeProductPhoto(l.photo))issues.push(prefix+"attach a product photo.");
   else if(l.photo&&(!l.photoVerified||!isSafeProductPhoto(l.photo)))issues.push(prefix+"verify cropped product photo or remove it.");
   if(!l.verified)issues.push(prefix+"needs verification.");
@@ -140,7 +184,7 @@ export function purchasePreflight(p:BillReviewPayload,today:string,products:read
    const x=byId.get(l.existingId);
    if(!x||x.isMobilePhone||serializedCategory(x.category)||x.reviewStatus==="pending_review")issues.push(label+"select a current non-serialized live product.");
    else if(x.name!==l.name||x.brand!==l.brand||x.category!==l.category||x.sellingPrice!==l.sellingPrice)issues.push(label+"catalog changed. Select the stock destination again and verify.");
-   else if(!isMoney(x.sellingPrice)||x.sellingPrice<=0||x.sellingPrice<Number(l.landedCost))issues.push(label+"catalog selling price must cover landed cost.");
+   else if(!isMoney(x.sellingPrice)||x.sellingPrice<=0||x.sellingPrice<(invoiceStockCost(l)?.higherCost??0))issues.push(label+"catalog selling price must cover landed cost.");
   }else if(l.name.trim()){
    const model=normalize(l.name),brand=normalize(l.brand),brands=existing.get(model);
    if(brands&&(!brand||brands.has(brand)))issues.push(label+"matching catalog product found. Check stock destination before creating a duplicate.");

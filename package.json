@@ -16,7 +16,7 @@
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
-    "android:prepare": "node scripts/ci-wire-android-biometric-permission.mjs && node scripts/ci-wire-android-counter-printer.mjs && node scripts/ci-wire-android-brand.mjs",
+    "android:prepare": "node scripts/ci-wire-android-biometric-permission.mjs && node scripts/ci-wire-android-counter-printer.mjs && node scripts/ci-wire-android-brand.mjs && node scripts/ci-wire-android-navigation.mjs",
     "android:init": "tauri android init",
     "preandroid:mobile:dev": "npm run android:prepare",
     "android:mobile:dev": "tauri android dev --config src-tauri/tauri.mobile-android.conf.json",
@@ -58,6 +58,7 @@
     "zustand": "^5.0.7"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.6.3",
     "@tauri-apps/cli": "^2.8.4",
     "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",

@@ -1,15 +1,18 @@
+import {StockBarcodeLookup} from "./StockBarcodeLookup";
+import {sameStockBarcode,type BarcodeCatalogProduct} from "../../supabase/functions/_shared/stockBarcode";
 import {useEffect,useRef,useState,type ChangeEvent} from "react";
 import {Camera,Loader2,Minus,Plus,Sparkles} from "lucide-react";
 import {WholesalerField} from "./WholesalerField";
 import type {Database,GlassStockTemplate,Product,StockBatch} from "../types";
 import {genBarcode,genSku,todayStr,uid} from "../utils/fifoEngine";
-import {getPriceSuggestion,processAccessoryOcr,type PriceSuggestion} from "../utils/aiOcr";
+import {readStockPhoto} from "../utils/stockPhotoOcr";
+import {getPriceSuggestion,type PriceSuggestion} from "../utils/aiOcr";
 import {compressImageForScan,compressImageToDataUrl} from "../utils/imageCompress";
 import {uploadProductPhotoOrFallback} from "../services/photoStorage";
 import {isCloudConfigured} from "../services/supabaseClient";
 import {queueOfflineOperation,upsertProductCatalog} from "../services/repository";
 import {LatestDraft,validMoney,validStockQuantity} from "../utils/counterValidation";
-import {GLASS_CATEGORY,GLASS_QUALITIES,glassPrice,glassStockName,printedPhoneModels,productKey,type GlassQuality} from "../utils/glassStock";
+import {GLASS_CATEGORY,GLASS_QUALITIES,glassPrice,glassStockName,productKey,type GlassQuality} from "../utils/glassStock";
 import {detectBrandFromModel} from "../utils/phoneModelCatalog";
 
 const QTY_SHORTCUTS=[5,10,12,24];
@@ -18,6 +21,7 @@ const splitModels=(value:string)=>[...new Set(value.split(/[,;\n]/).map(s=>s.tri
 interface QuickStockAddModalProps {
   isOpen:boolean;
   onOpenBillReview?:()=>void;
+  onStockInward?:(product:Product)=>void;
   onClose:()=>void;
   db:Database;
   storeId?:string;
@@ -26,15 +30,17 @@ interface QuickStockAddModalProps {
   toast:(msg:string,type?:"green"|"red"|"amber")=>void;
 }
 
-export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,onCreated,onSaveTemplates,toast}:QuickStockAddModalProps) {
+export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,onStockInward,db,storeId,onCreated,onSaveTemplates,toast}:QuickStockAddModalProps) {
   const fileInput=useRef<HTMLInputElement>(null);
+  const backInput=useRef<HTMLInputElement>(null);
+  const readingFlight=useRef(false);
   const generation=useRef(new LatestDraft());
   const [quality,setQuality]=useState<GlassQuality|"">("");
   const [line,setLine]=useState("");
   const [supplier,setSupplier]=useState("");
   const [repeat,setRepeat]=useState(true);
   const [photo,setPhoto]=useState("");
-  const [photoStatus,setPhotoStatus]=useState("");
+  const [backPhoto,setBackPhoto]=useState("");
   const [reading,setReading]=useState(false);
   const [readingResult,setReadingResult]=useState("");
   const [name,setName]=useState("");
@@ -46,53 +52,67 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,o
   const [purchase,setPurchase]=useState<number|null>(null);
   const [confidential,setConfidential]=useState<number|null>(null);
   const [mrp,setMrp]=useState<number|null>(null);
+  const [detectedMrp,setDetectedMrp]=useState<number|null>(null);
+  const listedMrp=mrp??detectedMrp;
   const [suggestion,setSuggestion]=useState<PriceSuggestion|null>(null);
   const [suggesting,setSuggesting]=useState(false);
   const [sessionCount,setSessionCount]=useState(0);
+  const [barcode,setBarcode]=useState("");
+  const matchingBarcode=db.products.find(product=>sameStockBarcode(product.barcode,barcode));
+  const fillFromBarcode=(product:BarcodeCatalogProduct)=>{
+    setName(current=>current.trim()?current:product.name);
+    setBrand(current=>current.trim()?current:product.brand);
+    if(product.priceInr!==null)setSelling(current=>current??product.priceInr);
+    if(product.photos[0])setPhoto(current=>current||product.photos[0]);
+    if(product.photos[1])setBackPhoto(current=>current||product.photos[1]);
+  };
   const appliedPreset=quality?glassPrice(db.settings.glassPrices,quality):null;
   const price=selling??appliedPreset;
   useEffect(()=>()=>generation.current.cancel(),[]);
 
   const reset=(keepPrices:boolean)=>{
     generation.current.cancel();
-    setPhoto("");setPhotoStatus("");setReading(false);setReadingResult("");
-    setName("");setBrand("");setCategory("General");setModels("");setQty(1);
+    readingFlight.current=false;
+    setPhoto("");setBackPhoto("");setReading(false);setReadingResult("");setBarcode("");
+    setName("");setBrand("");setCategory("General");setModels("");setQty(1);setDetectedMrp(null);
     setSuggestion(null);setSuggesting(false);
     if(keepPrices){setSelling(price);return;}
     setLine("");setSupplier("");setSelling(null);setPurchase(null);setConfidential(null);setMrp(null);
   };
 
-  const handlePhoto=async(e:ChangeEvent<HTMLInputElement>)=>{
-    const file=e.target.files?.[0];e.target.value="";if(!file)return;
+  const handlePhoto=async(e:ChangeEvent<HTMLInputElement>, side:"front"|"back")=>{
+    const file=e.target.files?.[0];e.target.value="";if(!file||readingFlight.current)return;
     if(!file.type.startsWith("image/")||file.size>20*1024*1024){toast("Choose an image up to 20 MB.","amber");return;}
     const token=generation.current.begin();
     const current=()=>generation.current.current(token);
-    setReading(true);setPhotoStatus("");setReadingResult("");setPhoto("");setSuggestion(null);setSuggesting(false);
+    const setImage=side==="front"?setPhoto:setBackPhoto;
+    readingFlight.current=true;
+    setReading(true);setReadingResult("");setSuggesting(false);
     try {
       const localPhoto=await compressImageToDataUrl(file);if(!current())return;
-      setPhoto(localPhoto);
+      setImage(localPhoto);
       const upload=uploadProductPhotoOrFallback(storeId,uid("qsa"),file).then(({url,uploaded})=>{
-        if(current()){setPhoto(url);setPhotoStatus(uploaded?"Photo stored":"Photo ready on this device");}
-      }).catch(()=>{if(current())setPhotoStatus("Photo ready on this device");});
+        if(current()&&uploaded)setImage(url);
+      }).catch(()=>{});
       let detectedModels:string[]=[];
-      if(quality)try {
-        const {readInvoiceImageWords}=await import("../utils/deviceInvoiceImage");
-        detectedModels=printedPhoneModels((await readInvoiceImageWords(file)).map(w=>w.text).join(" "));
-      }catch{/* An unreadable label can still become a draft. */}
-      let detectedName="",detectedBrand="",detectedCategory="General";
-      if(current()&&(!quality||!detectedModels.length))try {
+      let detectedName="",detectedBrand="",detectedCategory="General",printedMrp:number|undefined;
+      if(current())try {
         const scanPhoto=await compressImageForScan(file).catch(()=>localPhoto);
         if(!current())return;
-        const result=await processAccessoryOcr(scanPhoto);
-        detectedName=[result.brand,result.productName].filter(Boolean).join(" — ").slice(0,160);
+        const result=await readStockPhoto(scanPhoto,file,Boolean(quality));
+        detectedName=result.productName?[result.brand,result.productName].filter(Boolean).join(" — ").slice(0,160):"";
         detectedBrand=result.brand||"";detectedCategory=result.category||"General";
         detectedModels=splitModels(result.compatibleModels.filter(v=>typeof v==="string").join(","));
+        printedMrp=result.printedMrp;
       }catch{/* The original and typed details remain available. */}
       if(!current())return;
-      setModels(old=>old||detectedModels.join(", "));
-      setName(old=>old||detectedName);setBrand(old=>old||detectedBrand);setCategory(detectedCategory);
-      setReadingResult(detectedModels.length?"Check the detected phone models.":detectedName?"Check the detected item.":"Model unreadable. Type it or keep the item pending.");
-      if(!quality&&detectedName){
+      const modelsFound=new Set(detectedModels.map(model=>model.toLowerCase()));
+      setModels(old=>splitModels([...splitModels(old).filter(model=>!modelsFound.has(model.toLowerCase())),...detectedModels].join(",")).join(", "));
+      setName(old=>old||detectedName);setBrand(old=>old||detectedBrand);
+      setCategory(old=>old==="General"||old==="Accessories"?detectedCategory:old);
+      if(validMoney(printedMrp)&&printedMrp>0)setDetectedMrp(old=>old??printedMrp);
+      setReadingResult(detectedModels.length?"Check the detected phone models.":detectedName||printedMrp?"Check the detected item.":"This photo had no readable product details.");
+      if(!quality&&detectedName&&!name){
         setSuggesting(true);
         void getPriceSuggestion({brand:detectedBrand,productName:detectedName,category:detectedCategory})
           .then(result=>{if(current())setSuggestion(result);}).catch(()=>{})
@@ -101,7 +121,7 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,o
       await upload;
     }catch(error){
       if(current())toast(error instanceof Error?error.message:"Photo processing failed.","red");
-    }finally{if(current())setReading(false);}
+    }finally{if(current()){readingFlight.current=false;setReading(false);}}
   };
 
   const templates=db.settings.glassStockTemplates??[];
@@ -115,7 +135,7 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,o
   };
 
   const validPrices=()=>{
-    if([price,purchase,confidential,mrp].some(value=>value!==null&&(!validMoney(value)||value>100_000_000))){
+    if([price,purchase,confidential,listedMrp].some(value=>value!==null&&(!validMoney(value)||value>100_000_000))){
       toast("Enter valid prices up to two decimal places.","amber");return false;
     }
     if((confidential&&price&&confidential>price)||(confidential&&purchase&&confidential<purchase)){
@@ -127,7 +147,7 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,o
   const saveTemplate=()=>{
     if(!quality||!line.trim()||!price){toast("Enter a glass line and selling price to save a template.","amber");return;}
     if(!validPrices())return;
-    const entry:GlassStockTemplate={label:line.trim(),quality,purchasePrice:purchase,confidentialPrice:confidential,sellingPrice:price,mrp,supplier:supplier.trim()};
+    const entry:GlassStockTemplate={label:line.trim(),quality,purchasePrice:purchase,confidentialPrice:confidential,sellingPrice:price,mrp:listedMrp,supplier:supplier.trim()};
     const others=templates.filter(template=>templateKey(template)!==templateKey(entry));
     if(others.length>=80){toast("You can save up to 80 glass templates.","amber");return;}
     onSaveTemplates([...others,entry]);
@@ -135,7 +155,7 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,o
   };
 
   const save=()=>{
-    if(reading||(!photo&&!name.trim()&&!models.trim()))return;
+    if(readingFlight.current||!photo||!backPhoto||matchingBarcode)return;
     if(!validStockQuantity(qty,1)){toast("Enter a whole stock quantity.","amber");return;}
     if(!validPrices())return;
     const compatibleModels=splitModels(models);
@@ -147,9 +167,9 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,o
     }
     const product:Product={
       id:uid("p"),name:itemName,category:itemCategory,brand:itemBrand,
-      sku:genSku(quality||itemCategory==="Curved Glass"?"GLS":itemCategory==="Back Covers"?"CVR":"ACC"),barcode:genBarcode(),
-      photo,photos:photo?[photo]:[],purchasePrice:purchase,pendingCost:purchase===null,
-      confidentialPrice:confidential||null,sellingPrice:price??0,mrp:mrp||null,stock:qty,minStock:0,
+      sku:genSku(quality||itemCategory==="Curved Glass"?"GLS":itemCategory==="Back Covers"?"CVR":"ACC"),barcode:barcode.trim()||genBarcode(),
+      photo,photos:[photo,backPhoto],purchasePrice:purchase,pendingCost:purchase===null,
+      confidentialPrice:confidential||null,sellingPrice:price??0,mrp:listedMrp||null,stock:qty,minStock:0,
       warrantyEnabled:false,warrantyMonths:0,requireCustomerDetails:false,supplier:supplier.trim(),notes:"",
       compatibleModels,createdAt:new Date().toISOString(),reviewStatus:"pending_review",
     };
@@ -181,11 +201,25 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,o
       setSelling(null);setPurchase(null);setMrp(null);setConfidential(null);setSupplier("");setLine("");}} disabled={reading}>
       <option value="">Other accessories</option><option value="standard">Tempered Glass · Standard</option><option value="premium">Tempered Glass · Premium</option>
     </select></label>
-    <input ref={fileInput} aria-label="Product photo file" type="file" accept="image/*" capture="environment" hidden onChange={handlePhoto}/>
-    {photo&&<img src={photo} alt="Product draft" className="jam-fast-photo"/>}
-    <button className="btn" type="button" onClick={()=>fileInput.current?.click()}><Camera size={17}/> {photo?"Retake product photo":"Choose product photo"}</button>
-    {reading?<p className="hint" role="status"><Loader2 size={14} className="spin"/> Reading product label…</p>:readingResult&&<p className="hint" role="status">{readingResult}</p>}
-    {photoStatus&&<p className="hint">{photoStatus}</p>}
+    <StockBarcodeLookup key={sessionCount} products={db.products} barcode={barcode} onBarcode={setBarcode}
+      onCatalog={fillFromBarcode} onStockInward={onStockInward} disabled={reading}/>
+    <fieldset className="jam-stock-photos">
+      <legend>Product photos (required)</legend>
+      <p className="hint">Upload the front and back of the pack. AI reads both photos and saves them with the product.</p>
+      <input ref={fileInput} aria-label="Product photo file" type="file" accept="image/*" capture="environment" hidden onChange={e=>void handlePhoto(e,"front")}/>
+      <input ref={backInput} aria-label="Product back photo file" type="file" accept="image/*" capture="environment" hidden onChange={e=>void handlePhoto(e,"back")}/>
+      <div className="jam-stock-photo-grid">
+        <div>
+          {photo&&<img src={photo} alt="Product front" className="jam-fast-photo"/>}
+          <button className="btn" type="button" disabled={reading} onClick={()=>fileInput.current?.click()}><Camera size={17}/> {photo?"Retake front photo":"Add front photo"}</button>
+        </div>
+        <div>
+          {backPhoto&&<img src={backPhoto} alt="Product back" className="jam-fast-photo"/>}
+          <button className="btn" type="button" disabled={reading} onClick={()=>backInput.current?.click()}><Camera size={17}/> {backPhoto?"Retake back photo":"Add back photo"}</button>
+        </div>
+      </div>
+      <p className="hint" role="status">{reading?<><Loader2 size={14} className="spin"/> Reading product label…</>:readingResult}</p>
+    </fieldset>
     {!quality&&<label className="field">Product name<input value={name} maxLength={160} onChange={e=>setName(e.target.value)}/></label>}
     {quality&&<label className="field">Glass line<input value={line} maxLength={72} placeholder="e.g. SuperX 280" onChange={e=>setLine(e.target.value)}/></label>}
     <label className="field">Phone models<input value={models} maxLength={360} placeholder="For example, Samsung Galaxy A54 5G" onChange={e=>setModels(e.target.value)}/></label>
@@ -203,13 +237,13 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,db,storeId,o
     <details><summary>Purchase cost, confidential price and MRP</summary>
       <label className="field">Purchase cost (₹)<input type="number" min="0" step="0.01" value={purchase??""} onChange={e=>setPurchase(e.target.value===""?null:Number(e.target.value))}/></label>
       <label className="field">Confidential price (₹)<input type="number" min="0" step="0.01" value={confidential??""} onChange={e=>setConfidential(e.target.value===""?null:Number(e.target.value))}/></label>
-      <label className="field">MRP (₹)<input type="number" min="0" step="0.01" value={mrp??""} onChange={e=>setMrp(e.target.value===""?null:Number(e.target.value))}/></label>
+      <label className="field">MRP (₹)<input type="number" min="0" step="0.01" value={listedMrp??""} onChange={e=>setMrp(e.target.value===""?null:Number(e.target.value))}/></label>
     </details>
     {quality&&<div className="jam-stock-shortcuts">
       <label><input type="checkbox" checked={repeat} onChange={e=>setRepeat(e.target.checked)}/> Reuse prices and wholesaler for next model</label>
       <button className="btn sm" type="button" onClick={saveTemplate}>Save glass template</button>
     </div>}
     <div className="modal-actions"><button className="btn" type="button" onClick={onClose}>Done</button>
-      <button className="btn primary" type="button" disabled={reading||(!photo&&!name.trim()&&!models.trim())} onClick={save}>Save pending &amp; add next</button></div>
+      <button className="btn primary" type="button" disabled={reading||!photo||!backPhoto||!!matchingBarcode} onClick={save}>Save pending &amp; add next</button></div>
   </section></div>;
 }

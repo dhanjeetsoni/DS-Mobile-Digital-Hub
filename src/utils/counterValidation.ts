@@ -9,6 +9,14 @@ export function validMoney(value:unknown):value is number{
  if(typeof value!=="number"||!Number.isFinite(value)||value<0)return false;
  const paise=value*100;return Number.isSafeInteger(Math.round(paise))&&Math.abs(paise-Math.round(paise))<0.00001;
 }
+
+export function cashChange(total: number, input: string) {
+  const amount = input.trim();
+  const received = amount === "" ? total : Number(amount);
+  if (!validMoney(total) || !validMoney(received) || (amount !== "" && !/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(amount))) return null;
+  const difference = Math.round(received * 100) - Math.round(total * 100);
+  return { received, change: Math.max(0, difference) / 100, remaining: Math.max(0, -difference) / 100 };
+}
 export function validStockQuantity(value:unknown,minimum=0):boolean{
  return typeof value==="number"&&Number.isSafeInteger(value)&&value>=minimum&&value<=2147483647;
 }

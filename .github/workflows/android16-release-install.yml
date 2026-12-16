@@ -1,0 +1,88 @@
+name: Android 16 released APK install check
+on:
+  push:
+    branches: [hardening/android16-install-20261216]
+permissions:
+  contents: read
+jobs:
+  install:
+    name: Android 16 (${{ matrix.page_size }} KiB)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: google_apis
+            page_size: 4
+          - target: google_apis_ps16k
+            page_size: 16
+    env:
+      BASELINE: '1.2.7'
+      CANDIDATE: '1.2.8'
+      PACKAGE: com.dsmobile.digitalhub
+    steps:
+      - name: Fetch the published APKs and verify their exact checksums
+        run: |
+          set -euo pipefail
+          fetch_apk() {
+            curl --fail --location --silent --show-error --retry 3 \
+              "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${1}/Jai-Ambey-Unified.apk" \
+              --output "$2"
+          }
+          fetch_apk "$BASELINE" baseline.apk
+          fetch_apk "$CANDIDATE" 'Jai-Ambey-Unified (3).apk'
+          sha256sum --check <<'CHECKSUMS'
+          e5ef474ed55b4c4ba1c63f3e83241f2df084cbe948efd56bbe2b2701cff2e9fc  baseline.apk
+          48dd2efc1519543d62cab93a869ec7ea01b0739d561de4bd0d41a89ce016969f  Jai-Ambey-Unified (3).apk
+          CHECKSUMS
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Verify baseline upgrade and fresh install on Android 16
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 36
+          arch: x86_64
+          target: ${{ matrix.target }}
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            set -eu
+            mkdir -p install-diagnostics
+            trap 'adb logcat -d -s PackageManager PackageInstaller Installer AndroidRuntime > install-diagnostics/package-manager.log || true' EXIT
+            test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+            test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 36
+            test "$(adb shell getconf PAGE_SIZE | tr -d '\r')" = "$((1024 * ${{ matrix.page_size }}))"
+            package_field() { adb shell dumpsys package "$PACKAGE" | tr -d '\r' | sed -n "s/^[[:space:]]*$1=//p" | head -n1; }
+            install() {
+              adb install --no-streaming "$@" > install-diagnostics/install.log 2>&1 || {
+                cat install-diagnostics/install.log
+                exit 1
+              }
+              cat install-diagnostics/install.log
+              grep -Fx Success install-diagnostics/install.log
+            }
+            install baseline.apk
+            test "$(package_field versionName)" = "$BASELINE"
+            original_install="$(package_field firstInstallTime)"
+            test -n "$original_install"
+            install -r 'Jai-Ambey-Unified (3).apk'
+            test "$(package_field versionName)" = "$CANDIDATE"
+            test "$(package_field firstInstallTime)" = "$original_install"
+            adb shell am start -W -n "$PACKAGE/.MainActivity" | tee install-diagnostics/upgrade-launch.log
+            grep -F 'Status: ok' install-diagnostics/upgrade-launch.log
+            adb uninstall "$PACKAGE"
+            install 'Jai-Ambey-Unified (3).apk'
+            test "$(package_field versionName)" = "$CANDIDATE"
+            adb shell am start -W -n "$PACKAGE/.MainActivity" | tee install-diagnostics/fresh-launch.log
+            grep -F 'Status: ok' install-diagnostics/fresh-launch.log
+      - name: Upload package manager diagnostics
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: package-manager-${{ matrix.page_size }}kb
+          path: install-diagnostics
+          if-no-files-found: ignore

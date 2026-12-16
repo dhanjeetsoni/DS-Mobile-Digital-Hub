@@ -52,6 +52,7 @@ async function checkMobileLayout(p, feature, modal=false) {
 // This test attaches to the actual DEBUG APK's Android System WebView.
 const packageName="com.dsmobile.digitalhub";
 const adb=(...args)=>execFileSync("adb",args,{encoding:"utf8"}).trim();
+const keyboardShown=()=>/^[ \t]*mInputShown=true(?:[ \t]|$)/m.test(adb("shell","dumpsys","input_method"));
 const platform="native-android",mobile=true;
 for(const role of ["staff","manager"]){
  let browser,ctx,p;
@@ -232,8 +233,7 @@ for(const role of ["staff","manager"]){
      await serviceTitle.click();
      let imeVisible=false;
      for(let i=0;i<8;i++){
-      const ime=adb("shell","dumpsys","input_method");
-      imeVisible=/mInputShown=true|mIsInputViewShown=true/.test(ime);
+      imeVisible=keyboardShown();
       if(imeVisible)break;await new Promise(r=>setTimeout(r,250));
      }
      if(imeVisible){
@@ -258,14 +258,7 @@ for(const role of ["staff","manager"]){
      await p.getByRole("button",{name:"+ Custom Service",exact:true}).click();
      await service.waitFor();
      await p.evaluate(()=>document.activeElement instanceof HTMLElement&&document.activeElement.blur());
-     const isImeShown=()=>/mInputShown=true|mIsInputViewShown=true/.test(adb("shell","dumpsys","input_method"));
-     if(isImeShown()) {
-      // Android owns the first Back while its keyboard is visible.
-      adb("shell","input","keyevent","KEYCODE_BACK");
-      for(let i=0;i<12&&isImeShown();i++)await new Promise(r=>setTimeout(r,250));
-      assert(!isImeShown(),"Android keyboard still visible before popup Back test");
-      await service.waitFor();
-     }
+     const keyboardBeforeBack=keyboardShown();
      await p.evaluate(()=>{
       const dispatch=window.jaiAmbeyHandleAndroidBack;
       if(typeof dispatch!=="function")throw Error("Android WebView Back handler missing");
@@ -276,6 +269,12 @@ for(const role of ["staff","manager"]){
       };
      });
      adb("shell","input","keyevent","KEYCODE_BACK");
+     if(keyboardBeforeBack) {
+      // The native keyboard may consume Back before the app sees it.
+      const reachedWebView=await p.waitForFunction(()=>window.nativeBackDispatchCount===1,undefined,{timeout:2500})
+       .then(()=>true,()=>false);
+      if(!reachedWebView&&!keyboardShown())adb("shell","input","keyevent","KEYCODE_BACK");
+     }
      await p.waitForFunction(()=>window.nativeBackDispatchCount===1,undefined,{timeout:8000});
      await service.waitFor({state:"hidden"});
      assert.equal(await line.locator(".qtyval").innerText(),"1");
@@ -287,6 +286,7 @@ for(const role of ["staff","manager"]){
      await line.waitFor();
      assert.equal(await line.getByRole("spinbutton",{name:"Unit price for CI platform service"}).inputValue(),"49.75");
      results.push({platform,role,feature:"Android Back closes popup and Home/resume keeps the active bill",status:"functional"});
+     console.log("PASS native Back dispatch and Home/resume preserves active bill "+role);
 
      await p.locator("#pos-cart-section select").first().selectOption("Credit / Udhaar");
      await p.getByRole("button",{name:"Hold Cart (F4)",exact:true}).click();

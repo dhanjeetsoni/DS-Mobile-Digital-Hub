@@ -3,7 +3,7 @@ import {chromium} from "playwright";
 import {execFileSync,spawn} from "node:child_process";
 import {mkdirSync,writeFileSync,readFileSync,rmSync} from "node:fs";
 import assert from "node:assert/strict";
-import {stockProbe,stockServerId,lastProduct,catalogProductId,catalogRows,scopedCatalog,sampleProductsCount,addLateCatalogItem,enterDemoStock,verifyDemoStockRequest,newStockName,checkGlassPresets} from "./fixtures/catalog-stress.mjs";
+import {stockProbe,stockServerId,lastProduct,catalogProductId,catalogRows,scopedCatalog,sampleProductsCount,addLateCatalogItem,enterDemoStock,verifyDemoStockRequest,newStockName,stockPhotoOcrFixture,glassStockFixture,checkGlassPresets} from "./fixtures/catalog-stress.mjs";
 const host="https://dsmdh-ci.invalid",shop="11111111-1111-4111-8111-111111111111";
 const ids={manager:"22222222-2222-4222-8222-222222222222",staff:"33333333-3333-4333-8333-333333333333"};
 const results=[];
@@ -103,6 +103,7 @@ for(const role of ["staff","manager"]){
   assert(/^https?:\/\/(tauri\.localhost|localhost)(:\d+)?$/.test(url),"Unexpected native origin "+url);
     const state=scopedCatalog(role);
     let nativeSalePosts=0;
+    let stockPhotoScans=0,glassWrites=0;
     let signInCount=0,hasPin=false,disabled=false,serverStock=10,stockReadFailed=false,stockReadCount=0,lastStock=9,createdDemoStock=0,latePageReads=0;const unexpected=[],errors=[],rpcCalls=[];
     p.on("pageerror",e=>errors.push(e.message));
     // Fail-safe isolation: every non-local request is intercepted, no real database,
@@ -132,13 +133,9 @@ for(const role of ["staff","manager"]){
       if(name==="get_own_pin_status")return json({hasPin,revision:hasPin?"fixture-r1":"fixture-r0",lockedUntil:null});
       if(name==="change_my_pin"){const b=req.postDataJSON();if(role!=="manager"||b?.p_new_pin!=="5826"||hasPin)return json({ok:false});hasPin=true;return json({ok:true,revision:"fixture-r1"});}
       if(name==="verify_own_pin")return json({ok:req.postDataJSON()?.p_pin==="5826",revision:"fixture-r1"});
-      if(name==="upsert_product_catalog"&&req.postDataJSON().p_name==="Tempered Glass · Vivo Y20 · Standard"){
-       assert.equal(role,"manager");
-       const body=req.postDataJSON();
-       assert.equal(body.p_review_status,"pending_review");
-       assert.equal(body.p_selling_price,99.5);
-       assert.equal(body.p_pending_cost,true);
-       return json("14444444-4444-4444-8444-222222222222");
+      if(name==="upsert_product_catalog"){
+       const glassId=glassStockFixture(req.postDataJSON(),role);
+       if(glassId){glassWrites++;return json(glassId);}
       }
       if(name==="upsert_product_catalog"&&req.postDataJSON().p_name===newStockName){
        assert.equal(role,"manager");verifyDemoStockRequest(req.postDataJSON());createdDemoStock++;
@@ -173,6 +170,9 @@ for(const role of ["staff","manager"]){
       return json(rows);
      }
      if(u.pathname.startsWith("/rest/v1/")&&req.method()==="GET")return json([]);
+     if(u.pathname==="/functions/v1/ai-gateway/ocr-accessory"&&role==="manager"){
+      return json(stockPhotoOcrFixture(req.postDataJSON(),++stockPhotoScans));
+     }
      if(u.pathname.startsWith("/functions/v1/"))return json({error:"External providers disabled in fixture"},503);
      unexpected.push(req.method()+" "+u.pathname);return json({error:"Unexpected fixture request"},503);
     });
@@ -380,8 +380,12 @@ for(const role of ["staff","manager"]){
       await p.getByRole("button",{name:/Add New Item/}).click();
       await enterDemoStock(p);
       assert.equal(createdDemoStock,1);
+      assert.equal(stockPhotoScans,2);
+      console.log("PASS two photo OCR responses populate and save stock on Android");
       results.push({platform,role,feature:"Owner creates stock on Android with private cost fields",status:"functional"});
       await checkGlassPresets(p,process.argv[2]==="390");
+      assert.equal(stockPhotoScans,8);
+      assert.equal(glassWrites,3);
       results.push({platform,role,feature:"glass presets and pending stock on native Android",status:"functional"});
       // Actual production-variant UI navigation, not a desktop build
       // merely resized to phone width. Mock data only, no live writes.

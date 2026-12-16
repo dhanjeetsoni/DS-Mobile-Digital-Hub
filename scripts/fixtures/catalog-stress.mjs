@@ -55,6 +55,14 @@ export function verifyStockPhotos(body){
  assert.notEqual(body.p_photos[0],body.p_photos[1]);
 }
 export const newStockName="QA New Stock";
+export function stockPhotoOcrFixture(body,scanNumber){
+ assert.match(body?.image,/^data:image\/jpeg;base64,/);
+ const fields=[
+  {brand:"CI Demo",productName:"Demo Cable",category:"Cable",compatibleModels:["Samsung Galaxy A54 5G"]},
+  {brand:"Do not replace front brand",printedMrp:119,compatibleModels:["samsung galaxy a54 5g","Realme C63"]}
+ ];
+ return {success:true,data:fields[scanNumber-1]??{compatibleModels:[]}};
+}
 export async function enterDemoStock(page){
  const editor=page.locator(".ds-product-editor");
  const save=editor.getByRole("button",{name:"Save Product to Catalog"});
@@ -83,6 +91,26 @@ export function verifyDemoStockRequest(body){
  assert.equal(body.p_mrp,119);
  assert.deepEqual(body.p_compatible_models,["Samsung Galaxy A54 5G","Realme C63"]);
  verifyStockPhotos(body);
+}
+
+export function glassStockFixture(body,role){
+ const standard=body.p_name==="Tempered Glass · Vivo Y20 · Standard";
+ const premium=body.p_name.includes("SuperX 280");
+ if(!standard&&!premium)return null;
+ assert.equal(role,"manager");
+ verifyStockPhotos(body);
+ assert.equal(body.p_review_status,"pending_review");
+ if(standard){
+  assert.equal(body.p_selling_price,99.5);
+  assert.equal(body.p_pending_cost,true);
+  return "14444444-4444-4444-8444-222222222222";
+ }
+ assert.equal(body.p_selling_price,100);
+ assert.equal(body.p_cost_price,14.5);
+ assert.equal(body.p_confidential_price,30);
+ assert.equal(body.p_mrp,149);
+ assert.equal(body.p_supplier,"Balaji Chakia");
+ return body.p_name.includes("Realme C63")?"14444444-4444-4444-8444-222222222223":"14444444-4444-4444-8444-222222222224";
 }
 
 export async function checkGlassPresets(page,readPhoto) {

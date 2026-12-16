@@ -3,7 +3,7 @@ import {chromium} from "playwright";
 import {execFileSync,spawn} from "node:child_process";
 import {mkdirSync,writeFileSync,readFileSync,rmSync} from "node:fs";
 import assert from "node:assert/strict";
-import {stockProbe,stockServerId,lastProduct,catalogProductId,catalogRows,scopedCatalog,sampleProductsCount,addLateCatalogItem,enterDemoStock,verifyDemoStockRequest,verifyStockPhotos,newStockName,checkGlassPresets} from "./fixtures/catalog-stress.mjs";
+import {stockProbe,stockServerId,lastProduct,catalogProductId,catalogRows,scopedCatalog,sampleProductsCount,addLateCatalogItem,enterDemoStock,verifyDemoStockRequest,verifyStockPhotos,newStockName,stockPhotoOcrFixture,glassStockFixture,checkGlassPresets} from "./fixtures/catalog-stress.mjs";
 import {createHash} from "node:crypto";
 const host="https://dsmdh-ci.invalid",shop="11111111-1111-4111-8111-111111111111";
 const ids={manager:"22222222-2222-4222-8222-222222222222",staff:"33333333-3333-4333-8333-333333333333"};
@@ -148,26 +148,9 @@ try{
        lastStock--;saleOperation=body.p_idempotency_key;
        return json(saleServerId);
       }
-      if(name==="upsert_product_catalog"&&req.postDataJSON().p_name==="Tempered Glass · Vivo Y20 · Standard"){
-       assert.equal(role,"manager");
-       const body=req.postDataJSON();
-       verifyStockPhotos(body);
-       assert.equal(body.p_review_status,"pending_review");
-       assert.equal(body.p_selling_price,99.5);
-       assert.equal(body.p_pending_cost,true);
-       return json("14444444-4444-4444-8444-222222222222");
-      }
-      if(name==="upsert_product_catalog"&&req.postDataJSON().p_name.includes("SuperX 280")){
-       const body=req.postDataJSON();
-       assert.equal(role,"manager");
-       verifyStockPhotos(body);
-       assert.equal(body.p_review_status,"pending_review");
-       assert.equal(body.p_selling_price,100);
-       assert.equal(body.p_cost_price,14.5);
-       assert.equal(body.p_confidential_price,30);
-       assert.equal(body.p_mrp,149);
-       assert.equal(body.p_supplier,"Balaji Chakia");
-       return json("14444444-4444-4444-8444-222222222223");
+      if(name==="upsert_product_catalog"){
+       const glassId=glassStockFixture(req.postDataJSON(),role);
+       if(glassId)return json(glassId);
       }
       if(name==="upsert_product_catalog"&&req.postDataJSON().p_name==="CI Barcode Cooktop"){
        const body=req.postDataJSON();
@@ -257,10 +240,7 @@ try{
      }
      if(u.pathname.startsWith("/demo/"))return route.fulfill({status:204,headers});
      if(u.pathname==="/functions/v1/ai-gateway/ocr-accessory"&&role==="manager"){
-      assert.match(req.postDataJSON().image,/^data:image\/jpeg;base64,/);
-      stockPhotoScans++;
-      const fields=stockPhotoScans===1?{brand:"CI Demo",productName:"Demo Cable",category:"Cable",compatibleModels:["Samsung Galaxy A54 5G"]}:stockPhotoScans===2?{brand:"Do not replace front brand",printedMrp:119,compatibleModels:["samsung galaxy a54 5g","Realme C63"]}:{compatibleModels:[]};
-      return json({success:true,data:fields});
+      return json(stockPhotoOcrFixture(req.postDataJSON(),++stockPhotoScans));
      }
      if(u.pathname==="/functions/v1/ai-gateway/ocr-purchase-invoice"&&role==="manager"){
       cloudInvoiceScans++;

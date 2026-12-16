@@ -22,6 +22,7 @@ jobs:
       CANDIDATE: '1.2.8'
       PACKAGE: com.dsmobile.digitalhub
     steps:
+      - uses: actions/checkout@v6
       - name: Fetch the published APKs and verify their exact checksums
         run: |
           set -euo pipefail
@@ -49,36 +50,7 @@ jobs:
           target: ${{ matrix.target }}
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: |
-            set -eu
-            mkdir -p install-diagnostics
-            trap 'adb logcat -d -s PackageManager PackageInstaller Installer AndroidRuntime > install-diagnostics/package-manager.log || true' EXIT
-            test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
-            test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 36
-            test "$(adb shell getconf PAGE_SIZE | tr -d '\r')" = "$((1024 * ${{ matrix.page_size }}))"
-            package_field() { adb shell dumpsys package "$PACKAGE" | tr -d '\r' | sed -n "s/^[[:space:]]*$1=//p" | head -n1; }
-            install() {
-              adb install --no-streaming "$@" > install-diagnostics/install.log 2>&1 || {
-                cat install-diagnostics/install.log
-                exit 1
-              }
-              cat install-diagnostics/install.log
-              grep -Fx Success install-diagnostics/install.log
-            }
-            install baseline.apk
-            test "$(package_field versionName)" = "$BASELINE"
-            original_install="$(package_field firstInstallTime)"
-            test -n "$original_install"
-            install -r 'Jai-Ambey-Unified (3).apk'
-            test "$(package_field versionName)" = "$CANDIDATE"
-            test "$(package_field firstInstallTime)" = "$original_install"
-            adb shell am start -W -n "$PACKAGE/.MainActivity" | tee install-diagnostics/upgrade-launch.log
-            grep -F 'Status: ok' install-diagnostics/upgrade-launch.log
-            adb uninstall "$PACKAGE"
-            install 'Jai-Ambey-Unified (3).apk'
-            test "$(package_field versionName)" = "$CANDIDATE"
-            adb shell am start -W -n "$PACKAGE/.MainActivity" | tee install-diagnostics/fresh-launch.log
-            grep -F 'Status: ok' install-diagnostics/fresh-launch.log
+          script: bash .github/scripts/android16-release-install.sh ${{ matrix.page_size }}
       - name: Upload package manager diagnostics
         if: always()
         uses: actions/upload-artifact@v6

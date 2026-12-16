@@ -35,18 +35,30 @@ export function parseBankCredits(input:string):{credits:Credit[];issues:string[]
 export function reconcileBankCredits(sales:Sale[],credits:Credit[]){
  const expected=sales.filter(s=>s.status!=="Cancelled"&&s.isFinance&&s.financeDetails?.payoutStatus==="Settled in Bank");
  const groups=new Map<string,Credit[]>();for(const c of credits){const k=key(c.reference);groups.set(k,[...(groups.get(k)||[]),c]);}
- const counts=new Map<string,number>();for(const s of expected){const k=key(s.financeDetails?.utrRef||"");counts.set(k,(counts.get(k)||0)+1);}
+ const invoices=new Map<string,Sale[]>();for(const s of expected){const k=key(s.financeDetails?.utrRef||"");invoices.set(k,[...(invoices.get(k)||[]),s]);}
+ const matchedBatches=new Set<string>();
+ for (const [reference, batch] of invoices) {
+  const creditsForBatch=groups.get(reference);
+  if(!reference||batch.length<2||creditsForBatch?.length!==1||new Set(batch.map(s=>s.invoiceNo)).size!==batch.length)continue;
+  const credit=creditsForBatch[0];
+  const amounts=batch.map(s=>s.financeDetails?.netBankReceivable);
+  if(batch.some(s=>!s.invoiceNo||s.financeDetails?.settlementDate!==credit.date)||amounts.some(n=>!Number.isFinite(n)||Number(n)<=0))continue;
+  const total=amounts.reduce<number>((sum,n)=>sum+Math.round(Number(n)*100),0);
+  if(Number.isSafeInteger(total)&&total===Math.round(credit.amount*100))matchedBatches.add(reference);
+ }
  const matched=new Set<string>();
  const rows=expected.map(s=>{
   const f=s.financeDetails!,k=key(f.utrRef||""),credits=groups.get(k)||[];
   let status:string;
   if(!k||!Number.isFinite(f.netBankReceivable)||f.netBankReceivable<=0||!f.settlementDate)status="Missing settlement evidence";
-  else if((counts.get(k)||0)>1||credits.length>1)status="Duplicate / batch reference — review";
+  else if(matchedBatches.has(k)){status="Matched in batch";matched.add(k);}
+  else if((invoices.get(k)?.length||0)>1||credits.length>1)status="Duplicate / batch reference — review";
   else if(!credits.length)status="Not found in imported statement";
   else if(round2(credits[0].amount)!==round2(f.netBankReceivable))status="Amount mismatch";
   else if(credits[0].date!==f.settlementDate)status="Date mismatch";
   else{status="Matched";matched.add(k);}
-  return {invoice:s.invoiceNo,reference:f.utrRef||"",expected:f.netBankReceivable,credited:credits.length===1?credits[0].amount:null,status};
+  const credited=matchedBatches.has(k)?f.netBankReceivable:credits.length===1?credits[0].amount:null;
+  return {invoice:s.invoiceNo,reference:f.utrRef||"",expected:f.netBankReceivable,credited,status};
  });
- return {rows,unmatched:credits.filter(c=>!matched.has(key(c.reference))),matched:rows.filter(r=>r.status==="Matched").length};
+ return {rows,unmatched:credits.filter(c=>!matched.has(key(c.reference))),matched:rows.filter(r=>r.status==="Matched"||r.status==="Matched in batch").length};
 }

@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {purchasePreflight,reconcilePrintedCosts,blankLine,reviewFromOcr,billReviewIssues,reviewTotal,emptyReview} from "./purchaseBillReview";
+import {purchasePreflight,reconcilePrintedLineTotals,invoiceStockCost,combineRestockLines,blankLine,reviewFromOcr,billReviewIssues,reviewTotal,emptyReview} from "./purchaseBillReview";
 import {normalizePurchaseInvoiceDraft,normalizePhotoBox} from "./purchaseInvoiceDraft";
 describe("purchase bill verification",()=>{
  const valid=()=>({...emptyReview(),supplier:"Vendor",invoiceRef:"B-1",invoiceDate:"2026-12-08",billTotal:125.5,payment:"Paid Cash" as const,reviewed:true,lines:[{...blankLine("1"),name:"Cable",category:"Cable",quantity:2,landedCost:62.75,sellingPrice:90,verified:true}]});
@@ -35,7 +35,36 @@ it("preserves package units and original prices when net costs reconcile",()=>{
  });
  const payload=reviewFromOcr(draft,()=>"row");
  expect(payload.lines[1]).toMatchObject({printedUnit:"SET",printedRate:885,printedLineAmount:548.7,verified:false});
- expect(reconcilePrintedCosts(payload)).toEqual([815.3,548.7]);
- expect(reconcilePrintedCosts({...payload,billTotal:2994.61})).toBeNull();
- expect(reconcilePrintedCosts({...payload,lines:[{...payload.lines[0],quantity:2},payload.lines[1]]})).toBeNull();
+ expect(reconcilePrintedLineTotals(payload)).toEqual([2445.9,548.7]);
+ expect(reconcilePrintedLineTotals({...payload,billTotal:2994.61})).toBeNull();
+ expect(reconcilePrintedLineTotals({...payload,lines:[{...payload.lines[0],quantity:2},payload.lines[1]]})).toBeNull();
+});
+
+it("requires an explicit mapping for billed packs and keeps the total in stock units",()=>{
+ const product={id:"cable",name:"Cable",brand:"Brand",category:"Cable",sellingPrice:20};
+ const line={...blankLine("1"),...product,existingId:product.id,quantity:6,printedUnit:"DOZ",landedCost:120,verified:true};
+ const bill={...emptyReview(),supplier:"Vendor",invoiceRef:"DOZ-1",invoiceDate:"2026-12-15",billTotal:720,payment:"Paid Cash" as const,reviewed:true,lines:[line]};
+ expect(purchasePreflight(bill,bill.invoiceDate,[product],[]).join(" ")).toContain("stock units per billed unit");
+ const mapped={...line,unitsPerBillUnit:12};
+ expect(invoiceStockCost(mapped)).toEqual({quantity:72,lowerCost:10,higherCost:10,higherUnits:0});
+ expect(purchasePreflight({...bill,lines:[mapped]},bill.invoiceDate,[product],[])).toEqual([]);
+});
+it("combines duplicate restocks at the same cost without changing the verified bill total",()=>{
+ const first={...blankLine("a"),name:"Gasket",existingId:"gasket",quantity:30,landedCost:7.15,sellingPrice:10,verified:true};
+ const second={...first,id:"b",quantity:20};
+ const unrelated={...first,id:"c",existingId:"different-gasket"};
+ const rows=[first,unrelated,second];
+ const merged=combineRestockLines(rows,first)!;
+ expect(merged.combined).toMatchObject({quantity:50,landedLineTotal:357.50,verified:false});
+ expect(merged.lines.map(line=>line.id)).toEqual(["a","c"]);
+ expect(reviewTotal({...emptyReview(),lines:merged.lines})).toBe(reviewTotal({...emptyReview(),lines:rows}));
+ expect(combineRestockLines([first,{...second,landedCost:7.16}],first)).toBeNull();
+});
+it("splits residual paise without changing the bill amount or bypassing the selling-price floor",()=>{
+ const line={...blankLine("1"),name:"Cable",category:"Cable",quantity:3,landedLineTotal:298,sellingPrice:150,verified:true};
+ const bill={...emptyReview(),supplier:"Vendor",invoiceRef:"B-1",invoiceDate:"2026-12-15",billTotal:298,payment:"Paid Cash" as const,reviewed:true,lines:[line]};
+ expect(invoiceStockCost(line)).toEqual({quantity:3,lowerCost:99.33,higherCost:99.34,higherUnits:1});
+ expect(reviewTotal(bill)).toBe(298);
+ expect(billReviewIssues(bill)).toEqual([]);
+ expect(billReviewIssues({...bill,lines:[{...line,sellingPrice:99.33}]}).join(" ")).toContain("prices");
 });

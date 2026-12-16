@@ -1,3 +1,4 @@
+import { exactBarcodeRecord, stockGtin } from "../_shared/stockBarcode.ts";
 import {purchaseInvoicePrompt, readPurchaseOcr, syntheticPurchasePdf, UnreadablePurchaseInvoice, validSyntheticPurchaseOcr} from "./purchase-ocr.ts";
 import {decodePurchaseDocument} from "./purchase-document.ts";
 import {PURCHASE_TEST_PNG} from "./synthetic-purchase-image.ts";
@@ -566,6 +567,7 @@ const purchaseInvoiceSchema = {
   type:Type.OBJECT,
   properties:{
     supplier:invoiceText,invoiceRef:invoiceText,invoiceDate:invoiceText,total:invoiceNumber,
+    lineLimitExceeded:{type:Type.BOOLEAN},
     lines:{type:Type.ARRAY,items:{type:Type.OBJECT,properties:{
       name:invoiceText,quantity:invoiceNumber,unit:invoiceText,unitPrice:invoiceNumber,
       lineAmount:invoiceNumber,discountPercent:invoiceNumber,gstPercent:invoiceNumber,
@@ -589,10 +591,12 @@ async function extractPurchaseInvoice(storeId:string|null, document:{mimeType:st
     };
     const promptResult=await ai.models.generateContent(params);
     const raw=readPurchaseOcr(promptResult.text);
+    if(raw.lineLimitExceeded===true)return raw;
     if(raw.lines?.some((line:{name?:string;quantity?:number;unitPrice?:number})=>line?.name&&typeof line.quantity==="number"&&typeof line.unitPrice==="number"))return raw;
     try {
       const structured=await ai.models.generateContent({...params,config:{...params.config,responseSchema:purchaseInvoiceSchema}});
       const draft=readPurchaseOcr(structured.text);
+      if(draft.lineLimitExceeded===true)return draft;
       if(Array.isArray(draft.lines)&&draft.lines.length>(raw.lines?.length??0))return draft;
     }catch{/* A partial draft remains usable for owner review. */}
     return raw;
@@ -715,6 +719,7 @@ function normalizeAccessory(input: any) {
     productName: String(base.productName || "").trim(),
     category: String(base.category || "").trim() || "Accessories",
     compatibleModels,
+    printedMrp: typeof base.printedMrp === "number" && Number.isFinite(base.printedMrp) && base.printedMrp > 0 && base.printedMrp <= 100_000_000 ? Math.round(base.printedMrp * 100) / 100 : 0,
     notes: String(base.notes || "").trim(),
     screenSizeInches,
     screenSizeMaxInches,
@@ -733,6 +738,7 @@ Extract ONLY information visibly printed/supported by the image. Return JSON fie
   Expand abbreviations into readable model names (e.g. "R-ME7" -> "Realme 7", "R-ME C17" -> "Realme C17", "1+NORD N100" -> "OnePlus Nord N100").
   Split combined lists like "A32/A33 2020/A53 2020" into separate array entries, keeping the shared brand prefix inferred from context (e.g. Samsung A32, Samsung A33 2020, Samsung A53 2020).
   Include every model listed, do not truncate or summarize the list.
+- printedMrp: numeric MRP in INR only if explicitly labelled and legible on this pack. Return 0 if absent or unclear.
 - notes: any other relevant printed detail (finish, protection type) in a short phrase, or empty string.
 - screenSizeInches: the phone screen size(s) in inches this item is designed for, worked out from the compatible models and/or any printed size text (e.g. "For 6.5-6.7 inch mobiles").
   If every compatible model shares essentially the same screen size, return that single number here and leave screenSizeMaxInches as 0.
@@ -755,6 +761,7 @@ Never invent a model that is not printed on the pack.`;
             category: { type: Type.STRING },
             compatibleModels: { type: Type.ARRAY, items: { type: Type.STRING } },
             notes: { type: Type.STRING },
+            printedMrp: { type: Type.NUMBER },
             screenSizeInches: { type: Type.NUMBER },
             screenSizeMaxInches: { type: Type.NUMBER },
           }
@@ -1441,6 +1448,33 @@ Deno.serve(async (req: Request) => {
           const data=await extractPurchaseInvoice(ctx.storeId,decoded);
           return json({success:true,requiresVerification:true,data});
         }catch(error){return purchaseOcrFailure(error);}
+      }
+
+      case "lookup-stock-barcode": {
+        const ctx = await requireUserAndStore(req);
+        if (!ctx) return json({success:false,error:"Authentication required."},401);
+        const {data:profile,error} = await supabaseAdmin!.from("profiles").select("role,store_id").eq("id",ctx.userId).maybeSingle();
+        if (error || profile?.store_id!==ctx.storeId || !["owner","manager"].includes(profile?.role||"")) {
+          return json({success:false,error:"Owner access required."},403);
+        }
+        const body = await req.json().catch(()=>null);
+        const barcode = typeof body?.barcode==="string" ? body.barcode.trim() : "";
+        const gtin = stockGtin(barcode);
+        if (!gtin) return json({success:false,error:"Enter a valid GTIN barcode."},400);
+        if (!checkRateLimit("stock-barcode:"+ctx.userId,60_000,6)) {
+          return json({success:false,error:"Barcode lookup limit reached. Try again in a minute."},429);
+        }
+        try {
+          const result = await fetch("https://api.upcitemdb.com/prod/trial/lookup?upc="+barcode, {
+            headers:{Accept:"application/json"},
+            signal:AbortSignal.timeout(6500),
+          });
+          if (result.status===404) return json({success:true,data:null});
+          if (!result.ok) return json({success:false,error:"Online barcode catalog is temporarily unavailable."},503);
+          return json({success:true,data:exactBarcodeRecord(await result.json(),gtin)});
+        } catch {
+          return json({success:false,error:"Online barcode catalog is temporarily unavailable."},503);
+        }
       }
 
       case "ocr-accessory": {

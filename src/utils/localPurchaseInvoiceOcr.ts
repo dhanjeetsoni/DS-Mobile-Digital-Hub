@@ -5,6 +5,10 @@ import {parseLocalPurchaseInvoice, type InvoiceWord} from "./localPurchaseInvoic
 
 GlobalWorkerOptions.workerSrc = pdfWorker;
 
+export async function openPurchasePdf(file: Blob) {
+  return getDocument({data:await file.arrayBuffer(),useWasm:false,maxImageSize:25_000_000});
+}
+
 async function readPrintedPage(page: PDFPageProxy): Promise<InvoiceWord[]> {
   const view = page.getViewport({scale:1});
   const content = await page.getTextContent();
@@ -16,7 +20,7 @@ async function readPrintedPage(page: PDFPageProxy): Promise<InvoiceWord[]> {
 }
 
 export async function readPurchasePdfOnDevice(file: Blob) {
-  const loading = getDocument({data:await file.arrayBuffer(),useWasm:false,maxImageSize:25_000_000});
+  const loading = await openPurchasePdf(file);
   let scanner: Awaited<ReturnType<typeof import("./purchaseInvoiceImageOcr").createInvoiceImageReader>> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;

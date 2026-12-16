@@ -11,7 +11,12 @@ it("weights supplier unit cost by quantity",()=>{const purchases=[{productId:"p"
 it("does not invent dates or include settled suppliers",()=>{const suppliers=[{id:"a",name:"A",totalPayable:100,nextRepaymentDueDate:"2026-11-20"},{id:"b",name:"B",totalPayable:20},{id:"c",name:"C",totalPayable:0}] as Database["suppliers"];expect(upcomingSupplierDues({suppliers},"2026-11-26").map(x=>[x.id,x.overdue])).toEqual([["a",true],["b",false]]);});
 });
 
-it("blocks malformed and cross-slot duplicate IMEIs",()=>{expect(validateDeviceIdentifiers("123","",[])).not.toBeNull();expect(validateDeviceIdentifiers("123456789012345","123456789012345",[])).not.toBeNull();expect(validateDeviceIdentifiers("123456789012345","",[{imei1:"111111111111111",imei2:"123456789012345"}])).not.toBeNull();expect(validateDeviceIdentifiers("123456789012345","",[])).toBeNull();});
+it("blocks malformed and cross-slot duplicate IMEIs",()=>{expect(validateDeviceIdentifiers("123","",[])).not.toBeNull();expect(validateDeviceIdentifiers("490154203237518","490154203237518",[])).not.toBeNull();expect(validateDeviceIdentifiers("490154203237518","",[{imei1:"111111111111111",imei2:"490154203237518"}])).not.toBeNull();expect(validateDeviceIdentifiers("490154203237518","",[])).toBeNull();});
+it("validates each entered IMEI check digit without revalidating old registry entries",()=>{
+ expect(validateDeviceIdentifiers("490154203237519","",[])).toContain("IMEI 1");
+ expect(validateDeviceIdentifiers("490154203237518","356938035643800",[])).toContain("IMEI 2");
+ expect(validateDeviceIdentifiers("490154203237518","356938035643809",[{imei1:"123456789012345"}])).toBeNull();
+});
 
 it("validates phone registration prices and warranty before creating stock",()=>{const p={purchaseCost:100,confidentialPrice:110,sellingPrice:125,mrp:150,warrantyMonths:12};expect(validatePhoneRegistrationPrices(p)).toBeNull();for(const patch of [{purchaseCost:NaN},{sellingPrice:-1},{sellingPrice:99},{sellingPrice:151},{confidentialPrice:90},{mrp:Infinity},{warrantyMonths:1.5},{purchaseCost:100.001}])expect(validatePhoneRegistrationPrices({...p,...patch})).not.toBeNull();expect(validatePhoneRegistrationPrices({...p,purchaseCost:0,confidentialPrice:0,mrp:0})).toBeNull();});
 

@@ -4,3 +4,14 @@ describe("bank statement comparison",()=>{it("matches normalized reference, exac
 
 it("accepts standard quoted CSV and grouped rupee credits without guessing dates",()=>{const p=parseBankCredits('\uFEFF"reference","date","credit"\r\n"REF, 1","2026-11-27","1,23,456.78"\r\n"REF ""2""",2026-11-27,"1,000.00"');expect(p.issues).toEqual([]);expect(p.credits).toEqual([{reference:"REF, 1",date:"2026-11-27",amount:123456.78},{reference:'REF "2"',date:"2026-11-27",amount:1000}]);});
 it("rejects broken quotes and invalid grouping rather than changing amounts",()=>{expect(parseBankCredits('reference,date,credit\n"REF,2026-11-27,100\nREF,2026-11-27,"1,2,3"\n"REF"x,2026-11-27,100').issues).toHaveLength(3);});
+it("matches one exact reference and date to several distinct invoices without repeating the credit",()=>{
+ const one=sale();
+ const two=sale({id:"s2",invoiceNo:"S2",financeDetails:{...one.financeDetails!,netBankReceivable:90.43}});
+ const credits=parseBankCredits("reference,date,credit\nABC,2026-11-27,190.43").credits;
+ const report=reconcileBankCredits([one,two],credits);
+ expect(report.matched).toBe(2);
+ expect(report.rows.map(row=>[row.credited,row.status])).toEqual([[100,"Matched in batch"],[90.43,"Matched in batch"]]);
+ expect(report.unmatched).toEqual([]);
+ expect(reconcileBankCredits([one,{...two,invoiceNo:one.invoiceNo}],credits).matched).toBe(0);
+ expect(reconcileBankCredits([one,{...two,financeDetails:{...two.financeDetails!,settlementDate:"2026-11-26"}}],credits).matched).toBe(0);
+});

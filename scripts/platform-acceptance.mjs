@@ -3,7 +3,7 @@ import {chromium} from "playwright";
 import {execFileSync,spawn} from "node:child_process";
 import {mkdirSync,writeFileSync,readFileSync,rmSync} from "node:fs";
 import assert from "node:assert/strict";
-import {stockProbe,stockServerId,lastProduct,catalogProductId,catalogRows,scopedCatalog,sampleProductsCount,addLateCatalogItem,enterDemoStock,verifyDemoStockRequest,newStockName,checkGlassPresets} from "./fixtures/catalog-stress.mjs";
+import {stockProbe,stockServerId,lastProduct,catalogProductId,catalogRows,scopedCatalog,sampleProductsCount,addLateCatalogItem,enterDemoStock,verifyDemoStockRequest,verifyStockPhotos,newStockName,stockPhotoOcrFixture,glassStockFixture,checkGlassPresets} from "./fixtures/catalog-stress.mjs";
 import {createHash} from "node:crypto";
 const host="https://dsmdh-ci.invalid",shop="11111111-1111-4111-8111-111111111111";
 const ids={manager:"22222222-2222-4222-8222-222222222222",staff:"33333333-3333-4333-8333-333333333333"};
@@ -57,7 +57,7 @@ try{
    for(const role of ["staff","manager"]){
     const mobile=variant==="mobile";
     const ctx=await browser.newContext({viewport:mobile?{width:390,height:844}:{width:1440,height:900},isMobile:mobile,hasTouch:mobile,serviceWorkers:"block"});
-    let signInCount=0,hasPin=false,disabled=false,serverStock=10,stockReadFailed=false,stockReadCount=0,lastStock=9,createdDemoStock=0,latePageReads=0;const unexpected=[],errors=[],rpcCalls=[];let billPosts=0,billSaves=0,archiveUploads=0,cloudInvoiceScans=0,splitPosts=0,rejectSplit=true;let archiveMime="image/png";let archiveBytes=null;let archiveHash="";const billId="55555555-5555-4555-8555-555555555555";let bill={id:billId,hash:"a".repeat(64),revision:1,status:"needs_verification",payload:{supplier:"CI supplier",invoiceRef:"CI-IMPORT-1",invoiceDate:"2026-12-08",billTotal:100,payment:"",reviewed:false,lines:[{id:"ci-line",name:"CI Imported Cable",brand:"CI",category:"Cable",quantity:2,printedRate:50,gstPercent:0,landedCost:null,sellingPrice:null,confidentialPrice:null,mrp:null,existingId:"",serialized:false,photo:"",photoVerified:false,verified:false}]}};
+    let barcodeLookups=0,barcodePurchases=0,barcodeCreated=0,stockPhotoScans=0,signInCount=0,hasPin=false,disabled=false,serverStock=10,stockReadFailed=false,stockReadCount=0,lastStock=9,createdDemoStock=0,latePageReads=0;const unexpected=[],errors=[],rpcCalls=[];let billPosts=0,billSaves=0,archiveUploads=0,cloudInvoiceScans=0,splitPosts=0,rejectSplit=true;let archiveMime="image/png";let archiveBytes=null;let archiveHash="";const billId="55555555-5555-4555-8555-555555555555";let bill={id:billId,hash:"a".repeat(64),revision:1,status:"needs_verification",payload:{supplier:"CI supplier",invoiceRef:"CI-IMPORT-1",invoiceDate:"2026-12-08",billTotal:100,payment:"",reviewed:false,lines:[{id:"ci-line",name:"CI Imported Cable",brand:"CI",category:"Cable",quantity:2,printedRate:50,gstPercent:0,landedCost:null,sellingPrice:null,confidentialPrice:null,mrp:null,existingId:"",serialized:false,photo:"",photoVerified:false,verified:false}]}};
     let portalReferences=[],saleOperation="",allowPhotoUpload=false;
     const saleServerId="77777777-7777-4777-8777-777777777777";
     const receiptFiles=new Map();
@@ -122,6 +122,13 @@ try{
        return json({saleId:saleServerId,productIds:{},customerId:null});
       }
       if(name==="reserve_invoice_number")return json("QA-SPLIT-0001");
+      if(name==="atomic_complete_purchase"){
+       const body=req.postDataJSON();
+       assert.equal(role,"manager");
+       assert.equal(body.p_store_id,shop);
+       assert.equal(body.p_items[0].product_id,stockServerId);
+       barcodePurchases++;return json("25555555-5555-4555-8555-555555555555");
+      }
       if(name==="resolve_product_for_sale"){
        const body=req.postDataJSON();
        assert([stockProbe.id,lastProduct.id].includes(body.p_local_id));
@@ -141,24 +148,20 @@ try{
        lastStock--;saleOperation=body.p_idempotency_key;
        return json(saleServerId);
       }
-      if(name==="upsert_product_catalog"&&req.postDataJSON().p_name==="Tempered Glass · Vivo Y20 · Standard"){
-       assert.equal(role,"manager");
-       const body=req.postDataJSON();
-       assert.equal(body.p_review_status,"pending_review");
-       assert.equal(body.p_selling_price,99.5);
-       assert.equal(body.p_pending_cost,true);
-       return json("14444444-4444-4444-8444-222222222222");
+      if(name==="upsert_product_catalog"){
+       const glassId=glassStockFixture(req.postDataJSON(),role);
+       if(glassId)return json(glassId);
       }
-      if(name==="upsert_product_catalog"&&req.postDataJSON().p_name.includes("SuperX 280")){
+      if(name==="upsert_product_catalog"&&req.postDataJSON().p_name==="CI Barcode Cooktop"){
        const body=req.postDataJSON();
        assert.equal(role,"manager");
-       assert.equal(body.p_review_status,"pending_review");
-       assert.equal(body.p_selling_price,100);
-       assert.equal(body.p_cost_price,14.5);
-       assert.equal(body.p_confidential_price,30);
-       assert.equal(body.p_mrp,149);
-       assert.equal(body.p_supplier,"Balaji Chakia");
-       return json("14444444-4444-4444-8444-222222222223");
+       assert.equal(body.p_barcode,"8901165800073");
+       assert.equal(body.p_selling_price,2499);
+       assert.equal(body.p_stock_qty,3);
+       assert.equal(body.p_category,"General");
+       verifyStockPhotos(body);
+       barcodeCreated++;
+       return json("25555555-5555-4555-8555-555555555556");
       }
       if(name==="upsert_product_catalog"&&req.postDataJSON().p_name===newStockName){
        assert.equal(role,"manager");verifyDemoStockRequest(req.postDataJSON());createdDemoStock++;
@@ -228,6 +231,16 @@ try{
       if(req.method()==="POST"){archiveUploads++;return json({Key:"purchase-bill-originals/"+shop+"/"+billId+"/"+archiveHash});}
       if(req.method()==="GET"&&archiveUploads>0)return route.fulfill({status:200,headers:{...headers,"content-type":archiveMime},body:archiveBytes});
       return json({message:"Original missing"},404);
+     }
+     if(u.pathname==="/functions/v1/ai-gateway/lookup-stock-barcode"){
+      assert.equal(role,"manager");assert.equal(req.postDataJSON().barcode,"8901165800073");
+      barcodeLookups++;
+      return json({success:true,data:{name:"CI Barcode Cooktop",brand:"CI Barcode",priceInr:2499,
+       photos:[host+"/demo/front.jpg",host+"/demo/back.jpg"]}});
+     }
+     if(u.pathname.startsWith("/demo/"))return route.fulfill({status:204,headers});
+     if(u.pathname==="/functions/v1/ai-gateway/ocr-accessory"&&role==="manager"){
+      return json(stockPhotoOcrFixture(req.postDataJSON(),++stockPhotoScans));
      }
      if(u.pathname==="/functions/v1/ai-gateway/ocr-purchase-invoice"&&role==="manager"){
       cloudInvoiceScans++;
@@ -310,6 +323,26 @@ try{
        await reopened.getByRole("button",{name:"Unlock",exact:true}).click();
        await reopened.locator("#app").waitFor({timeout:30000});
       }finally{await reopened.close();}
+      await p.evaluate(profileId=>localStorage.setItem("dsmdh_biometric_enabled_v1_"+profileId,"1"),ids[role]);
+      const biometricPage=await ctx.newPage();
+      try{
+       await biometricPage.addInitScript(()=>{
+        window.__TAURI_INTERNALS__={invoke:async command=>{
+         if(command==="plugin:biometric|status")return {isAvailable:true,biometryType:1};
+         if(command==="plugin:biometric|authenticate"){window.biometricPrompts=(window.biometricPrompts||0)+1;return;}
+         throw Error("Native fixture command unavailable: "+command);
+        }};
+       });
+       const pinCalls=rpcCalls.filter(name=>name==="verify_own_pin").length;
+       await biometricPage.goto(url);
+       await biometricPage.waitForFunction(()=>window.biometricPrompts===1);
+       await biometricPage.locator("#app").waitFor();
+       assert.equal(rpcCalls.filter(name=>name==="verify_own_pin").length,pinCalls);
+      }finally{
+       await biometricPage.close();
+       await p.evaluate(profileId=>localStorage.removeItem("dsmdh_biometric_enabled_v1_"+profileId),ids[role]);
+      }
+      results.push({platform,role,feature:"Android default biometric unlock before PIN",status:"functional"});
       hasPin=false;
       results.push({platform,role,feature:"personal unlock survives open Android window only",status:"functional"});
      }
@@ -392,6 +425,23 @@ try{
      await line.getByRole("button",{name:"Decrease quantity of CI platform service"}).click();
      assert.equal(await line.locator(".qtyval").innerText(),"1");
 
+     const cashReceived=p.getByLabel("Cash received (optional)",{exact:true});
+     await cashReceived.fill("40");
+     await p.getByText(/Still to collect.*9\.75/).waitFor();
+     await cashReceived.fill("100");
+     await p.getByText(/Change to return.*50\.25/).waitFor();
+     if(mobile&&shell==="mobile"){
+      await p.reload();
+      await line.waitFor();
+      assert.equal(await cashReceived.inputValue(),"100");
+      await p.getByRole("button",{name:"+ Custom Service",exact:true}).click();
+      await service.waitFor();
+      assert.equal(await p.evaluate(()=>window.jaiAmbeyHandleAndroidBack()),true);
+      await service.waitFor({state:"hidden"});
+      assert.equal(await line.count(),1);
+      assert.equal(signInCount,2);
+      results.push({platform,role,feature:"Android Back keeps active bill and reload restores cart and tender",status:"functional"});
+     }
      await p.locator("#pos-cart-section select").first().selectOption("Credit / Udhaar");
      await p.getByRole("button",{name:"Hold Cart (F4)",exact:true}).click();
      await line.waitFor({state:"detached"});
@@ -401,12 +451,18 @@ try{
      await held.getByRole("button",{name:"Resume & Bill (Restore)",exact:true}).click();
      await line.waitFor();
      assert.equal(await p.locator("#pos-cart-section select").first().inputValue(),"Cash");
+     assert.equal(await cashReceived.inputValue(),"");
      assert.equal(await line.locator(".qtyval").innerText(),"1");
      assert.equal(await line.getByRole("spinbutton",{name:"Unit price for CI platform service"}).inputValue(),"49.75");
      await p.locator("#pos-cart-section").getByRole("button",{name:"Held (0)",exact:true}).waitFor();
      await line.getByRole("button",{name:"Remove CI platform service from cart"}).click();
      await line.waitFor({state:"detached"});
-     results.push({platform,role,feature:"service cart with paise, increment/decrement and removal",status:"functional"});
+     await p.getByRole("button",{name:"Undo item removal",exact:true}).click();
+     await line.waitFor();
+     assert.equal(await line.locator(".qtyval").innerText(),"1");
+     await line.getByRole("button",{name:"Remove CI platform service from cart"}).click();
+     await line.waitFor({state:"detached"});
+     results.push({platform,role,feature:"service cart with exact change, quantity edits and undo removal",status:"functional"});
      console.log("PASS actual platform service cart "+platform+"/"+role);
      if(!mobile||shell==="mobile"){
       assert.equal(sampleProductsCount,1000);
@@ -586,9 +642,46 @@ try{
       await p.locator('[data-command-key="products"]').click();
       await p.locator('#page[data-current-page="products"]').waitFor();
       await p.getByRole("button",{name:/Add New Item/}).click();
+      const editor=p.locator(".ds-product-editor");
+      await editor.getByRole("button",{name:"Scan box barcode",exact:true}).click();
+      const scanner=p.getByRole("dialog",{name:"Scan product box barcode",exact:true});
+      if(mobile){
+       await scanner.waitFor();
+       assert.equal(await p.evaluate(()=>window.jaiAmbeyHandleAndroidBack()),true);
+       await scanner.waitFor({state:"hidden"});
+       await editor.waitFor();
+       await editor.getByRole("button",{name:"Scan box barcode",exact:true}).click();
+      }
+      await scanner.getByPlaceholder("Type or paste barcode / IMEI number...").fill("8901165800073");
+      await scanner.getByRole("button",{name:"Apply",exact:true}).click();
+      await editor.getByText("Catalog details filled.",{exact:false}).waitFor();
+      assert.equal(await editor.getByPlaceholder("Search model or product").inputValue(),"CI Barcode Cooktop");
+      assert.equal(await editor.getByAltText("Product front",{exact:true}).getAttribute("src"),host+"/demo/front.jpg");
+      assert.equal(await editor.getByAltText("Product back",{exact:true}).getAttribute("src"),host+"/demo/back.jpg");
+      assert.equal(await editor.getByLabel(/Selling Price \(₹\)/).inputValue(),"2499");
+      assert.equal(barcodeLookups,1);
+      await editor.locator(".field").filter({has:p.locator("label").filter({hasText:"Stock Quantity"})}).locator("input[type=number]").fill("3");
+      await editor.locator(".field").filter({has:p.locator("label").filter({hasText:"Original / Purchase Price"})}).locator("input[type=number]").fill("2200");
+      await editor.getByRole("button",{name:"Save Product to Catalog",exact:true}).click();
+      await editor.waitFor({state:"hidden"});
+      assert.equal(barcodeCreated,1);
+      await p.getByRole("button",{name:/Add New Item/}).click();
+      await editor.getByLabel("Box barcode",{exact:true}).fill("0036000291452");
+      await editor.getByRole("button",{name:"Add stock to this product",exact:true}).click();
+      const inward=p.getByRole("dialog",{name:"Add Stock Inward",exact:true});
+      await inward.getByText(stockProbe.name,{exact:true}).waitFor();
+      await inward.getByLabel("Quantity Inward (Units)",{exact:true}).fill("2");
+      await inward.getByLabel("Purchase / Cost Price Per Unit (₹)",{exact:true}).fill("5.50");
+      await inward.getByRole("button",{name:"Save Inward & Restock",exact:true}).click();
+      await inward.waitFor({state:"hidden"});
+      assert.equal(barcodePurchases,1);
+      assert.equal(barcodeLookups,1);
+      results.push({platform,role,feature:"Box barcode autofills details and known barcode opens existing stock inward",status:"functional"});
+      await p.getByRole("button",{name:/Add New Item/}).click();
       await enterDemoStock(p);
       assert.equal(createdDemoStock,1);
-      results.push({platform,role,feature:"Owner creates stock with private cost fields",status:"functional"});
+      assert.equal(stockPhotoScans,2);
+      results.push({platform,role,feature:"Owner scans and retains two stock photos with private cost fields",status:"functional"});
       await p.getByRole("button",{name:"Import purchase bill",exact:true}).click();
       const review=p.getByRole("dialog",{name:"Purchase bill verification"});
       const savedBills=()=>review.getByText(/^Saved bills/).click();
@@ -665,6 +758,10 @@ try{
       await review.getByRole("button",{name:/CI archive supplier.*CI-PDF-3/}).click();
       await openOriginal();
       await review.getByText("Original saved privately in cloud",{exact:true}).waitFor();
+      await review.getByRole("button",{name:"Preview original PDF",exact:true}).click();
+      await review.getByRole("img",{name:"Original supplier bill, page 1",exact:true}).waitFor({timeout:30000});
+      await review.getByRole("button",{name:"Next page",exact:true}).click();
+      await review.getByRole("img",{name:"Original supplier bill, page 2",exact:true}).waitFor({timeout:30000});
       const downloadEvent=p.waitForEvent("download");
       await review.getByRole("button",{name:"Download original"}).click();
       const download=await downloadEvent;
@@ -700,8 +797,22 @@ try{
       for(const file of batchFiles)batchOriginals.set(createHash("sha256").update(file.buffer).digest("hex"),file);
       await p.getByRole("button",{name:"Import purchase bill",exact:true}).click();
       await chooseBills([...batchFiles,batchFiles[0],{name:"invalid-bill.pdf",mimeType:"application/pdf",buffer:Buffer.from("Not a bill")}]);
+      let releaseFirstScan;
+      const firstScanGate=new Promise(resolve=>{releaseFirstScan=resolve;});
+      await p.route("**/functions/v1/ai-gateway/ocr-purchase-invoice",async route=>{
+       await firstScanGate;
+       await route.fallback();
+      },{times:1});
+      try{
+       await review.getByRole("button",{name:"Read with AI",exact:true}).click();
+       await review.getByRole("button",{name:"Pause after this bill",exact:true}).click();
+      }finally{releaseFirstScan();}
+      await review.getByText("1 draft ready. Paused with 3 still selected.",{exact:true}).waitFor({timeout:30000});
+      assert.equal(batchDrafts.size,1);
+      await review.getByRole("button",{name:"Open remaining files",exact:true}).click();
+      await review.getByText("3 files selected",{exact:true}).waitFor();
       await review.getByRole("button",{name:"Read with AI",exact:true}).click();
-      await review.getByText("2 drafts ready.",{exact:true}).waitFor({timeout:30000});
+      await review.getByText("1 draft ready.",{exact:true}).waitFor({timeout:30000});
       await review.getByText(/invalid-bill.pdf/).waitFor();
       assert.equal(batchDrafts.size,2);assert.equal(archiveUploads,5);assert.equal(cloudInvoiceScans,4);
       assert([...batchDrafts.values()].every(draft=>draft.payload.lines.length===2&&draft.payload.lines.every(item=>item.photoRequired&&item.sellingPrice===null)));
@@ -709,7 +820,7 @@ try{
       assert.equal(billPosts,1);
       await review.getByRole("button",{name:"Close bill verification"}).click();
       await review.waitFor({state:"detached"});
-      results.push({platform,role,feature:"multiple supplier bills, duplicate detection and missing photos/prices held",status:"functional"});
+      results.push({platform,role,feature:"pause and resume supplier bills, duplicate detection and missing photos/prices held",status:"functional"});
       results.push({platform,role,feature:"offline-pdf-reader-private-unverified-draft",status:"functional"});
       results.push({platform,role,feature:"pdf-bill-ocr-archive-reopen-download",status:"functional"});
       results.push({platform,role,feature:"bill-image-upload-ocr-crop-private-archive-reopen",status:"functional"});
@@ -717,7 +828,8 @@ try{
       results.push({platform,role,feature:"owner-purchase-review-save-and-post",status:"functional"});
       console.log("PASS owner purchase review UI: blank prices blocked, draft save no posting, verified posting once; mocked cloud");
       await checkGlassPresets(p,!mobile||shell==="mobile");
-      results.push({platform,role,feature:"glass presets, local packaging OCR and pending stock",status:"functional"});
+      assert.equal(stockPhotoScans,8);
+      results.push({platform,role,feature:"glass presets, two product photos and pending stock",status:"functional"});
       // Actual production-variant UI navigation, not a desktop build
       // merely resized to phone width. Mock data only, no live writes.
       for(const key of modules){
@@ -730,6 +842,15 @@ try{
        if(mobile&&key==="returns"){
         assert.equal(await p.locator(".returns-desktop-table:visible").count(),0,"Duplicate desktop return controls on Android");
         assert.equal(await p.locator(".returns-mobile-list:visible").count(),3,"Mobile return, exchange and warranty lists must be visible");
+       }
+       if(key==="dailyreview"){
+        const accounts=p.getByRole("region",{name:"Separate sales accounts"});
+        await accounts.getByRole("rowheader",{name:"Product sales",exact:true}).waitFor();
+        await accounts.getByRole("rowheader",{name:"Cybercafe / Xerox",exact:true}).waitFor();
+        for(const period of ["week","month","today"]){
+         await p.getByLabel("Review period").selectOption(period);
+         await accounts.getByRole("rowheader",{name:"Cybercafe / Xerox",exact:true}).waitFor();
+        }
        }
        if(key==="dailyreview"&&(!mobile||shell==="mobile")){
         await p.getByText("GST workbench · Owner review",{exact:true}).click();

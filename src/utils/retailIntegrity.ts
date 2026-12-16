@@ -47,12 +47,21 @@ export function upcomingSupplierDues(db:Pick<Database,"suppliers">,today:string)
  return db.suppliers.filter(s=>s.totalPayable>0).map(s=>({id:s.id,name:s.name,amount:round2(s.totalPayable),date:s.nextRepaymentDueDate||"",overdue:!!s.nextRepaymentDueDate&&s.nextRepaymentDueDate<today})).sort((a,b)=>(a.date||"9999").localeCompare(b.date||"9999"));
 }
 
+function hasImeiCheckDigit(value: string) {
+ return [...value].reduce((sum, digit, index) => {
+  const doubled = Number(digit) * (index % 2 === 0 ? 1 : 2);
+  return sum + (doubled > 9 ? doubled - 9 : doubled);
+ }, 0) % 10 === 0;
+}
+
 export function validateDeviceIdentifiers(first:string,second:string,existing:{imei1:string;imei2?:string}[]):string|null{
  const a=first.trim(),b=second.trim();
  if(!/^\d{15}$/.test(a)||b&&!/^\d{15}$/.test(b))return "IMEI must contain exactly 15 digits.";
  if(b&&a===b)return "IMEI 1 and IMEI 2 must be different.";
  const used=new Set(existing.flatMap(u=>[u.imei1.trim(),u.imei2?.trim()]).filter(Boolean));
  if(used.has(a)||b&&used.has(b))return "This IMEI is already registered. Check both SIM slots.";
+ if(!hasImeiCheckDigit(a))return "Check the digits in IMEI 1.";
+ if(b&&!hasImeiCheckDigit(b))return "Check the digits in IMEI 2.";
  return null;
 }
 

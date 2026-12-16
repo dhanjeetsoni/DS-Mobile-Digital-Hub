@@ -23,6 +23,7 @@ interface OfflineSyncCenterViewProps {
   isOnline: boolean;
   cloudStatus: string;
   onSyncNow?: () => Promise<{processed:number;failed:number}>;
+  onOpenBillStatus?: () => void;
   canManageRecovery?: boolean;
   onUpdateDb: (updater: (prev: Database) => Database) => void;
 }
@@ -32,6 +33,7 @@ export const OfflineSyncCenterView: React.FC<OfflineSyncCenterViewProps> = ({
   isOnline,
   cloudStatus,
   onSyncNow,
+  onOpenBillStatus,
   canManageRecovery=false,
   onUpdateDb,
 }) => {
@@ -135,6 +137,7 @@ export const OfflineSyncCenterView: React.FC<OfflineSyncCenterViewProps> = ({
             <RefreshCw size={14} className={isSyncing ? "spin" : ""} />
             <span>{isSyncing ? "Syncing..." : "Sync now"}</span>
           </button>
+          {onOpenBillStatus && <button type="button" className="btn" onClick={onOpenBillStatus}>Review pending bills</button>}
           <button
             className="btn"
             onClick={handleExportBackup}

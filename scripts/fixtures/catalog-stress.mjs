@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 
-export const stockProbe={id:"ci-stock-local",sku:"CI-STOCK-SYNC",name:"CI Stock Sync Probe",brand:"CI",category:"Chargers & Cables",stock:10,minStock:1,purchasePrice:5,sellingPrice:20,pendingCost:false,photo:"",compatibleModels:[],units:[],warrantyEnabled:false,warrantyMonths:0,requireCustomerDetails:false,createdAt:"2026-01-01",updatedAt:"2026-01-01"};
+export const stockProbe={id:"ci-stock-local",sku:"CI-STOCK-SYNC",barcode:"036000291452",name:"CI Stock Sync Probe",brand:"CI",category:"Chargers & Cables",stock:10,minStock:1,purchasePrice:5,sellingPrice:20,pendingCost:false,photo:"",compatibleModels:[],units:[],warrantyEnabled:false,warrantyMonths:0,requireCustomerDetails:false,createdAt:"2026-01-01",updatedAt:"2026-01-01"};
 export const stockServerId="04444444-4444-4444-8444-444444444444";
 const sampleProducts=Array.from({length:999},(_,index)=>{
  const number=String(index+2).padStart(4,"0");
- return {...stockProbe,id:"ci-demo-"+number,sku:"DEMO-"+number,name:"Demo Accessory "+number,stock:3,purchasePrice:2,sellingPrice:5};
+ return {...stockProbe,barcode:undefined,id:"ci-demo-"+number,sku:"DEMO-"+number,name:"Demo Accessory "+number,stock:3,purchasePrice:2,sellingPrice:5};
 });
 export const lastProduct=sampleProducts.at(-1);
 export const sampleProductsCount=sampleProducts.length+1;
@@ -24,7 +24,7 @@ export function catalogRows(params,serverStock,lastStock){
  const after=params.get("id")?.match(/^gt\.(.+)$/)?.[1]||"";
  const limit=Number(params.get("limit")||500);
  return demoCatalogState.products.filter(p=>catalogProductId(p.id)>after).slice(0,limit).map(p=>({
-  id:catalogProductId(p.id),client_id:p.id,sku:p.sku,model:p.name,brand:p.brand,category:p.category,
+  id:catalogProductId(p.id),client_id:p.id,sku:p.sku,barcode:p.barcode,model:p.name,brand:p.brand,category:p.category,
   stock_qty:p.id===stockProbe.id?serverStock:p.id===lastProduct.id?lastStock:p.stock,
   min_stock:p.minStock,selling_price:p.sellingPrice,mrp:null
  }));
@@ -40,15 +40,45 @@ export async function addLateCatalogItem(page){
  await line.waitFor();
  return line;
 }
+async function stockPhoto(page, side) {
+ const photo=await page.evaluate(side=>{
+  const canvas=document.createElement("canvas");canvas.width=360;canvas.height=130;
+  const ctx=canvas.getContext("2d");ctx.fillStyle=side==="front"?"#eff6ff":"#ecfdf5";ctx.fillRect(0,0,canvas.width,canvas.height);
+  ctx.fillStyle="#111827";ctx.font="24px sans-serif";ctx.fillText("QA stock "+side,18,75);
+  return canvas.toDataURL("image/png").split(",")[1];
+ },side);
+ return {name:"qa-stock-"+side+".png",mimeType:"image/png",buffer:Buffer.from(photo,"base64")};
+}
+export function verifyStockPhotos(body){
+ assert.equal(body.p_photos.length,2);
+ assert.equal(body.p_photo,body.p_photos[0]);
+ assert.notEqual(body.p_photos[0],body.p_photos[1]);
+}
 export const newStockName="QA New Stock";
+export function stockPhotoOcrFixture(body,scanNumber){
+ assert.match(body?.image,/^data:image\/jpeg;base64,/);
+ const fields=[
+  {brand:"CI Demo",productName:"Demo Cable",category:"Cable",compatibleModels:["Samsung Galaxy A54 5G"]},
+  {brand:"Do not replace front brand",printedMrp:119,compatibleModels:["samsung galaxy a54 5g","Realme C63"]}
+ ];
+ return {success:true,data:fields[scanNumber-1]??{compatibleModels:[]}};
+}
 export async function enterDemoStock(page){
  const editor=page.locator(".ds-product-editor");
- await editor.getByPlaceholder("Brand name").fill("CI Demo");
+ const save=editor.getByRole("button",{name:"Save Product to Catalog"});
+ assert(await save.isDisabled());
+ await editor.getByLabel("Product front photo",{exact:true}).setInputFiles(await stockPhoto(page,"front"));
+ await editor.getByRole("button",{name:"Add back photo",exact:true}).click({trial:true});
+ await page.waitForFunction(()=>document.querySelector('input[placeholder="Brand name"]')?.value==="CI Demo");
+ assert(await save.isDisabled());
+ await editor.getByLabel("Product back photo",{exact:true}).setInputFiles(await stockPhoto(page,"back"));
+ await page.waitForFunction(()=>document.querySelector('input[aria-label="Printed MRP"]')?.value==="119");
+ assert.equal(await editor.getByPlaceholder("Brand name").inputValue(),"CI Demo");
  await editor.getByPlaceholder("Search model or product").fill(newStockName);
  await editor.locator(".field").filter({has:page.locator("label").filter({hasText:"Stock Quantity"})}).locator("input[type=number]").fill("11");
  await editor.locator(".field").filter({has:page.locator("label").filter({hasText:"Selling Price (₹)"})}).locator('input[required][type="number"]').fill("17.50");
  await editor.locator(".field").filter({has:page.locator("label").filter({hasText:"Original / Purchase Price"})}).locator("input[type=number]").fill("5");
- await editor.getByRole("button",{name:"Save Product to Catalog"}).click();
+ await save.click();
  await editor.waitFor({state:"hidden",timeout:15000});
 }
 export function verifyDemoStockRequest(body){
@@ -58,6 +88,29 @@ export function verifyDemoStockRequest(body){
  assert.equal(body.p_selling_price,17.50);
  assert.equal(body.p_cost_price,5);
  assert.equal(body.p_confidential_price,null);
+ assert.equal(body.p_mrp,119);
+ assert.deepEqual(body.p_compatible_models,["Samsung Galaxy A54 5G","Realme C63"]);
+ verifyStockPhotos(body);
+}
+
+export function glassStockFixture(body,role){
+ const standard=body.p_name==="Tempered Glass · Vivo Y20 · Standard";
+ const premium=body.p_name.includes("SuperX 280");
+ if(!standard&&!premium)return null;
+ assert.equal(role,"manager");
+ verifyStockPhotos(body);
+ assert.equal(body.p_review_status,"pending_review");
+ if(standard){
+  assert.equal(body.p_selling_price,99.5);
+  assert.equal(body.p_pending_cost,true);
+  return "14444444-4444-4444-8444-222222222222";
+ }
+ assert.equal(body.p_selling_price,100);
+ assert.equal(body.p_cost_price,14.5);
+ assert.equal(body.p_confidential_price,30);
+ assert.equal(body.p_mrp,149);
+ assert.equal(body.p_supplier,"Balaji Chakia");
+ return body.p_name.includes("Realme C63")?"14444444-4444-4444-8444-222222222223":"14444444-4444-4444-8444-222222222224";
 }
 
 export async function checkGlassPresets(page,readPhoto) {
@@ -73,6 +126,21 @@ export async function checkGlassPresets(page,readPhoto) {
  const tier=fast.getByLabel("Item / glass quality",{exact:true});
  const model=fast.getByLabel("Phone models",{exact:true});
  const price=fast.getByLabel("Selling price (₹)",{exact:true});
+ const photoFiles=await Promise.all(["front","back"].map(side=>stockPhoto(page,side)));
+ const addPhotos=async(frontReady=false)=>{
+  const addBack=fast.getByRole("button",{name:"Add back photo",exact:true});
+  if(!frontReady){
+   assert(await fast.getByRole("button",{name:"Save pending & add next",exact:true}).isDisabled());
+   await fast.getByLabel("Product photo file",{exact:true}).setInputFiles(photoFiles[0]);
+   await fast.getByRole("img",{name:"Product front",exact:true}).waitFor();
+   await fast.getByText("Reading product label…",{exact:true}).waitFor({state:"hidden",timeout:90000});
+  }
+  assert(await fast.getByRole("button",{name:"Save pending & add next",exact:true}).isDisabled());
+  await addBack.waitFor();
+  await fast.getByLabel("Product back photo file",{exact:true}).setInputFiles(photoFiles[1]);
+  await fast.getByRole("img",{name:"Product back",exact:true}).waitFor();
+  await fast.getByText("Reading product label…",{exact:true}).waitFor({state:"hidden",timeout:90000});
+ };
  await tier.selectOption("standard");
  assert.equal(await price.inputValue(),"99.5");
  await tier.selectOption("premium");
@@ -89,6 +157,7 @@ export async function checkGlassPresets(page,readPhoto) {
   assert.equal(await model.inputValue(),"Samsung Galaxy A54 5G");
  }
  await tier.selectOption("standard");
+ await addPhotos(readPhoto);
  await model.fill("Vivo Y20");
  await fast.getByRole("button",{name:"Save pending & add next",exact:true}).click();
  await fast.getByRole("heading",{name:/1 saved/}).waitFor();
@@ -106,12 +175,14 @@ export async function checkGlassPresets(page,readPhoto) {
  await fast.getByRole("button",{name:"Save glass template",exact:true}).click();
  await page.getByText("Glass prices and wholesaler saved as a template.",{exact:true}).waitFor();
  await fast.getByLabel("Use saved glass template",{exact:true}).waitFor();
+ await addPhotos();
  await model.fill("Realme C63");
  await fast.getByRole("button",{name:"Save pending & add next",exact:true}).click();
  await fast.getByRole("heading",{name:/1 saved/}).waitFor();
  assert.equal(await model.inputValue(),"");
  for(const [label,value] of glassValues)assert.equal(await fast.getByLabel(label,{exact:true}).inputValue(),value);
  assert.equal(await fast.getByLabel("Wholesaler",{exact:true}).inputValue(),"Balaji Chakia");
+ await addPhotos();
  await model.fill("Realme C65");
  await fast.getByRole("button",{name:"Save pending & add next",exact:true}).click();
  await fast.getByRole("heading",{name:/2 saved/}).waitFor();

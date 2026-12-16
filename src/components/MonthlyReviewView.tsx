@@ -7,6 +7,7 @@ import { saleCost } from "../utils/profitEngine";
 import {buildDayBusinessReview} from "../utils/dayBusinessReview";
 import {todayStr} from "../utils/fifoEngine";
 import {businessCycle,cycleMonth,cycleWeek} from "../utils/reportPeriods";
+import { SalesAccountsReport } from "./SalesAccountsReport";
 import { MiniShareBars } from "./MiniCharts";
 
 interface MonthlyReviewViewProps {
@@ -79,6 +80,7 @@ export const MonthlyReviewView: React.FC<MonthlyReviewViewProps> = ({ db }) => {
           📅 Is cycle ka data: <b>{cycleStart}</b> se <b>{cycleEnd}</b> tak (har mahine ki 2 tarik se shuru, agli 1 tarik ko band; 2 tarik ko naya cycle apne aap start ho jaata hai).
         </div>
 
+        <SalesAccountsReport accounts={review.salesAccounts}/>
         <AiAdviceCard db={db} ownerMode={true} /><p className="hint">Operational estimate, same engine as Daily Review. Only active sales and delivered repairs; recorded tax and finance fees reduce profit. {review.issues.length} reconciliation exceptions.</p>{review.issues.slice(0,8).map(x=><p key={x} className="hint">{x}</p>)}
 
         {/* 4 Financial Performance Metric Cards */}

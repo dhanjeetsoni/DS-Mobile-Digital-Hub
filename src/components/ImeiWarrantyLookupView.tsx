@@ -17,9 +17,10 @@ import {
   Tag,
   ArrowRight,
 } from "lucide-react";
-import { Database, Sale, RepairJob, SecondHandKYC, IMEIUnit } from "../types";
+import { Database, Sale, SaleItem, RepairJob, SecondHandKYC, IMEIUnit } from "../types";
 import { inr } from "../utils/indianCurrency";
 import { todayStr } from "../utils/fifoEngine";
+import { shiftCalendarMonths, validDay } from "../utils/businessPeriod";
 import { openWhatsApp } from "../services/whatsapp";
 import { PasteButton } from "./PasteButton";
 
@@ -52,6 +53,7 @@ export const ImeiWarrantyLookupView: React.FC<ImeiWarrantyLookupViewProps> = ({
       customerPhone: string;
       date: string;
       sale?: Sale;
+      saleItem?: SaleItem;
       job?: RepairJob;
       kyc?: SecondHandKYC;
       inventoryUnit?: IMEIUnit;
@@ -59,7 +61,7 @@ export const ImeiWarrantyLookupView: React.FC<ImeiWarrantyLookupViewProps> = ({
 
     // 1. Check sales invoices for item IMEIs or customer phone
     (db.sales || []).forEach((sale) => {
-      sale.items.forEach((item) => {
+      sale.items.forEach((item, index) => {
         const imeis = item.selectedImeis || [];
         const matchesImei = imeis.some((im) => im.toLowerCase().includes(q));
         const matchesPhone = (sale.customerPhone || "").includes(q);
@@ -69,7 +71,7 @@ export const ImeiWarrantyLookupView: React.FC<ImeiWarrantyLookupViewProps> = ({
         if (matchesImei || matchesPhone || matchesInvoice || matchesCustName) {
           const matchedImeiStr = imeis.find((im) => im.toLowerCase().includes(q)) || (imeis[0] || "N/A");
           matches.push({
-            id: `sale-${sale.id}-${item.productId}`,
+            id: `sale-${sale.id}-${index}`,
             type: "sale",
             matchedImei: matchedImeiStr,
             matchedKey: matchesImei ? "IMEI Match" : matchesPhone ? "Phone Match" : "Invoice Match",
@@ -78,6 +80,7 @@ export const ImeiWarrantyLookupView: React.FC<ImeiWarrantyLookupViewProps> = ({
             customerPhone: sale.customerPhone || "—",
             date: sale.date,
             sale,
+            saleItem: item,
           });
         }
       });
@@ -141,26 +144,26 @@ export const ImeiWarrantyLookupView: React.FC<ImeiWarrantyLookupViewProps> = ({
 
   // Compute warranty details for active sale
   const warrantyInfo = useMemo(() => {
-    if (!activeMatch || !activeMatch.sale) return null;
+    if (!activeMatch?.sale || !activeMatch.saleItem || activeMatch.sale.status === "Cancelled") return null;
     const sale = activeMatch.sale;
-    const saleItem = sale.items.find((i) => i.name === activeMatch.productName) || sale.items[0];
-    const product = db.products.find((p) => p.id === saleItem?.productId);
+    const saleItem = activeMatch.saleItem;
+    const product = db.products.find((p) => p.id === saleItem.productId);
+    const warrantyMonths = saleItem.warrantyMonths ?? product?.warrantyMonths ?? 0;
+    const isWarrantyEnabled = saleItem.warrantyEnabled ?? product?.warrantyEnabled ?? false;
+    if (!isWarrantyEnabled) return null;
 
-    const warrantyMonths = product?.warrantyMonths || 12;
-    const isWarrantyEnabled = product?.warrantyEnabled ?? true;
-
-    // Calculate expiry date
-    const saleDateObj = new Date(sale.date);
-    const expiryDateObj = new Date(saleDateObj);
-    expiryDateObj.setMonth(expiryDateObj.getMonth() + warrantyMonths);
+    const start = saleItem.warrantyStart && validDay(saleItem.warrantyStart) ? saleItem.warrantyStart : sale.date;
+    const expiryDateStr = saleItem.warrantyEnd && validDay(saleItem.warrantyEnd)
+      ? saleItem.warrantyEnd : shiftCalendarMonths(start,warrantyMonths);
+    if (!expiryDateStr || !validDay(start)) return null;
+    const saleDateObj = new Date(start);
+    const expiryDateObj = new Date(expiryDateStr);
 
     const todayObj = new Date(todayStr());
     const isExpired = todayObj > expiryDateObj;
     const daysLeft = Math.max(0, Math.ceil((expiryDateObj.getTime() - todayObj.getTime()) / (1000 * 60 * 60 * 24)));
     const totalDays = Math.max(1, Math.ceil((expiryDateObj.getTime() - saleDateObj.getTime()) / (1000 * 60 * 60 * 24)));
     const percentRemaining = Math.max(0, Math.min(100, Math.round((daysLeft / totalDays) * 100)));
-
-    const expiryDateStr = expiryDateObj.toISOString().split("T")[0];
 
     return {
       enabled: isWarrantyEnabled,
@@ -426,7 +429,7 @@ export const ImeiWarrantyLookupView: React.FC<ImeiWarrantyLookupViewProps> = ({
                   </div>
                 ) : (
                   <div className="notice" style={{ marginBottom: "16px" }}>
-                    ℹ️ Device was logged via direct repair service ticket or trade-in KYC.
+                    {activeMatch.sale ? "No active warranty terms were recorded for this sale item." : "Device was logged via a repair ticket or trade-in KYC."}
                   </div>
                 )}
 

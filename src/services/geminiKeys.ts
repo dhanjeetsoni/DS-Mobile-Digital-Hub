@@ -56,36 +56,14 @@ export async function saveGeminiKey(
   label?: string,
   provider?: AiProvider
 ): Promise<void> {
-  const chosenProvider = provider || detectProviderFromKey(apiKey);
+  const chosenProvider = provider || detectProviderFromKey(apiKey) || "gemini";
   const compositeLabel = label ? `[${chosenProvider}] ${label}` : `[${chosenProvider}]`;
-
-  try {
-    const { error } = await supabase.rpc("save_gemini_api_key", {
-      p_slot: slot,
-      p_api_key: apiKey,
-      p_label: compositeLabel,
-      p_provider: chosenProvider,
-    });
-    if (error) {
-      // Fallback for older RPC signature without p_provider
-      const { error: fallbackError } = await supabase.rpc("save_gemini_api_key", {
-        p_slot: slot,
-        p_api_key: apiKey,
-        p_label: compositeLabel,
-      });
-      if (fallbackError) throw fallbackError;
-    }
-  } catch (e: any) {
-    if (e.message && (e.message.includes("p_provider") || e.message.includes("argument"))) {
-      const { error: fallbackError } = await supabase.rpc("save_gemini_api_key", {
-        p_slot: slot,
-        p_api_key: apiKey,
-        p_label: compositeLabel,
-      });
-      if (fallbackError) throw fallbackError;
-    } else {
-      throw e;
-    }
-  }
+  const args = {p_slot: slot, p_api_key: apiKey, p_label: compositeLabel};
+  const {error} = await supabase.rpc("save_gemini_api_key", {...args,p_provider:chosenProvider});
+  if (!error) return;
+  // Older deployments expose the three-argument version only.
+  if (error.code !== "PGRST202" && error.code !== "42883") throw error;
+  const {error: fallbackError} = await supabase.rpc("save_gemini_api_key", args);
+  if (fallbackError) throw fallbackError;
 }
 

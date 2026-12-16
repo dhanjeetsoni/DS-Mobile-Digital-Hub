@@ -14,6 +14,9 @@ export const paymentChannel=(method?:string):FlowChannel=>{
 const paise=(n:unknown)=>typeof n==="number"&&Number.isFinite(n)?Math.round(n*100):0;
 const amount=(n:number)=>n/100;
 const buckets=()=>({cash:0,online:0,cheque:0,unallocated:0});
+const cyberLine=(line:{category?:string})=>line.category?.trim().toLowerCase()==="cyber & xerox";
+const lineValue=(lines: {price:number;qty:number}[])=>lines.reduce((total,line)=>total+paise(line.price*line.qty),0);
+const allocatedValue=(value:number,part:number,total:number)=>total>0?Math.round(value*part/total):0;
 const itemCost=(i:SaleItem)=>typeof i.cost==="number"&&Number.isFinite(i.cost)?paise(i.cost):paise((i.purchasePrice||0)*i.qty);
 export function buildDayBusinessReview(db:Database,date:string,periodEnd:string=date){
  const includes=(value?:string)=>!!value&&value>=date&&value<=periodEnd;
@@ -28,9 +31,31 @@ export function buildDayBusinessReview(db:Database,date:string,periodEnd:string=
  const delivered=(db.jobs||[]).filter(j=>includes(j.deliveredDate)&&j.status==="Delivered");
  const received=(db.jobs||[]).filter(j=>includes(j.receivedDate));
  let gross=0,tax=0,cost=0,credit=0,financeFee=0,returnValue=0,exchangeChange=0,serviceRevenue=0,serviceCost=0,repairRevenue=0,repairCost=0,extra=0,expense=0,interest=0,purchases=0,purchaseCredit=0,purchasePaid=0,supplierPaid=0,customerPaid=0,drawings=0;
+ let goodsSales=0,goodsTax=0,goodsCost=0,goodsInvoices=0,otherPosSales=0;
+ let cyberSales=0,cyberTax=0,cyberCost=0,cyberBills=0,cyberMissingCost=0;
  const top=new Map<string,{name:string;qty:number;revenue:number;cost:number}>();
  for(const s of sales){
   gross+=paise(s.total);tax+=paise(s.taxAmount);credit+=paise(s.dueAmount);
+  const lines=s.items||[];
+  const goods=lines.filter(item=>!item.isService&&!cyberLine(item));
+  const cyber=lines.filter(cyberLine);
+  const billed=lineValue(lines);
+  const billedGoods=lineValue(goods);
+  const billedCyber=lineValue(cyber);
+  const total=paise(s.total), invoiceTax=paise(s.taxAmount);
+  // The cumulative split keeps every invoice paise accounted for.
+  const invoicedGoods=allocatedValue(total,billedGoods,billed);
+  const invoicedGoodsAndCyber=allocatedValue(total,billedGoods+billedCyber,billed);
+  const allocatedGoodsTax=allocatedValue(invoiceTax,billedGoods,billed);
+  goodsSales+=invoicedGoods;
+  goodsTax+=allocatedGoodsTax;
+  cyberSales+=invoicedGoodsAndCyber-invoicedGoods;
+  cyberTax+=allocatedValue(invoiceTax,billedGoods+billedCyber,billed)-allocatedGoodsTax;
+  otherPosSales+=total-invoicedGoodsAndCyber;
+  if(goods.length)goodsInvoices++;
+  if(cyber.length)cyberBills++;
+  goodsCost+=goods.reduce((sum,item)=>sum+itemCost(item),0);
+  cyberCost+=cyber.reduce((sum,item)=>sum+itemCost(item),0);
   const receipts=saleReceipts(s);flow("POS receipts","cash",paise(receipts.cash));flow("POS receipts","online",paise(receipts.online));
   const remaining=paise(s.amountPaid)-paise(receipts.cash)-paise(receipts.online);
   if(remaining>0)flow("POS receipts",paymentChannel(s.payment),remaining);
@@ -40,11 +65,48 @@ export function buildDayBusinessReview(db:Database,date:string,periodEnd:string=
    const key=i.productId||i.name;const t=top.get(key)||{name:i.name,qty:0,revenue:0,cost:0};t.qty+=i.qty;t.revenue+=paise(i.price*i.qty);t.cost+=c;top.set(key,t);
   }
  }
- for(const r of returns){returnValue+=paise(r.subtotalRefund);cost-=(r.items||[]).filter(i=>!i.disposition||i.disposition==="sellable").reduce((a,i)=>a+paise(i.purchasePrice*i.qty),0);if(/credit|udhaar|khata/i.test(r.refundMethod||""))issues.add("Store-credit return: reconcile customer ledger; no cash refund assumed.");else flow("Return refunds",paymentChannel(r.refundMethod),-paise(r.settlementAmount));}
- for(const e of exchanges){exchangeChange+=paise(e.replacementValue)-paise(e.returnedValue);cost+=(e.replacementItems||[]).reduce((a,i)=>a+itemCost(i),0)-(e.returnedItems||[]).reduce((a,i)=>a+paise(i.purchasePrice*i.qty),0);
-  const channel=paymentChannel(e.settlementMethod);if(channel==="unallocated"&&/credit|udhaar|khata/i.test(e.settlementMethod))issues.add("Exchange credit settlement: reconcile customer account.");else flow("Exchange settlements",channel,paise(e.differenceAmount));}
+ for(const r of returns){
+  const refund=paise(r.subtotalRefund);
+  const sellable=(r.items||[]).filter(i=>!i.disposition||i.disposition==="sellable");
+  const reversedCost=sellable.reduce((a,i)=>a+paise(i.purchasePrice*i.qty),0);
+  const cyberRefund=(r.items||[]).filter(cyberLine).reduce((a,i)=>a+paise(i.refund),0);
+  const cyberReversedCost=sellable.filter(cyberLine).reduce((a,i)=>a+paise(i.purchasePrice*i.qty),0);
+  returnValue+=refund;
+  cost-=reversedCost;
+  goodsSales-=refund-cyberRefund;
+  goodsCost-=reversedCost-cyberReversedCost;
+  cyberSales-=cyberRefund;
+  cyberCost-=cyberReversedCost;
+  if(/credit|udhaar|khata/i.test(r.refundMethod||""))issues.add("Store-credit return: reconcile customer ledger; no cash refund assumed.");
+  else flow("Return refunds",paymentChannel(r.refundMethod),-paise(r.settlementAmount));
+ }
+ for(const e of exchanges){
+  const replacement=e.replacementItems||[],returned=e.returnedItems||[];
+  const cyberReplacement=replacement.filter(cyberLine),cyberReturned=returned.filter(cyberLine);
+  const replacementValue=paise(e.replacementValue),returnedValue=paise(e.returnedValue);
+  const cyberReplacementValue=allocatedValue(replacementValue,lineValue(cyberReplacement),lineValue(replacement));
+  const cyberReturnValue=allocatedValue(returnedValue,lineValue(cyberReturned),lineValue(returned));
+  const otherReplacement=replacement.filter(item=>item.isService&&!cyberLine(item));
+  const otherReplacementValue=allocatedValue(replacementValue,lineValue(otherReplacement),lineValue(replacement));
+  const returnedCost=returned.reduce((a,i)=>a+paise(i.purchasePrice*i.qty),0);
+  const cyberReturnedCost=cyberReturned.reduce((a,i)=>a+paise(i.purchasePrice*i.qty),0);
+  exchangeChange+=replacementValue-returnedValue;
+  cost+=replacement.reduce((a,i)=>a+itemCost(i),0)-returnedCost;
+  goodsSales+=replacementValue-cyberReplacementValue-otherReplacementValue-(returnedValue-cyberReturnValue);
+  cyberSales+=cyberReplacementValue-cyberReturnValue;
+  otherPosSales+=otherReplacementValue;
+  goodsCost+=replacement.filter(item=>!item.isService&&!cyberLine(item)).reduce((a,i)=>a+itemCost(i),0)-(returnedCost-cyberReturnedCost);
+  cyberCost+=cyberReplacement.reduce((a,i)=>a+itemCost(i),0)-cyberReturnedCost;
+  const channel=paymentChannel(e.settlementMethod);
+  if(channel==="unallocated"&&/credit|udhaar|khata/i.test(e.settlementMethod))issues.add("Exchange credit settlement: reconcile customer account.");
+  else flow("Exchange settlements",channel,paise(e.differenceAmount));
+ }
  if(returns.length||exchanges.length)issues.add("Return/exchange GST adjustments are not separately recorded here; reconcile posted tax and returned-item costs.");
- for(const x of xerox){serviceRevenue+=paise(x.totalAmount);serviceCost+=paise(x.costAmount);flow("Cyber / Xerox",paymentChannel(x.paymentMethod),paise(x.totalAmount));if(x.costAmount==null)issues.add("Some cyber services have no recorded cost.");}
+ for(const x of xerox){
+  serviceRevenue+=paise(x.totalAmount);serviceCost+=paise(x.costAmount);
+  flow("Cyber / Xerox",paymentChannel(x.paymentMethod),paise(x.totalAmount));
+  if(x.costAmount==null){cyberMissingCost++;issues.add("Some cyber services have no recorded cost.");}
+ }
  for(const j of received){if(j.status==="Cancelled / Returned"&&j.advance)issues.add("Cancelled repair advance/refund needs reconciliation.");const channel=paymentChannel(j.advancePaymentMethod);flow("Repair advances",channel,paise(j.advance));if(j.advance&&channel==="unallocated")issues.add("Repair advance payment mode is not stored; shown as unallocated.");}
  for (const j of delivered) {
   const charge = jobCharge(j);
@@ -94,7 +156,12 @@ export function buildDayBusinessReview(db:Database,date:string,periodEnd:string=
  const opening=closing?.openingCash??prior?.actualCashCounted??db.settings.openingCashDefault??0;
  const rupees=(b:Record<FlowChannel,number>)=>({cash:amount(b.cash),online:amount(b.online),cheque:amount(b.cheque),unallocated:amount(b.unallocated)});
  const sum=(b:Record<FlowChannel,number>)=>Object.values(b).reduce((a,n)=>a+n,0);
- return {date,periodEnd,sales,cancelled,returns,exchanges,xerox,received,delivered,opening,closing,issues:[...issues],actions,topProducts:ranked.map(x=>({...x,revenue:amount(x.revenue),cost:amount(x.cost)})),customers,suppliers,lowStock,
+ const salesAccounts={
+  goods:{sales:amount(goodsSales),cost:amount(goodsCost),margin:amount(goodsSales-goodsCost-goodsTax),tax:amount(goodsTax),entries:goodsInvoices},
+  cyber:{sales:amount(cyberSales+serviceRevenue),cost:amount(cyberCost+serviceCost),margin:amount(cyberSales+serviceRevenue-cyberCost-serviceCost-cyberTax),entries:cyberBills+xerox.length,missingCost:cyberMissingCost},
+  otherPosSales:amount(otherPosSales),
+ };
+ return {date,periodEnd,sales,cancelled,returns,exchanges,xerox,received,delivered,opening,closing,issues:[...issues],actions,topProducts:ranked.map(x=>({...x,revenue:amount(x.revenue),cost:amount(x.cost)})),customers,suppliers,lowStock,salesAccounts,
  gross:amount(gross),tax:amount(tax),cost:amount(cost),returnValue:amount(returnValue),exchangeChange:amount(exchangeChange),netSales:amount(netSales),serviceRevenue:amount(serviceRevenue),serviceCost:amount(serviceCost),repairRevenue:amount(repairRevenue),repairCost:amount(repairCost),financeFee:amount(financeFee),turnover:amount(turnover),grossProfit:amount(grossProfit),netProfit:amount(netProfit),extra:amount(extra),expense:amount(expense),interest:amount(interest),credit:amount(credit),purchases:amount(purchases),purchaseCredit:amount(purchaseCredit),purchasePaid:amount(purchasePaid),supplierPaid:amount(supplierPaid),customerPaid:amount(customerPaid),drawings:amount(drawings),inflow:rupees(inflow),outflow:rupees(outflow),totalIn:amount(sum(inflow)),totalOut:amount(sum(outflow)),netFlow:amount(sum(inflow)-sum(outflow)),expectedCash:amount(paise(opening)+inflow.cash-outflow.cash),customerDue:amount(customers.reduce((a,c)=>a+paise(c.totalDue),0)),supplierDue:amount(suppliers.reduce((a,s)=>a+paise(s.totalPayable),0)),financeDue:amount((db.sales||[]).filter(s=>activeSale(s)&&s.isFinance&&s.financeDetails?.payoutStatus!=="Settled in Bank").reduce((a,s)=>a+paise(s.financeDetails?.netBankReceivable),0)),flows:rows.map(r=>({...r,inflow:rupees(r.inflow),outflow:rupees(r.outflow)}))};
 }
 

@@ -111,7 +111,7 @@ export const QuickServiceModal: React.FC<QuickServiceModalProps> = ({
             </div>
           </div>
           <button
-            type="button" aria-label="Close service"
+            type="button" aria-label="Close service" data-android-back
             onClick={onClose}
             style={{ background: "none", border: "none", color: "#fff", cursor: "pointer" }}
           >
@@ -165,7 +165,7 @@ export const QuickServiceModal: React.FC<QuickServiceModalProps> = ({
                 onChange={(e) => setServiceName(e.target.value)}
                 placeholder="e.g. SIM Cutting, Mobile Polish, Data Backup"
                 required
-                autoFocus
+                autoFocus={!window.jaiAmbeyHandleAndroidBack}
                 style={{ width: "100%", marginTop: "4px" }}
               />
             </div>

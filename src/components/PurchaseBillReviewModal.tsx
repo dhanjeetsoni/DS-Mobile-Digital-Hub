@@ -1,5 +1,5 @@
 import { ArrowLeft, ArrowRight, Camera, Check, ChevronDown, FileUp, Loader2, PackageCheck, ScanLine } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type MouseEvent } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ChangeEvent, type MouseEvent } from "react";
 import { purchaseFileTypes } from "../../supabase/functions/ai-gateway/purchase-document";
 import { supabase } from "../services/supabaseClient";
 import type { Database, Product } from "../types";
@@ -9,19 +9,20 @@ import { inr } from "../utils/indianCurrency";
 import { archiveOriginalBill, loadOriginalBill, removeDraftOriginalBill } from "../utils/purchaseBillArchive";
 import {
   BILL_PAYMENTS, blankLine, cropProductImage, emptyReview, invoiceLineMissingFields, isSafeProductPhoto,
-  matchPurchaseCatalog, purchasePreflight, readBillOriginal, readInvoiceImage, reconcilePrintedCosts, reviewFromOcr,
+  combineRestockLines, invoiceStockCost, matchPurchaseCatalog, needsBillUnitMapping, purchasePreflight, readBillOriginal, readInvoiceImage, reconcilePrintedLineTotals, reviewFromOcr,
   reviewTotal, serializedCategory, type BillPayment, type BillReviewLine, type BillReviewPayload,
   type BillReviewRecord, type BillReviewSummary,
 } from "../utils/purchaseBillReview";
-import type { PhotoBox } from "../utils/purchaseInvoiceDraft";
+import { purchaseInvoiceLineLimit, PurchaseInvoiceLineLimitError, type PhotoBox } from "../utils/purchaseInvoiceDraft";
 import { readPurchaseInvoiceDraft } from "../utils/readPurchaseInvoiceDraft";
 
 type ReadMode = "cloud" | "device" | "manual";
-type Step = "upload" | "items" | "post" | "done";
+type Step = "upload" | "items" | "post" | "done" | "discard";
 type LinePatch = Partial<BillReviewLine>;
 
 const PAYMENT_REQUIRED = "Select payment status.";
 const PAGE_SIZE = 10;
+const PurchaseBillPdfPreview = lazy(() => import("./PurchaseBillPdfPreview"));
 const num = (value: string) => value === "" ? null : Number(value);
 const errText = (error: unknown) => String((error as { message?: string })?.message || "Try again.");
 
@@ -80,13 +81,25 @@ function ItemEditor({ line, products, glassPrices, canCrop, onChange, onPhoto, o
 }) {
   const restock = Boolean(line.existingId);
   const isGlass = /tempered glass|screen guard|screen protector/i.test(line.category + " " + line.name);
+  const exactTotal = line.landedLineTotal !== undefined;
+  const stock = invoiceStockCost(line);
+  const showUnitMapping = needsBillUnitMapping(line.printedUnit) || line.unitsPerBillUnit !== undefined;
   return <div className="jam-review-line-body">
     <div className="formgrid">
       {!restock && <label className="field">Product name<input maxLength={200} value={line.name} onChange={event => onChange({ name: event.target.value })} /></label>}
       <label className="field">Quantity{line.printedUnit ? ` (${line.printedUnit})` : ""}<input type="number" min="1" step="1" value={line.quantity ?? ""} onChange={event => onChange({ quantity: num(event.target.value) })} /></label>
-      <label className="field">Purchase cost per unit (₹)<input type="number" min="0" step="0.01" value={line.landedCost ?? ""} onChange={event => onChange({ landedCost: num(event.target.value) })} /></label>
+      {exactTotal ? <label className="field">Purchase total for this item (₹)<input type="number" min="0" step="0.01" value={line.landedLineTotal ?? ""} onChange={event => onChange({ landedLineTotal: num(event.target.value) })} /></label>
+        : <label className="field">Purchase cost per {showUnitMapping ? "billed unit" : "unit"} (₹)<input type="number" min="0" step="0.01" value={line.landedCost ?? ""} onChange={event => onChange({ landedCost: num(event.target.value) })} /></label>}
       {!restock && <label className="field">Selling price (₹)<input type="number" min="0" step="0.01" value={line.sellingPrice ?? ""} onChange={event => onChange({ sellingPrice: num(event.target.value) })} /></label>}
+      {showUnitMapping && <label className="field">Stock units per billed unit<input type="number" min="1" max="100000" step="1" value={line.unitsPerBillUnit ?? ""} onChange={event => onChange({ unitsPerBillUnit: num(event.target.value) })} /></label>}
     </div>
+    {showUnitMapping && <div className="jam-field-pair">
+      {/^(?:doz|dozen)$/i.test(line.printedUnit || "") && <button type="button" className="btn sm" onClick={() => onChange({ unitsPerBillUnit: 12 })}>Count 12 pieces per dozen</button>}
+      <button type="button" className="btn sm" onClick={() => onChange({ unitsPerBillUnit: 1 })}>Keep billed units as stock units</button>
+    </div>}
+    {stock && (showUnitMapping || exactTotal) && <p className="hint">{stock.higherUnits > 0
+      ? `Add ${stock.quantity - stock.higherUnits} units at ${inr(stock.lowerCost)} and ${stock.higherUnits} at ${inr(stock.higherCost)}.`
+      : `Add ${stock.quantity} stock units at ${inr(stock.lowerCost)} each.`}</p>}
     {!restock && isGlass && <div className="jam-field-pair">
       {(["standard", "premium"] as const).map(quality => {
         const rate = glassPrice(glassPrices, quality);
@@ -112,6 +125,10 @@ function ItemEditor({ line, products, glassPrices, canCrop, onChange, onPhoto, o
     </div>}
     <details className="jam-bill-disclosure">
       <summary>{restock ? "Change stock match or see printed values" : "Match existing stock or edit more details"}</summary>
+      <div className="jam-field-pair">
+        <button type="button" className="btn sm" onClick={() => onChange({ landedLineTotal: exactTotal ? undefined : null })}>{exactTotal ? "Enter cost per billed unit" : "Enter the total for this item instead"}</button>
+        {!showUnitMapping && <button type="button" className="btn sm" onClick={() => onChange({ unitsPerBillUnit: null })}>Set pack size</button>}
+      </div>
       <ExistingPicker products={products} line={line} onSelect={product => onChange(product ? {
         existingId: product.id, name: product.name, brand: product.brand, category: product.category, sellingPrice: product.sellingPrice,
         serialized: Boolean(product.isMobilePhone) || serializedCategory(product.category), photo: "", photoVerified: false,
@@ -154,9 +171,11 @@ export function PurchaseBillReviewModal({ connected, storeId, products, purchase
   const [payload, setPayload] = useState<BillReviewPayload | null>(null);
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<"reading" | "pausing" | null>(null);
   const [message, setMessage] = useState("");
   const [batchErrors, setBatchErrors] = useState<string[]>([]);
   const [source, setSource] = useState("");
+  const [pdfPreview, setPdfPreview] = useState(false);
   const [archiveStatus, setArchiveStatus] = useState<"none" | "saved" | "local">("none");
   const [cropLine, setCropLine] = useState<string | null>(null);
   const [firstPoint, setFirstPoint] = useState<{ x: number; y: number } | null>(null);
@@ -165,10 +184,13 @@ export function PurchaseBillReviewModal({ connected, storeId, products, purchase
   const [editingId, setEditingId] = useState<string | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const flight = useRef(false);
+  const pauseBatch = useRef(false);
+  const completedFileHashes = useRef(new Set<string>());
   const active = useRef(true);
   const sourceFile = useRef<File | null>(null);
   const unarchived = useRef(new Map<string, File>());
   const scroll = useRef<HTMLDivElement | null>(null);
+  const dialog = useRef<HTMLElement | null>(null);
   const sourcePanel = useRef<HTMLDetailsElement | null>(null);
 
   async function load() {
@@ -184,6 +206,7 @@ export function PurchaseBillReviewModal({ connected, storeId, products, purchase
   }, [connected]);
 
   useEffect(() => { if (scroll.current) scroll.current.scrollTop = 0; }, [step]);
+  useEffect(() => { setPdfPreview(false); }, [source]);
 
   async function run(operation: () => Promise<void>) {
     if (flight.current) return;
@@ -214,8 +237,25 @@ export function PurchaseBillReviewModal({ connected, storeId, products, purchase
   const close = () => { if (!flight.current && allowedToLeave()) onClose(); };
 
   useEffect(() => {
+    const previousFocus = document.activeElement;
+    dialog.current?.querySelector<HTMLButtonElement>(".modal-head button")?.focus({preventScroll:true});
+    return () => {
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus({preventScroll:true});
+    };
+  }, []);
+
+  useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !flight.current) { event.stopPropagation(); close(); }
+      if (event.key !== "Tab" || !dialog.current) return;
+      const controls = [...dialog.current.querySelectorAll<HTMLElement>("button,input,select,textarea,summary,a[href],[tabindex]")]
+        .filter(control => !control.matches(":disabled") && control.tabIndex >= 0 && control.getClientRects().length > 0);
+      const first = controls[0], last = controls.at(-1);
+      if (!first || !last) { event.preventDefault(); return; }
+      if (!dialog.current.contains(document.activeElement) || document.activeElement === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
     };
     window.addEventListener("keydown", key, true);
     return () => window.removeEventListener("keydown", key, true);
@@ -243,7 +283,7 @@ export function PurchaseBillReviewModal({ connected, storeId, products, purchase
     setMissingOnly(draft.payload.lines.some(line => invoiceLineMissingFields(line).length > 0));
     setCropLine(null);
     setFirstPoint(null);
-    setStep(draft.status === "posted" ? "done" : "items");
+    setStep(draft.discardPending ? "discard" : draft.status === "posted" ? "done" : "items");
   }
 
   async function restoreOriginal(draft: BillReviewRecord) {
@@ -279,24 +319,22 @@ export function PurchaseBillReviewModal({ connected, storeId, products, purchase
       setBatchErrors([]);
       setFiles([]);
       showRecord(draft);
-      await restoreOriginal(draft);
+      if (!draft.discardPending) await restoreOriginal(draft);
     });
   }
 
-  async function persistOriginal(draft: BillReviewRecord, file: File) {
+  async function persistOriginal(draft: BillReviewRecord, file: File, updateView = true) {
     try {
       await archiveOriginalBill(storeId, draft, file);
       if (active.current) {
         unarchived.current.delete(draft.hash);
-        setArchiveStatus("saved");
-        sourceFile.current = null;
+        if (updateView) { setArchiveStatus("saved"); sourceFile.current = null; }
       }
       return true;
     } catch {
       if (active.current) {
         unarchived.current.set(draft.hash, file);
-        setArchiveStatus("local");
-        sourceFile.current = file;
+        if (updateView) { setArchiveStatus("local"); sourceFile.current = file; }
       }
       return false;
     }
@@ -312,8 +350,15 @@ export function PurchaseBillReviewModal({ connected, storeId, products, purchase
   }
 
   function prepareDraft(draft: BillReviewPayload) {
-    const costs = reconcilePrintedCosts(draft);
-    const lines = draft.lines.map((line, index) => ({ ...line, landedCost: line.landedCost ?? costs?.[index] ?? null, photoRequired: true }));
+    const totals = reconcilePrintedLineTotals(draft);
+    const lines = draft.lines.map((line, index) => {
+      const candidate = { ...line, photoRequired: true };
+      if (line.landedCost !== null || line.landedLineTotal !== undefined || !totals || !line.quantity) return candidate;
+      const paise = Math.round(totals[index] * 100);
+      return paise % line.quantity === 0
+        ? { ...candidate, landedCost: paise / line.quantity / 100 }
+        : { ...candidate, landedLineTotal: totals[index] };
+    });
     return { ...draft, lines: matchPurchaseCatalog(lines, products) };
   }
 
@@ -337,21 +382,30 @@ export function PurchaseBillReviewModal({ connected, storeId, products, purchase
   }
 
   function scan(mode: ReadMode) {
-    if (!files.length) return;
+    if (!files.length || flight.current) return;
+    pauseBatch.current = false;
+    if (files.length > 1) setBatchProgress("reading");
     void run(async () => {
       setBatchErrors([]);
       let imported = 0;
       let alreadyPosted = 0;
       let lastMessage = "";
+      let pending: { draft: BillReviewRecord; data: string; file: File; archived: boolean } | undefined;
+      let posted: BillReviewRecord | undefined;
       const errors: string[] = [];
-      const seen = new Set<string>();
+      const failedFiles: File[] = [];
+      let remainingFiles: File[] = [];
       for (const [index, file] of files.entries()) {
         if (!active.current) return;
+        if (pauseBatch.current) {
+          remainingFiles = files.slice(index);
+          break;
+        }
         setMessage(files.length === 1 ? "Reading bill…" : `Reading bill ${index + 1} of ${files.length}…`);
         try {
           const original = await readBillOriginal(file);
           const { hash, data, mime } = original;
-          if (seen.has(hash)) continue;
+          if (completedFileHashes.current.has(hash)) continue;
           let draft = emptyReview();
           let readMessage = mode === "manual" ? "Manual draft ready." : "";
           if (mode !== "manual") {
@@ -359,7 +413,8 @@ export function PurchaseBillReviewModal({ connected, storeId, products, purchase
               const { draft: extracted } = await readPurchaseInvoiceDraft(file, original, mode);
               draft = await buildScannedReview(extracted, data, mime);
               readMessage = draft.lines.length ? "" : "No items were found. Try reading the bill again or add items below.";
-            } catch {
+            } catch (error) {
+              if (error instanceof PurchaseInvoiceLineLimitError) throw error;
               readMessage = "Could not read the bill. Try reading it again or add items below.";
             }
           }
@@ -368,37 +423,53 @@ export function PurchaseBillReviewModal({ connected, storeId, products, purchase
             p_id: null, p_expected_revision: null, p_hash: hash, p_payload: prepareDraft(draft),
           }));
           if (!active.current) return;
-          if (saved.status === "needs_verification" && isBlankScan(saved.payload) && draft.lines.some(line => line.name.trim())) {
+          if (saved.status === "needs_verification" && !saved.discardPending && isBlankScan(saved.payload) && draft.lines.some(line => line.name.trim())) {
             saved = record(await rpc<BillReviewRecord>("save_purchase_bill_review", {
               p_id: saved.id, p_expected_revision: saved.revision, p_hash: hash,
               p_payload: prepareDraft(keepBillDetails(saved.payload, draft)),
             }));
             if (!active.current) return;
           }
-          seen.add(hash);
-          showRecord(saved);
-          setSource(data);
-          setArchiveStatus("none");
-          sourceFile.current = null;
+          if (saved.discardPending) throw Error("Finish deleting this draft from Saved bills before importing it again.");
+          completedFileHashes.current.add(hash);
           if (saved.status === "posted") {
             alreadyPosted++;
+            posted = saved;
             lastMessage = "This bill was already posted.";
-            await restoreOriginal(saved);
             continue;
           }
           imported++;
-          if (!await persistOriginal(saved, file)) errors.push(`${file.name} · Original needs to be saved again.`);
+          const archived = await persistOriginal(saved, file, false);
+          pending = { draft: saved, data, file, archived };
+          if (!archived) errors.push(`${file.name} · Original needs to be saved again.`);
           lastMessage = saved.payload.lines.some(line => line.name) ? "" : readMessage;
         } catch (error) {
           errors.push(`${file.name} · ${errText(error)}`);
+          failedFiles.push(file);
         }
       }
       if (!active.current) return;
       const finished = imported + alreadyPosted;
-      if (finished) setFiles([]);
+      if (finished || remainingFiles.length) setFiles([...failedFiles, ...remainingFiles]);
+      if (pending) {
+        showRecord(pending.draft);
+        setSource(pending.data);
+        setArchiveStatus(pending.archived ? "saved" : "local");
+        sourceFile.current = pending.archived ? null : pending.file;
+      } else if (posted) {
+        showRecord(posted);
+        setSource("");
+        setArchiveStatus("none");
+        sourceFile.current = null;
+        await restoreOriginal(posted);
+      }
+      if (!active.current) return;
       setBatchErrors(errors);
-      setMessage(files.length === 1 ? lastMessage : `${imported} draft${imported === 1 ? "" : "s"} ready${alreadyPosted ? ` · ${alreadyPosted} already posted` : ""}.`);
+      const result = files.length === 1 ? lastMessage : `${imported} draft${imported === 1 ? "" : "s"} ready${alreadyPosted ? ` · ${alreadyPosted} already posted` : ""}.`;
+      setMessage(remainingFiles.length ? `${result} Paused with ${remainingFiles.length} still selected.` : result);
       if (finished) await load();
+    }).finally(() => {
+      if (active.current) setBatchProgress(null);
     });
   }
 
@@ -406,6 +477,7 @@ export function PurchaseBillReviewModal({ connected, storeId, products, purchase
     const selection = Array.from(event.target.files || []);
     event.target.value = "";
     if (!selection.length) return;
+    completedFileHashes.current.clear();
     setFiles(selection);
     setMessage("");
     setBatchErrors([]);
@@ -458,12 +530,14 @@ export function PurchaseBillReviewModal({ connected, storeId, products, purchase
   }
 
   function discard() {
-    if (current?.status !== "needs_verification" || !window.confirm("Delete this unposted draft?")) return;
+    if (current?.status !== "needs_verification" || !current.discardPending && !window.confirm("Delete this unposted draft and its original bill?")) return;
     void run(async () => {
-      const latest = record(await rpc<BillReviewRecord>("get_purchase_bill_review", { p_id: current.id }));
-      if (latest.revision !== current.revision || latest.status !== "needs_verification") throw Error("This bill changed. Reopen it before deleting.");
+      const latest = record(await rpc<BillReviewRecord>("request_purchase_bill_discard", { p_id: current.id, p_revision: current.revision }));
+      if (!latest.discardPending) throw Error("Could not start deleting this draft. Open Saved bills to check its status.");
+      if (active.current) showRecord(latest);
       await removeDraftOriginalBill(storeId, latest);
       await rpc<boolean>("discard_purchase_bill_review", { p_id: latest.id, p_revision: latest.revision });
+      unarchived.current.delete(latest.hash);
       if (active.current) {
         setCurrent(null);
         setPayload(null);
@@ -582,6 +656,10 @@ export function PurchaseBillReviewModal({ connected, storeId, products, purchase
     <summary>Original bill and draft options</summary>
     {archiveStatus === "saved" && <p className="hint">Original saved privately in cloud</p>}
     {source && <button type="button" className="btn sm" onClick={downloadSource}>Download original</button>}
+    {sourceIsPdf && <>
+      <button type="button" className="btn sm" onClick={() => setPdfPreview(value => !value)}>{pdfPreview ? "Hide PDF preview" : "Preview original PDF"}</button>
+      {pdfPreview && <Suspense fallback={<p role="status">Opening PDF preview…</p>}><PurchaseBillPdfPreview key={current.hash} source={source} /></Suspense>}
+    </>}
     {source && !sourceIsPdf && <>
       {cropLine && <p className="hint">{firstPoint ? "Tap the opposite corner of the product." : "Tap one corner of the product photo."}</p>}
       <img className={`jam-source-image${cropLine ? " cropping" : ""}`} src={source} alt="Original supplier bill" onClick={clickCrop} />
@@ -603,26 +681,31 @@ export function PurchaseBillReviewModal({ connected, storeId, products, purchase
   </details>;
 
   return <div className="overlay show jam-bill-overlay">
-    <section className="modal wide jam-bill-review" role="dialog" aria-modal="true" aria-label="Purchase bill verification">
+    <section className="modal wide jam-bill-review" ref={dialog} role="dialog" aria-modal="true" aria-label="Purchase bill verification">
       <div className="modal-head">
         <h3>Import purchase bill</h3>
         <button type="button" aria-label="Close bill verification" disabled={busy} onClick={close}>×</button>
       </div>
       {!connected ? <p role="status">Sign in as Owner or Full Access manager to import bills.</p> : <>
-        {step !== "done" && <ol className="jam-bill-steps" aria-label="Import progress">
+        {step !== "done" && step !== "discard" && <ol className="jam-bill-steps" aria-label="Import progress">
           {([["upload", "Choose bill"], ["items", "Check items"], ["post", "Post stock"]] as const).map(([key, label], index) =>
             <li key={key} aria-current={step === key ? "step" : undefined}><span>{index + 1}</span>{label}</li>)}
         </ol>}
         <div className="jam-bill-scroll" ref={scroll}>
           {busy || message ? <p role="status" className="jam-status">{busy && <Loader2 className="spin" size={16} />}{message || "Working…"}</p> : null}
+          {batchProgress && <button type="button" className="btn sm" disabled={batchProgress === "pausing"} onClick={() => {
+            pauseBatch.current = true;
+            setBatchProgress("pausing");
+          }}>{batchProgress === "pausing" ? "Pausing after this bill…" : "Pause after this bill"}</button>}
           {batchErrors.length > 0 && <details className="jam-bill-disclosure" open>
             <summary>{batchErrors.length} file{batchErrors.length === 1 ? "" : "s"} need attention</summary>
             <ul>{batchErrors.map((error, index) => <li key={index}>{error}</li>)}</ul>
           </details>}
+          {!busy && step !== "upload" && files.length > 0 && <button type="button" className="btn sm" onClick={backToBills}>Open remaining files</button>}
           <fieldset disabled={busy} className="jam-review-fields">
             {step === "upload" && <>
               <div className="jam-bill-upload">
-                <div className="jam-bill-upload-heading"><ScanLine size={26} /><div><h4>Choose a supplier bill</h4><p className="hint">Photo or PDF up to 4 MB per file.</p></div></div>
+                <div className="jam-bill-upload-heading"><ScanLine size={26} /><div><h4>Choose a supplier bill</h4><p className="hint">Photo or PDF up to 4 MB and {purchaseInvoiceLineLimit} items per file.</p></div></div>
                 <div className="jam-bill-pickers">
                   <label className="btn jam-bill-picker"><FileUp size={17} /> Choose file<input aria-label="Choose bill files" type="file" accept={purchaseFileTypes} multiple onChange={selectFiles} /></label>
                   <label className="btn jam-bill-picker"><Camera size={17} /> Take photo<input aria-label="Capture purchase bill photo" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" onChange={selectFiles} /></label>
@@ -642,7 +725,7 @@ export function PurchaseBillReviewModal({ connected, storeId, products, purchase
                 <div className="jam-review-queue">
                   {rows.map(row => <button key={row.id} type="button" className="jam-queue-item" onClick={() => open(row.id)}>
                     <span><strong>{row.supplier || "Supplier pending"} · {row.invoiceRef || "Bill number pending"}</strong><small>{row.lineCount} items · {row.total === null ? "Total pending" : inr(row.total)}</small></span>
-                    <span className={`badge ${row.status === "posted" ? "ok" : "amber"}`}>{row.status === "posted" ? "Posted" : "Draft"}</span>
+                    <span className={`badge ${row.status === "posted" ? "ok" : "amber"}`}>{row.discardPending ? "Deletion pending" : row.status === "posted" ? "Posted" : "Draft"}</span>
                   </button>)}
                 </div>
                 <button type="button" className="btn sm" onClick={() => void run(load)}>Refresh saved bills</button>
@@ -653,6 +736,9 @@ export function PurchaseBillReviewModal({ connected, storeId, products, purchase
                 <div><h4>{billName}</h4><p>{payload.supplier || "Supplier pending"}{payload.invoiceDate ? ` · ${payload.invoiceDate}` : ""}</p></div>
                 <strong>{payload.billTotal === null ? "Total pending" : inr(payload.billTotal)}</strong>
               </div>
+              {payload.lines.some(line => line.printedRate !== null || line.printedLineAmount !== undefined) &&
+                payload.lines.some(line => line.quantity === null || line.printedRate === null) &&
+                <p className="hint">Some printed quantities or rates could not be read. Compare the items with the original bill before posting.</p>}
               {missingHeader ? <BillHeader payload={payload} onChange={change} /> :
                 <details className="jam-bill-disclosure"><summary>Edit bill details</summary><BillHeader payload={payload} onChange={change} /></details>}
               {headerIssues.length > 0 && <ul className="jam-bill-issues">{headerIssues.map(issue => <li key={issue}>{
@@ -673,10 +759,11 @@ export function PurchaseBillReviewModal({ connected, storeId, products, purchase
               <div className="jam-bill-items">
                 {visible.slice(viewPage * PAGE_SIZE, (viewPage + 1) * PAGE_SIZE).map(({ line, index, fields, issues: blockers }) => {
                   const expanded = editingId === line.id;
+                  const combined = expanded ? combineRestockLines(payload.lines,line) : null;
                   return <article key={line.id} className="jam-review-line">
                     <button type="button" className="jam-bill-item" aria-expanded={expanded} onClick={() => setEditingId(expanded ? null : line.id)}>
                       <span className="jam-bill-item-name"><strong>{index + 1}. {line.name || "New item"}</strong>
-                        <small>{line.quantity === null ? "Quantity pending" : `${line.quantity} ${line.printedUnit || "units"}`}{line.landedCost !== null ? ` · Cost ${inr(line.landedCost)}` : ""}{line.sellingPrice !== null ? ` · Sell ${inr(line.sellingPrice)}` : ""} · {line.existingId ? "Restock" : "New stock"}</small>
+                        <small>{line.quantity === null ? "Quantity pending" : `${line.quantity} ${line.printedUnit || "units"}`}{line.landedLineTotal != null ? ` · Total cost ${inr(line.landedLineTotal)}` : line.landedCost !== null ? ` · Cost ${inr(line.landedCost)}` : ""}{line.sellingPrice !== null ? ` · Sell ${inr(line.sellingPrice)}` : ""} · {line.existingId ? "Restock" : "New stock"}</small>
                         {blockers.length > 0 && <small className="jam-bill-item-alert">{fields.length ? fields.join(" · ") : blockers[0]}</small>}
                       </span>
                       <ChevronDown size={17} />
@@ -688,6 +775,12 @@ export function PurchaseBillReviewModal({ connected, storeId, products, purchase
                         change({ lines: payload.lines.filter(item => item.id !== line.id) });
                         setEditingId(null);
                       }} />
+                      {combined && <div className="jam-field-pair">
+                        <button type="button" className="btn sm" onClick={() => {
+                          change({lines:combined.lines});
+                          setMessage(`Combined ${combined.count} rows into one. Check the combined quantity before posting.`);
+                        }}>Combine {combined.count} matching rows</button>
+                      </div>}
                       {blockers.length === 0 && <div className="jam-bill-item-continue">
                         <button type="button" className="btn sm" onClick={() => finishItem(index)}>Done <Check size={14} /></button>
                       </div>}
@@ -728,6 +821,9 @@ export function PurchaseBillReviewModal({ connected, storeId, products, purchase
               </div>
               {sourceDetails}
             </>}
+            {step === "discard" && <div className="jam-bill-summary">
+              <div><h4>{billName}</h4><p>Deletion pending. Finish deleting this draft when you are online.</p></div>
+            </div>}
           </fieldset>
         </div>
         {step !== "upload" && <div className="jam-review-actions">
@@ -741,6 +837,10 @@ export function PurchaseBillReviewModal({ connected, storeId, products, purchase
             <button type="button" className="btn primary" disabled={busy || !confirmed || issues.length > 0} onClick={approve}>Post purchase <Check size={15} /></button>
           </>}
           {step === "done" && <button type="button" className="btn primary" disabled={busy} onClick={backToBills}>Back to bills</button>}
+          {step === "discard" && <>
+            <button type="button" className="btn" disabled={busy} onClick={backToBills}>Back to bills</button>
+            <button type="button" className="btn primary" disabled={busy} onClick={discard}>Finish deleting draft</button>
+          </>}
         </div>}
       </>}
     </section>

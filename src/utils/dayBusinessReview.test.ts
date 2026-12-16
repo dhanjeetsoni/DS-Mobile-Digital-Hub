@@ -42,3 +42,55 @@ it("counts the actual SIM payment separately from plan value, commission and rev
  expect(gallaRecordedAmounts(report).cashOtherIn).toBe(279.75);
  expect(report.netProfit).toBe(0);
 });
+
+it("reconciles a full day of 1,500 split transactions with returns, expenses and repayments",()=>{
+ const count=1500;
+ const batch=Array.from({length:count},(_,index)=>({
+  ...sale,id:`demo-${index}`,invoiceNo:`TEST-${index}`,total:237.50,amountPaid:200.25,dueAmount:37.25,taxAmount:18.75,
+  items:[{productId:`item-${index%100}`,name:`Item ${index%100}`,qty:1,price:218.75,cost:105.80}],
+  splitPayments:{cash:120.25,upi:50,card:30,credit:37.25},
+ }));
+ const db=make({
+  sales:[...batch,{...batch[0],id:"void",status:"Cancelled"},{...batch[1],id:"other-day",date:"2026-12-08"}] as Database["sales"],
+  returns:[{date,subtotalRefund:185.60,settlementAmount:155.25,refundMethod:"Cash",items:[{purchasePrice:77.15,qty:1,disposition:"sellable"}]}] as Database["returns"],
+  customers:[{id:"customer",name:"Test customer",totalDue:170,payments:[{date,amount:100.15,method:"Cash"},{date,amount:55.35,method:"UPI"}]}] as Database["customers"],
+  purchases:[{date,total:350.75,paymentStatus:"Paid Cash"},{date,total:120.65,paymentStatus:"Purchased on Credit (Udhaar)"}] as Database["purchases"],
+  expenses:{shop:[{date,amount:37.45,method:"Cash"},{date,amount:21.60,method:"UPI"}],other:[],personal:[]} as Database["expenses"],
+ });
+ const report=buildDayBusinessReview(db,date);
+ expect(report.sales).toHaveLength(count);
+ expect(report.cancelled).toHaveLength(1);
+ expect(report.turnover).toBe((count*23750-18560)/100);
+ expect(report.credit).toBe(count*3725/100);
+ expect(report.netProfit).toBe((count*(23750-1875-10580)-18560+7715-3745-2160)/100);
+ expect(report.expectedCash).toBe((10000+count*12025+10015-15525-35075-3745)/100);
+ expect(report.inflow.online).toBe((count*8000+5535)/100);
+ expect(report.outflow.online).toBe(21.60);
+ expect(report.purchaseCredit).toBe(120.65);
+ expect(gallaRecordedAmounts(report).cashRefunds).toBe(155.25);
+});
+
+it("separates merchandise and Cybercafe sales, cost and margin across date ranges",()=>{
+ const prior="2026-12-08";
+ const service={productId:"svc-other",name:"Other counter service",qty:1,price:100,cost:20,isService:true};
+ const mixed={...sale,total:540,taxAmount:40,items:[{...sale.items[0],qty:2,price:200,cost:250},service]};
+ const db=make({
+  sales:[mixed,{...mixed,id:"cancelled",status:"Cancelled"},{...sale,id:"prior",date:prior}] as Database["sales"],
+  xeroxEntries:[
+   {date,totalAmount:100,costAmount:23.5,paymentMethod:"Cash"},
+   {date,totalAmount:30,paymentMethod:"UPI"},
+   {date:prior,totalAmount:50,costAmount:12,paymentMethod:"Cash"},
+   {date:"2026-12-10",totalAmount:200,costAmount:15,paymentMethod:"Cash"},
+  ] as Database["xeroxEntries"],
+  returns:[{date,subtotalRefund:32,settlementAmount:32,items:[{qty:1,purchasePrice:20}]}] as Database["returns"],
+ });
+ const daily=buildDayBusinessReview(db,date).salesAccounts;
+ expect(daily.goods).toEqual({entries:1,sales:400,cost:230,margin:138,tax:32});
+ expect(daily.cyber).toEqual({entries:2,sales:130,cost:23.5,margin:106.5,missingCost:1});
+ expect(daily.otherPosSales).toBe(108);
+ const weekly=buildDayBusinessReview(db,prior,date).salesAccounts;
+ expect(weekly.goods).toEqual({entries:2,sales:1400,cost:630,margin:638,tax:132});
+ expect(weekly.cyber).toEqual({entries:3,sales:180,cost:35.5,margin:144.5,missingCost:1});
+ const monthly=buildDayBusinessReview(db,"2026-12-01","2026-12-31").salesAccounts;
+ expect(monthly.cyber).toEqual({entries:4,sales:380,cost:50.5,margin:329.5,missingCost:1});
+});

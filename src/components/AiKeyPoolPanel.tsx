@@ -22,6 +22,7 @@ export const AiKeyPoolPanel: React.FC = () => {
   const [savingSlot, setSavingSlot] = useState<number | null>(null);
   const [toast, setToast] = useState("");
   const [testBusy,setTestBusy]=useState(false),[testResult,setTestResult]=useState("");
+  const [lastTestAt, setLastTestAt] = useState("");
   const testProvider=async(mode:"text"|"ocr"|"purchase-pdf"|"purchase-image"="text")=>{
     if(testBusy||!isCloudConfigured||!window.confirm("Run one synthetic provider test? It uses configured quota and only generated test data."))return;
     setTestBusy(true);
@@ -34,13 +35,15 @@ export const AiKeyPoolPanel: React.FC = () => {
         headers:{Authorization:"Bearer "+data.session.access_token,"Content-Type":"application/json"},
         body:JSON.stringify({mode}),
       });
-      const result=await response.json();
-      if(!response.ok||result.success!==true||result.verified!==mode)throw Error(result.error||"Provider test failed");
+      const result=await response.json().catch(()=>null);
+      if(response.status===429)throw Error("AI quota is temporarily limited. Check the slot cooldown and try again later.");
+      if(response.status===401||response.status===403)throw Error("Owner access is required. Sign in again before testing AI.");
+      if(!response.ok||result?.success!==true||result.verified!==mode)throw Error(result?.error||"The AI service is unavailable. Refresh key status and use device reading for bills.");
       const label=mode==="purchase-pdf"?"Invoice PDF":mode==="purchase-image"?"Invoice photo":mode==="ocr"?"OCR label":"AI text";
       setTestResult(label+" verified against generated test data in "+Math.round(Number(result.elapsedMs))+" ms.");
       await refresh();
     } catch(e) {setTestResult(e instanceof Error?e.message:"AI test unavailable.");}
-    finally {setTestBusy(false);}
+    finally {setLastTestAt(new Date().toLocaleString("en-IN",{timeZone:"Asia/Kolkata"}));setTestBusy(false);}
   };
 
   const refresh = useCallback(async () => {
@@ -82,12 +85,13 @@ export const AiKeyPoolPanel: React.FC = () => {
 
   const handleSave = async (slot: number) => {
     const value = (inputs[slot] || "").trim();
+    if (!value || savingSlot !== null) return;
     const provider = providers[slot] || "gemini";
     const label = (labels[slot] || "").trim();
     setSavingSlot(slot);
     try {
       await saveGeminiKey(slot, value, label, provider);
-      setToast(value ? `Slot ${slot} (${provider.toUpperCase()}) saved successfully.` : `Slot ${slot} cleared.`);
+      setToast(`Slot ${slot} (${provider.toUpperCase()}) saved successfully.`);
       setInputs((prev) => ({ ...prev, [slot]: "" }));
       await refresh();
     } catch (e) {
@@ -165,6 +169,7 @@ export const AiKeyPoolPanel: React.FC = () => {
         <button type="button" className="btn sm" disabled={testBusy||!isCloudConfigured} onClick={()=>void testProvider("purchase-image")}>Test invoice photo OCR</button>
         <button type="button" className="btn sm" disabled={testBusy||!isCloudConfigured} onClick={()=>void testProvider("purchase-pdf")}>Test invoice PDF OCR</button>
         {testResult&&<p role="status" className="hint">{testResult}</p>}
+        {lastTestAt&&<p className="hint">Last provider test {lastTestAt} IST</p>}
       </div>
       {loadError && (
         <div className="notice" style={{ marginBottom: 12 }}>
@@ -249,7 +254,8 @@ export const AiKeyPoolPanel: React.FC = () => {
                         <CheckCircle2 size={11} style={{ verticalAlign: "-1px" }} /> {s.usageCountToday} calls today
                       </span>
                     )}
-                    {s.status === "exhausted" && s.lastError && (
+                    {s.cooldownUntil && s.status === "exhausted" && <span className="hint">Retry after {new Date(s.cooldownUntil).toLocaleTimeString("en-IN",{timeZone:"Asia/Kolkata"})} IST</span>}
+                    {(s.status === "exhausted" || s.status === "invalid") && s.lastError && (
                       <span className="muted" style={{ fontSize: 11, color: "#f59e0b" }} title={s.lastError}>
                         <XCircle size={11} style={{ verticalAlign: "-1px" }} /> {s.lastError.slice(0, 45)}
                       </span>
@@ -260,6 +266,7 @@ export const AiKeyPoolPanel: React.FC = () => {
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                   {/* Provider Selector */}
                   <select
+                    aria-label={`Provider for slot ${s.slot}`}
                     value={currentProvider}
                     onChange={(e) => setProviders((prev) => ({ ...prev, [s.slot]: e.target.value as AiProvider }))}
                     style={{ width: "170px", padding: "6px 8px", fontSize: "12.5px" }}
@@ -274,6 +281,7 @@ export const AiKeyPoolPanel: React.FC = () => {
                   {/* Optional Label */}
                   <input
                     type="text"
+                    aria-label={`Label for slot ${s.slot}`}
                     placeholder="Key Label (e.g. Office GPT-4o)"
                     value={labels[s.slot] ?? s.label ?? ""}
                     onChange={(e) => setLabels((prev) => ({ ...prev, [s.slot]: e.target.value }))}
@@ -283,6 +291,7 @@ export const AiKeyPoolPanel: React.FC = () => {
                   {/* API Key Secret Input */}
                   <input
                     type="password"
+                    aria-label={`API key for slot ${s.slot}`}
                     placeholder={s.hasKey ? "•••••••••••• (saved — enter new key to replace)" : opt.placeholder}
                     value={inputs[s.slot] || ""}
                     onChange={(e) => handleKeyChange(s.slot, e.target.value)}
@@ -292,18 +301,19 @@ export const AiKeyPoolPanel: React.FC = () => {
                   <button
                     type="button"
                     className="btn primary sm"
-                    disabled={savingSlot === s.slot || (!(inputs[s.slot] || "").trim() && labels[s.slot] === s.label && currentProvider === s.provider)}
+                    disabled={savingSlot !== null || !(inputs[s.slot] || "").trim()}
                     onClick={() => handleSave(s.slot)}
                   >
-                    {savingSlot === s.slot ? "Saving…" : "Save"}
+                    {savingSlot === s.slot ? "Saving…" : "Save key"}
                   </button>
 
                   {s.hasKey && (
                     <button
                       type="button"
                       className="btn sm danger"
-                      disabled={savingSlot === s.slot}
+                      disabled={savingSlot !== null}
                       onClick={async () => {
+                        if (!window.confirm(`Remove the saved AI key from slot ${s.slot}?`)) return;
                         setSavingSlot(s.slot);
                         try {
                           await saveGeminiKey(s.slot, "", "", currentProvider);

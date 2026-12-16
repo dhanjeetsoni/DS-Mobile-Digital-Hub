@@ -3,6 +3,17 @@ import {buildDayBusinessReview} from "./dayBusinessReview";
 export type PeriodPreset="today"|"yesterday"|"week"|"month"|"quarter"|"year"|"custom";
 export function validDay(s:string){return /^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s+"T00:00:00Z").toISOString().slice(0,10)===s;}
 export function shiftDay(s:string,days:number){if(!validDay(s))throw Error("Invalid date");const d=new Date(s+"T00:00:00Z");d.setUTCDate(d.getUTCDate()+days);return d.toISOString().slice(0,10);}
+export function shiftCalendarMonths(day:string,months:number):string|null{
+ if(!validDay(day)||!Number.isInteger(months)||months<0)return null;
+ const target=new Date(day+"T00:00:00Z");
+ const originalDay=target.getUTCDate();
+ target.setUTCMonth(target.getUTCMonth()+months,1);
+ if(!Number.isFinite(target.getTime())||target.getUTCFullYear()>9999)return null;
+ const last=new Date(target);
+ last.setUTCMonth(last.getUTCMonth()+1,0);
+ target.setUTCDate(Math.min(originalDay,last.getUTCDate()));
+ return target.toISOString().slice(0,10);
+}
 export function periodFor(p:Exclude<PeriodPreset,"custom">,today:string){if(!validDay(today))throw Error("Invalid date");const d=new Date(today+"T00:00:00Z");const year=d.getUTCFullYear(),month=d.getUTCMonth();const first=(m:number)=>new Date(Date.UTC(year,m,1)).toISOString().slice(0,10);
  if(p==="yesterday"){const day=shiftDay(today,-1);return {from:day,to:day};}
  if(p==="week")return {from:shiftDay(today,-((d.getUTCDay()+6)%7)),to:today};

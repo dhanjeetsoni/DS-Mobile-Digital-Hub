@@ -18,6 +18,8 @@ interface PurchasesViewProps {
   catalogProducts?: Product[];
   storeId?: string;
   ownerTools?:boolean;
+  inwardProduct?:Product;
+  onCloseInward?:()=>void;
   onOpenBillReview?:()=>void;
   onUpdate: () => void;
   toast: (msg: string, type?: "green" | "red" | "amber") => void;
@@ -36,17 +38,23 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
   catalogProducts,
   storeId,
   ownerTools=false,
+  inwardProduct,
+  onCloseInward,
   onOpenBillReview,
   onUpdate,
   toast,
 }) => {
-  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [isAddModalOpen, setIsAddModalOpen] = useState(Boolean(inwardProduct));
+  const closeInward = () => {
+    setIsAddModalOpen(false);
+    onCloseInward?.();
+  };
   const [searchQuery, setSearchQuery] = useState("");
 
   // New Purchase Inward Form
   const [productQuery,setProductQuery]=useState("");
-  const [selectedProductId, setSelectedProductId] = useState("");
-  const [supplierName, setSupplierName] = useState("");
+  const [selectedProductId, setSelectedProductId] = useState(inwardProduct?.id||"");
+  const [supplierName, setSupplierName] = useState(inwardProduct?.supplier||"");
   const [invoiceRef, setInvoiceRef] = useState("");
   const [purchaseDate, setPurchaseDate] = useState(todayStr());
   const [qty, setQty] = useState<number>(1);
@@ -215,7 +223,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
 
       onUpdate();
       toast(`Inward recorded: +${qty} units of ${product.name}`, "green");
-      setIsAddModalOpen(false);
+      closeInward();
 
       // Reset Form
       setSelectedProductId("");
@@ -242,6 +250,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
 
   return (
     <div>
+      {!inwardProduct&&<>
       {ownerTools&&<LandedCostPanel/>}
       {/* Top Metrics Banner */}
       <div className="grid cols-3" style={{ marginBottom: "16px" }}>
@@ -366,20 +375,22 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
         </div>
       </div>
 
+      </>}
+
       {/* New Purchase Inward Modal */}
       {isAddModalOpen && (
         <div className="overlay">
-          <div className="modal wide">
+          <div className="modal wide" role="dialog" aria-modal="true" aria-label="Add Stock Inward">
             <div className="modal-head">
-              <h3>📦 Add Stock Inward / Purchase Bill</h3>
-              <button disabled={isSavingPurchase} onClick={() => setIsAddModalOpen(false)}>✕</button>
+              <h3>Add Stock Inward / Purchase Bill</h3>
+              <button type="button" aria-label="Close" disabled={isSavingPurchase} onClick={closeInward}>✕</button>
             </div>
 
             {ownerTools&&onOpenBillReview&&<button type="button" className="btn primary sm" disabled={isSavingPurchase} onClick={()=>{setIsAddModalOpen(false);onOpenBillReview();}}>Import supplier bill into Need Verification</button>}
             {ownerTools&&<PurchaseInvoiceScanner onApply={(draft,line)=>{if(draft.supplier)setSupplierName(draft.supplier);if(draft.invoiceRef)setInvoiceRef(draft.invoiceRef);if(line.quantity!==null&&Number.isSafeInteger(line.quantity)&&line.quantity>0)setQty(line.quantity);if(line.unitPrice!==null)setPurchasePrice(line.unitPrice);setNotes("OCR draft: "+line.name+"; GST "+(line.gstPercent===null?"unreadable":line.gstPercent+"%")+"; source date "+(draft.invoiceDate||"unreadable")+". Verify supplier bill before saving.");}}/>}
             <form onSubmit={handleCreatePurchase}>
               <div className="formgrid">
-                <div className="field full">
+                {inwardProduct ? <p className="field full"><strong>{inwardProduct.name}</strong></p> : <div className="field full">
                   <input aria-label="Search purchase products" placeholder="Search products" value={productQuery} onChange={e=>setProductQuery(e.target.value)}/>
                   <label>Select Product to Inward <span className="req">*</span></label>
                   <select
@@ -398,7 +409,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
                       </option>
                     ))}
                   </select>
-                </div>
+                </div>}
 
                 <div className="field">
                   <label>Supplier / Distributor Name</label>
@@ -437,8 +448,8 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
                 </div>
 
                 <div className="field">
-                  <label>Quantity Inward (Units)</label>
-                  <input
+                  <label htmlFor="purchase-inward-qty">Quantity Inward (Units)</label>
+                  <input id="purchase-inward-qty"
                     type="number"
                     min="1"
                     value={qty}
@@ -448,8 +459,8 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
                 </div>
 
                 <div className="field">
-                  <label>Purchase / Cost Price Per Unit (₹)</label>
-                  <input
+                  <label htmlFor="purchase-inward-cost">Purchase / Cost Price Per Unit (₹)</label>
+                  <input id="purchase-inward-cost"
                     type="number"
                     min="0"
                     step="0.01"
@@ -503,7 +514,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
                 </div>
 
                 <div className="modal-actions">
-                  <button type="button" className="btn" disabled={isSavingPurchase} onClick={() => setIsAddModalOpen(false)}>
+                  <button type="button" className="btn" disabled={isSavingPurchase} onClick={closeInward}>
                     Cancel
                   </button>
                   <button type="submit" className="btn primary" disabled={isSavingPurchase}>

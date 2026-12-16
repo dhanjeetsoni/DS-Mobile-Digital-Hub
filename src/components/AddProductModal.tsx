@@ -1,11 +1,14 @@
+import {StockBarcodeLookup} from "./StockBarcodeLookup";
+import {sameStockBarcode,type BarcodeCatalogProduct} from "../../supabase/functions/_shared/stockBarcode";
 import {WholesalerField} from "./WholesalerField";
-import {stockDraftError} from "../utils/counterValidation";
+import {stockDraftError,validMoney} from "../utils/counterValidation";
 import {findLikelyDuplicate} from "../utils/quickCounter";
-import React, { useRef, useState, useMemo } from "react";
+import React, { useRef, useState, useMemo, useEffect } from "react";
 import { Sparkles, Upload, CheckCircle2, AlertCircle, X, Plus, RefreshCw, Barcode, ShieldCheck, Search, FileText } from "lucide-react";
 import { Database, Product, StockBatch } from "../types";
 import { uid, genSku, genBarcode, todayStr } from "../utils/fifoEngine";
-import { processAccessoryOcr, lookupScreenSizeRange, getPriceSuggestion, getProductSpecifications } from "../utils/aiOcr";
+import { readStockPhoto } from "../utils/stockPhotoOcr";
+import { lookupScreenSizeRange, getPriceSuggestion, getProductSpecifications } from "../utils/aiOcr";
 import { compressImageToDataUrl, compressImageForScan } from "../utils/imageCompress";
 import { uploadProductPhotoOrFallback, isStorageUrl } from "../services/photoStorage";
 import { useCompatibleModelsDisplay } from "../hooks/useCompatibleModelsDisplay";
@@ -24,6 +27,7 @@ interface AddProductModalProps {
   onClose: () => void;
   db: Database;
   storeId?: string;
+  onStockInward?: (product: Product) => void;
   onCreated: (product: Product) => void;
   toast: (msg: string, type?: "green" | "red" | "amber") => void;
   /** Phase 17.3 (DS Mobile staff fixed 5-screen set, §3 item 2): true when
@@ -83,9 +87,10 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   toast,
   hideCostFields = false,
   onOpenBillReview,
+  onStockInward,
 }) => {
   const submitFlight=useRef(false);
-  const { closing, requestClose, runClosing } = useAnimatedClose(onClose);
+  const { closing, runClosing } = useAnimatedClose(onClose);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef2 = useRef<HTMLInputElement | null>(null);
   // Stable per-modal-session id used only as the Storage path segment for
@@ -99,11 +104,9 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   // fallback. Purely informational (small hint in the UI); Save works
   // either way.
   const [photoIsUploaded, setPhotoIsUploaded] = useState(false);
-  // Phase 6 — optional second/"back" photo. Same upload/preview pattern as
-  // the primary photo, own path-id ref so the two uploads never collide.
+  // Each side has its own upload path.
   const photoPathIdRef2 = useRef<string>(uid("tmp"));
   const [photo2, setPhoto2] = useState<string>("");
-  const [photo2IsUploaded, setPhoto2IsUploaded] = useState(false);
   // Phase 7 — "AI sources/generates good-quality product photos": AI
   // *enhancement* of the shop's OWN photo (clean background, centered,
   // studio lighting), never a copied third-party image. Review-before-
@@ -113,6 +116,10 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   const [enhancedPhoto, setEnhancedPhoto] = useState<string>("");
   const [enhanceState, setEnhanceState] = useState<{ loading: boolean; error: string }>({ loading: false, error: "" });
   const [isScanning, setIsScanning] = useState(false);
+  const [photoLoading, setPhotoLoading] = useState(false);
+  const photoFlight = useRef(false);
+  const photoRevision = useRef(0);
+  useEffect(() => () => { photoRevision.current += 1; }, []);
   const [isGeneratingPhoto, setIsGeneratingPhoto] = useState(false);
   const [scanError, setScanError] = useState("");
   const [aiApplied, setAiApplied] = useState(false);
@@ -357,6 +364,19 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   // camera/handheld scan of this exact code will auto-fill this product
   // into the POS cart with its current selling price.
   const [barcode, setBarcode] = useState<string>("");
+  const [barcodeDraft,setBarcodeDraft] = useState(0);
+  const matchingBarcode = useMemo(()=>db.products.find(product=>sameStockBarcode(product.barcode,barcode)),[db.products,barcode]);
+  const fillFromBarcode = (product: BarcodeCatalogProduct) => {
+    if(!categoryTouched)setCategory("General");
+    setName(current=>current.trim()?current:product.name);
+    setBrand(current=>current.trim()?current:product.brand);
+    if (product.priceInr!==null) setSellingPrice(current=>current||product.priceInr!);
+    if (product.photos[0]) {
+      setPhoto(current=>current||product.photos[0]);
+      if (!photo) setPhotoIsAiGenerated(false);
+    }
+    if (product.photos[1]) setPhoto2(current=>current||product.photos[1]);
+  };
 
   // Warranty: when enabled, checkout will require the customer's name &
   // phone for this product. When disabled, customer details stay optional.
@@ -367,11 +387,15 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   if (!isOpen) return null;
 
   const resetForm = () => {
+    photoRevision.current += 1;
+    photoFlight.current = false;
+    setPhotoLoading(false);
+    setIsScanning(false);
     setPhoto("");
+    setPhotoIsAiGenerated(false);
     setPhotoIsUploaded(false);
     photoPathIdRef.current = uid("tmp");
     setPhoto2("");
-    setPhoto2IsUploaded(false);
     photoPathIdRef2.current = uid("tmp");
     setEnhancedPhoto("");
     setEnhanceState({ loading: false, error: "" });
@@ -399,6 +423,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
     setIsAddingCategory(false);
     setNewCategoryInput("");
     setBarcode("");
+    setBarcodeDraft(draft=>draft+1);
     setWarrantyEnabled(false);
     setWarrantyMonths(6);
     setRequireCustomerDetails(false);
@@ -431,60 +456,46 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
     toast(`"${cleaned}" category add ho gayi`, "green");
   };
 
-  const handleImageSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageSelected = async (e: React.ChangeEvent<HTMLInputElement>, side: "front" | "back") => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    // Compress once here — this same small JPEG is what goes to the AI
-    // scanner. The permanent product photo is now uploaded to Supabase
-    // Storage in parallel (see uploadProductPhotoOrFallback below) so the
-    // synced JSON state only ever holds a short URL, not the image bytes —
-    // if that upload fails (offline, cloud not configured) it falls back
-    // to the old data: URL behaviour automatically, so nothing breaks.
-    try {
-      const dataUrl = await compressImageToDataUrl(file);
-      setPhoto(dataUrl); // optimistic preview while upload runs
-      setPhotoIsAiGenerated(false); // a real photo just replaced any AI-generated placeholder
-      const uploadPromise = uploadProductPhotoOrFallback(storeId, photoPathIdRef.current, file)
-        .then(({ url, uploaded }) => {
-          setPhoto(url);
-          setPhotoIsUploaded(uploaded);
-        })
-        .catch(() => {});
-      // Phase 6 (AI accuracy): the AI scanner gets a separately-compressed,
-      // higher-resolution copy of the SAME photo — small print (IMEI, a
-      // long compatible-models list, a faint MRP sticker) reads far more
-      // reliably at this size than the ~1280px/220KB copy tuned for the
-      // permanent stored photo. Falls back to the already-compressed
-      // preview copy if the higher-quality pass fails for any reason
-      // (e.g. an unusual format only the first pass managed to decode).
-      const scanDataUrl = await compressImageForScan(file).catch(() => dataUrl);
-      await runScan(scanDataUrl);
-      await uploadPromise;
-    } catch (err: any) {
-      toast(err?.message || "Photo process nahi ho payi, dobara try karein", "red");
+    e.target.value = "";
+    if (!file || photoFlight.current || isScanning || isGeneratingPhoto || enhanceState.loading) return;
+    if (!file.type.startsWith("image/") || file.size > 20 * 1024 * 1024) {
+      toast("Choose an image up to 20 MB.", "amber");
+      return;
     }
-  };
-
-  // Optional second/"back" photo — same compress+upload+scan pattern as the
-  // primary photo, but scans in "merge-gaps" mode: only fills whatever the
-  // front photo's scan left blank, and merges (not replaces) models/notes.
-  const handleImageSelected2 = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const revision = ++photoRevision.current;
+    const current = () => revision === photoRevision.current;
+    const front = side === "front";
+    const setImage = front ? setPhoto : setPhoto2;
+    const pathId = front ? photoPathIdRef.current : photoPathIdRef2.current;
+    photoFlight.current = true;
+    setPhotoLoading(true);
     try {
       const dataUrl = await compressImageToDataUrl(file);
-      setPhoto2(dataUrl);
-      const uploadPromise = uploadProductPhotoOrFallback(storeId, photoPathIdRef2.current, file)
-        .then(({ url, uploaded }) => {
-          setPhoto2(url);
-          setPhoto2IsUploaded(uploaded);
-        })
-        .catch(() => {});
-      const scanDataUrl2 = await compressImageForScan(file).catch(() => dataUrl);
-      await runScan(scanDataUrl2, "merge-gaps");
-      await uploadPromise;
-    } catch (err: any) {
-      toast(err?.message || "Back photo process nahi ho payi, dobara try karein", "red");
+      if (!current()) return;
+      setImage(dataUrl);
+      if (front) {
+        setPhotoIsUploaded(false);
+        setPhotoIsAiGenerated(false);
+        setEnhancedPhoto("");
+      }
+      const upload = uploadProductPhotoOrFallback(storeId, pathId, file).then(({url, uploaded}) => {
+        if (current() && uploaded) {
+          setImage(url);
+          if (front) setPhotoIsUploaded(true);
+        }
+      }).catch(() => {});
+      const scanData = await compressImageForScan(file).catch(() => dataUrl);
+      if (current()) await runScan(scanData, revision, file);
+      await upload;
+    } catch (err) {
+      if (current()) toast(err instanceof Error ? err.message : "Photo process nahi ho payi, dobara try karein", "red");
+    } finally {
+      if (current()) {
+        photoFlight.current = false;
+        setPhotoLoading(false);
+      }
     }
   };
 
@@ -497,7 +508,10 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   // photo. Fetch it back into a data: URL first when that's happened, same
   // as EditProductModal's handleRescan.
   const rescanCurrentPhoto = async () => {
-    if (!photo) return;
+    if (!photo || photoFlight.current || isScanning) return;
+    const revision = ++photoRevision.current;
+    photoFlight.current = true;
+    setPhotoLoading(true);
     try {
       let imgData = photo;
       if (isStorageUrl(photo)) {
@@ -510,9 +524,14 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
           reader.readAsDataURL(blob);
         });
       }
-      await runScan(imgData);
+      if (revision === photoRevision.current) await runScan(imgData, revision);
     } catch (err: any) {
-      toast(err?.message || "Photo load nahi ho payi, dobara try karein", "red");
+      if (revision === photoRevision.current) toast(err?.message || "Photo load nahi ho payi, dobara try karein", "red");
+    } finally {
+      if (revision === photoRevision.current) {
+        photoFlight.current = false;
+        setPhotoLoading(false);
+      }
     }
   };
 
@@ -561,49 +580,44 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
     }
   };
 
-  // Phase 6 — "AI Photo Scan ... support 1 or 2 photos (front/back) with
-  // auto-fill from either". mode "fill" (the primary/first photo) keeps the
-  // original overwrite behaviour. mode "merge-gaps" (the optional second/
-  // back photo) only fills fields the first photo's scan left empty, and
-  // MERGES (not replaces) compatible models / notes — a back-of-pack photo
-  // often lists additional models or details the front didn't show, not a
-  // full replacement of what the front already found.
-  const runScan = async (imgData: string, mode: "fill" | "merge-gaps" = "fill") => {
+  const runScan = async (imgData: string, revision: number, original?: Blob) => {
     setIsScanning(true);
     setScanError("");
     try {
-      const result = await processAccessoryOcr(imgData);
-      if (result.brand && (mode === "fill" || !brand.trim())) setBrand(result.brand);
-      if (result.category && (mode === "fill" || !categoryTouched)) { setCategory(result.category); setCategoryTouched(true); }
-      if ((result.brand || result.productName) && (mode === "fill" || !name.trim())) {
-        setName([result.brand, result.productName].filter(Boolean).join(" — "));
+      const result = await readStockPhoto(imgData, original);
+      if (revision !== photoRevision.current) return;
+      if (result.brand) setBrand(old => old.trim() ? old : result.brand);
+      if (result.productName) {
+        setName(old => old.trim() ? old : [result.brand || brand, result.productName].filter(Boolean).join(" — "));
       }
-      if (result.compatibleModels?.length) {
-        setCompatibleModels((prev) =>
-          mode === "fill" ? result.compatibleModels! : Array.from(new Set([...prev, ...result.compatibleModels!]))
-        );
+      if (result.category && result.category !== "Accessories" && !categoryTouched) {
+        setCategory(result.category);
+        setCategoryTouched(true);
+      }
+      if (validMoney(result.printedMrp) && result.printedMrp > 0) {
+        const printedMrp = result.printedMrp;
+        setMrp(old => old || printedMrp);
+      }
+      if (result.compatibleModels.length) {
+        const models = new Map<string, string>(compatibleModels.map(model => [model.toLowerCase(), model]));
+        for (const model of result.compatibleModels) {
+          if (typeof model === "string" && model.trim() && !models.has(model.trim().toLowerCase())) {
+            models.set(model.trim().toLowerCase(), model.trim());
+          }
+        }
+        const mergedModels = [...models.values()];
+        setCompatibleModels(mergedModels);
+        void autoFillDisplaySizeFromModels(mergedModels);
       }
       if (result.notes) {
-        setNotes((prev) => (mode === "fill" || !prev.trim() ? result.notes! : `${prev} | ${result.notes}`));
+        const details = result.notes;
+        setNotes(old => old.split(" | ").includes(details) ? old : [old, details].filter(Boolean).join(" | "));
       }
       setAiApplied(true);
-      // Don't trust the packaging photo's own screenSizeInches/MaxInches
-      // guess (it reads vague printed pack text like "6.5-6.7 inch" across
-      // many models and can be noisy) — instead look up the real size of
-      // every detected model and fill Display Size from that true min/max.
-      if (result.compatibleModels?.length) {
-        void autoFillDisplaySizeFromModels(result.compatibleModels);
-      }
-      toast(
-        result.compatibleModels?.length
-          ? `AI ne ${result.compatibleModels.length} models detect kiye — check karke Save karein`
-          : "AI ne photo padh li, models nahi mile — neeche manually add karein",
-        result.compatibleModels?.length ? "green" : "amber"
-      );
-    } catch (err: any) {
-      setScanError(err.message || "AI scan fail ho gaya. Details manually bharein.");
+    } catch (err) {
+      if (revision === photoRevision.current) setScanError(err instanceof Error ? err.message : "AI scan fail ho gaya. Details manually bharein.");
     } finally {
-      setIsScanning(false);
+      if (revision === photoRevision.current) setIsScanning(false);
     }
   };
 
@@ -664,7 +678,11 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    if(submitFlight.current||closing)return;
+    if(submitFlight.current||closing||photoFlight.current||isScanning)return;
+    if (!photo || photoIsAiGenerated || !photo2) {
+      toast("Product ki front aur back photo upload karein.", "amber");
+      return;
+    }
     const error=stockDraftError({quantity:stock,minimumStock:minStock,selling:sellingPrice,purchase:hideCostFields?0:purchasePrice,confidential:hideCostFields?0:confidentialPrice,mrp});
     if(error){toast(error,"red");return;}
     if (!brand.trim()) {
@@ -700,7 +718,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       // doesn't forbid an unusual MRP, just flag it so it isn't a typo.
       toast("Note: MRP, Selling Price se kam hai — check kar lein ki yeh sahi hai.", "amber");
     }
-    if (barcode.trim() && db.products.some((p) => p.barcode === barcode.trim())) {
+    if (barcode.trim() && db.products.some((p) => sameStockBarcode(p.barcode,barcode))) {
       toast("Ye barcode already kisi doosre product mein use ho raha hai. Naya generate karein.", "red");
       return;
     }
@@ -717,7 +735,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       barcode: barcode.trim() || undefined,
       photo,
       photoIsAiGenerated: photoIsAiGenerated || undefined,
-      photos: [photo, photo2].filter(Boolean),
+      photos: [photo, photo2],
       purchasePrice: purchasePrice || null,
       pendingCost: !purchasePrice,
       confidentialPrice: confidentialPrice || null,
@@ -815,9 +833,13 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
         </div>
 
         {!hideCostFields&&onOpenBillReview&&<button type="button" className="btn jam-import-action" onClick={onOpenBillReview}>Import purchase bill · Needs verification</button>}
+        <StockBarcodeLookup key={barcodeDraft} products={db.products} barcode={barcode} onBarcode={setBarcode}
+          onCatalog={fillFromBarcode} onStockInward={onStockInward} disabled={photoLoading||isScanning||closing}/>
         <div className="grid cols-2 ds-product-editor-grid" style={{ alignItems: "flex-start", gap: "12px" }}>
           {/* Left: photo + AI scan */}
           <div>
+            <h4>Product photos (required)</h4>
+            <p className="hint">Add the front and back photos. AI reads both and saves them with the product.</p>
             <div
               style={{
                 border: "2px dashed var(--line)",
@@ -827,11 +849,11 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                 background: "var(--card)",
                 cursor: "pointer",
               }}
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => { if (!photoFlight.current && !isScanning && !isGeneratingPhoto && !enhanceState.loading) fileInputRef.current?.click(); }}
             >
               {photo ? (
                 <div style={{ position: "relative" }}>
-                  <img src={photo} alt="Product" style={{ width: "100%", maxHeight: "260px", objectFit: "contain", borderRadius: "8px" }} />
+                  <img src={photo} alt="Product front" style={{ width: "100%", maxHeight: "260px", objectFit: "contain", borderRadius: "8px" }} />
                   {photoIsAiGenerated && (
                     <span
                       className="badge"
@@ -849,7 +871,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                   
                   
                   <button type="button" className="btn primary sm" style={{ marginTop: 0 }}>
-                    <Upload size={14} /> Select / Capture Photo
+                    <Upload size={14} /> Add front photo
                   </button>
                   <div className="hint">AI auto-fill</div>
                   {(name.trim() || brand.trim()) && (
@@ -870,24 +892,25 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
               )}
               <input
                 ref={fileInputRef}
+                aria-label="Product front photo"
                 type="file"
                 accept="image/*"
                 capture="environment"
                 style={{ display: "none" }}
-                onChange={handleImageSelected}
+                onChange={e => void handleImageSelected(e, "front")}
               />
             </div>
 
-            {photo && !isScanning && (
+            {photo && !photoLoading && !isScanning && (
               <button type="button" className="btn sm" style={{ width: "100%", marginTop: "10px" }} onClick={() => { setSizeManuallyEdited(false); void rescanCurrentPhoto(); }}>
-                <RefreshCw size={13} /> Re-scan with AI
+                <RefreshCw size={13} /> Re-scan front photo
               </button>
             )}
 
             {/* Phase 7 — AI photo enhancement (clean background, centered,
                 studio lighting) of the shop's OWN photo. Never auto-applies —
                 shows a before/after so the owner reviews before accepting. */}
-            {photo && !isScanning && !enhancedPhoto && (
+            {photo && !photoLoading && !isScanning && !enhancedPhoto && (
               <button type="button" className="btn sm" style={{ width: "100%", marginTop: "6px" }} disabled={enhanceState.loading} onClick={handleEnhancePhoto}>
                 <Sparkles size={13} /> {enhanceState.loading ? "AI photo saaf kar raha hai..." : "AI Enhance Photo (professional look)"}
               </button>
@@ -940,46 +963,27 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
               </div>
             )}
 
-            {/* Phase 6 — optional second/"back" photo. Only offered once a
-                front photo exists (nothing to link a lone back photo's scan
-                against for merge-gaps otherwise) and while not already
-                scanning the front. */}
-            {photo && !isScanning && (
-              <div style={{ marginTop: "12px" }}>
-                {photo2 ? (
-                  <div style={{ position: "relative" }}>
-                    <img src={photo2} alt="Product back" style={{ width: "100%", maxHeight: "160px", objectFit: "contain", borderRadius: "8px", border: "1px solid var(--line)" }} />
-                    <button
-                      type="button"
-                      className="btn sm"
-                      style={{ position: "absolute", top: "6px", right: "6px", borderRadius: "50%", width: "26px", height: "26px", padding: 0 }}
-                      onClick={() => { setPhoto2(""); setPhoto2IsUploaded(false); }}
-                      title="Back photo hatayein"
-                    >
-                      <X size={13} />
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    className="btn sm"
-                    style={{ width: "100%" }}
-                    onClick={() => fileInputRef2.current?.click()}
-                  >
-                    <Upload size={13} /> + Back Photo Add Karein (Optional)
-                  </button>
-                )}
-                <input
-                  ref={fileInputRef2}
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  style={{ display: "none" }}
-                  onChange={handleImageSelected2}
-                />
-                
-              </div>
-            )}
+            <div style={{ marginTop: "12px" }}>
+              {photo2 && <img src={photo2} alt="Product back" style={{ width: "100%", maxHeight: "160px", objectFit: "contain", borderRadius: "8px", border: "1px solid var(--line)" }} />}
+              <button
+                type="button"
+                className="btn sm"
+                style={{ width: "100%" }}
+                disabled={photoLoading || isScanning || isGeneratingPhoto || enhanceState.loading}
+                onClick={() => fileInputRef2.current?.click()}
+              >
+                <Upload size={13} /> {photo2 ? "Retake back photo" : "Add back photo"}
+              </button>
+              <input
+                ref={fileInputRef2}
+                aria-label="Product back photo"
+                type="file"
+                accept="image/*"
+                capture="environment"
+                hidden
+                onChange={e => void handleImageSelected(e, "back")}
+              />
+            </div>
           </div>
 
           {/* Right: form */}
@@ -1310,8 +1314,8 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
               )}
 
               <div className="field ds-compact-pair">
-                <label>{hideCostFields ? "Selling Price (₹)" : "3. Selling Price (₹)"} <span className="req">*</span></label>
-                <input type="number" min="0" step="0.01" value={sellingPrice || ""} onChange={(e) => setSellingPrice(Number(e.target.value) || 0)} placeholder="0" required />
+                <label htmlFor="add-product-selling-price">{hideCostFields ? "Selling Price (₹)" : "3. Selling Price (₹)"} <span className="req">*</span></label>
+                <input id="add-product-selling-price" type="number" min="0" step="0.01" value={sellingPrice || ""} onChange={(e) => setSellingPrice(Number(e.target.value) || 0)} placeholder="0" required />
                 
               </div>
               {hideCostFields && (
@@ -1320,7 +1324,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
 
               <div className="field ds-compact-pair">
                 <label>4. MRP (₹) <span className="hint">(optional)</span></label>
-                <input type="number" min="0" step="0.01" value={mrp || ""} onChange={(e) => setMrp(Number(e.target.value) || 0)} placeholder="Khali chhod sakte hain" />
+                <input aria-label="Printed MRP" type="number" min="0" step="0.01" value={mrp || ""} onChange={(e) => setMrp(Number(e.target.value) || 0)} placeholder="Khali chhod sakte hain" />
                 <div className="hint">Display / discount only.</div>
               </div>
 
@@ -1508,19 +1512,9 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
               </div>
 </div></details>
               <div className="field full" style={{ background: "var(--paper)", padding: "10px 12px", borderRadius: "8px" }}>
-                <label><Barcode size={13} style={{ verticalAlign: "middle", marginRight: "4px" }} /> Barcode</label>
-                <div style={{ display: "flex", gap: "8px" }}>
-                  <input
-                    value={barcode}
-                    onChange={(e) => setBarcode(e.target.value.replace(/\s/g, ""))}
-                    placeholder="Generate karein ya khud type/scan karein"
-                    style={{ flex: 1, fontFamily: "var(--font-mono)" }}
-                  />
-                  <button type="button" className="btn sm primary" onClick={handleGenerateBarcode}>
-                    <Barcode size={13} /> Generate Barcode
-                  </button>
-                </div>
-                
+                {!barcode&&<button type="button" className="btn sm" onClick={handleGenerateBarcode}>
+                  <Barcode size={13} /> Generate shop barcode
+                </button>}
               </div>
 
               {/* Step 2026-09-04: glass items (Tempered/Curved) never carry a
@@ -1561,10 +1555,10 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
             {!hideCostFields&&<WholesalerField db={db} id="add-product-wholesalers" value={supplier} onChange={setSupplier}/>}
             <div className="modal-actions" style={{ marginTop: "16px" }}>
               <button type="button" className="btn" onClick={() => runClosing(() => { resetForm(); onClose(); })}>Cancel</button>
-              <button type="submit" className="btn primary" disabled={closing}>
+              <button type="submit" className="btn primary" disabled={closing || photoLoading || isScanning || !photo || photoIsAiGenerated || !photo2 || !!matchingBarcode}>
                 <CheckCircle2 size={16} /> Save Product to Catalog
               </button>
-              {!hideCostFields&&<button type="submit" value="next-model" className="btn" disabled={closing}>Save &amp; add next model</button>}
+              {!hideCostFields&&<button type="submit" value="next-model" className="btn" disabled={closing || photoLoading || isScanning || !photo || photoIsAiGenerated || !photo2 || !!matchingBarcode}>Save &amp; add next model</button>}
             </div>
           </form>
         </div>

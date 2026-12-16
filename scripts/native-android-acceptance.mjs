@@ -257,7 +257,26 @@ for(const role of ["staff","manager"]){
 
      await p.getByRole("button",{name:"+ Custom Service",exact:true}).click();
      await service.waitFor();
+     await p.evaluate(()=>document.activeElement instanceof HTMLElement&&document.activeElement.blur());
+     const isImeShown=()=>/mInputShown=true|mIsInputViewShown=true/.test(adb("shell","dumpsys","input_method"));
+     if(isImeShown()) {
+      // Android owns the first Back while its keyboard is visible.
+      adb("shell","input","keyevent","KEYCODE_BACK");
+      for(let i=0;i<12&&isImeShown();i++)await new Promise(r=>setTimeout(r,250));
+      assert(!isImeShown(),"Android keyboard still visible before popup Back test");
+      await service.waitFor();
+     }
+     await p.evaluate(()=>{
+      const dispatch=window.jaiAmbeyHandleAndroidBack;
+      if(typeof dispatch!=="function")throw Error("Android WebView Back handler missing");
+      window.nativeBackDispatchCount=0;
+      window.jaiAmbeyHandleAndroidBack=()=>{
+       window.nativeBackDispatchCount++;
+       return dispatch();
+      };
+     });
      adb("shell","input","keyevent","KEYCODE_BACK");
+     await p.waitForFunction(()=>window.nativeBackDispatchCount===1,undefined,{timeout:8000});
      await service.waitFor({state:"hidden"});
      assert.equal(await line.locator(".qtyval").innerText(),"1");
      const activePid=adb("shell","pidof",packageName).split(/\s+/)[0];

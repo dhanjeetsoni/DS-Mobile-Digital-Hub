@@ -128,7 +128,7 @@ import { getParkedCarts, parkCart, ParkedCart, heldCartScope } from "./services/
 import { playScanPip, playPaymentChime, playHoldTone } from "./utils/counterAudio";
 import { PettyCashExpenseModal } from "./components/PettyCashExpenseModal";
 import { roleAllowedInAndroidShell } from "./services/androidShellRole";
-import { staffSignIn, isAccessWindowExpired, isOutsideDailyWindow, cacheStaffSession, readCachedStaffSession, clearCachedStaffSession } from "./services/staffAuth";
+import { staffSignIn, isAccessWindowExpired, isOutsideDailyWindow, cacheStaffSession, readCachedStaffSession, clearCachedStaffSession, type VerifiedStaffLogin } from "./services/staffAuth";
 import { androidUnlockScope, androidSessionUnlocked, rememberAndroidUnlock } from "./services/androidUnlockSession";
 import { syncPinFromServer, verifyPin, setMyPin, isBiometricEnabled } from "./services/pinAuth";
 import { biometricCheck, authenticateBiometric, getMyStaffAccessPolicy } from "./services/phase6";
@@ -549,6 +549,7 @@ export default function App() {
   const APP_VARIANT = (import.meta as any).env?.VITE_APP_VARIANT || "full";
   const mobileLogin = APP_VARIANT === "mobile" || APP_VARIANT === "staff";
   const unlockScopeRef = useRef("");
+  const verifiedLogin = useRef<VerifiedStaffLogin | null>(null);
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
   const unlockGate = () => {
     if (mobileLogin) rememberAndroidUnlock(unlockScopeRef.current);
@@ -708,11 +709,12 @@ export default function App() {
             : `Welcome, ${result.profile?.staff_name || staffLoginId}!`,
           "green"
         );
-        if (mobileLogin && result.profile?.id) {
-          const { data } = await supabase.auth.getSession();
-          rememberAndroidUnlock(androidUnlockScope(result.profile.id, data.session?.access_token));
-        }
-        window.location.reload();
+        if (mobileLogin) rememberAndroidUnlock(androidUnlockScope(result.profile.id, result.session.access_token));
+        verifiedLogin.current = result;
+        setStaffLoginPassword("");
+        setCloudUser(result.session.user);
+        setCloudReady(false);
+        setBootstrapAttempt(attempt => attempt + 1);
         return;
       }
       if (result.status === "disabled") {
@@ -1101,29 +1103,29 @@ export default function App() {
     const defaults=defaultDB();
     return {...defaults,...state,settings:{...defaults.settings,...(state.settings||{})}};
   };
-  const initializeCloudState=async(state:Database,version:number,profileId:string,storeId:string)=>{
+  const initializeCloudState=async(state:Database,version:number,profileId:string,storeId:string,isActive:()=>boolean)=>{
     const remote=normalizeCloudState(state);
-    cloudBaseRef.current={state:structuredClone(remote),version,profileId,storeId};
     let next=remote;
     try {
-      let pending=await readSnapshotRecovery(profileId,storeId);
-      // A synchronous saveState cache may be newer than the debounced
-      // SQLite recovery record (e.g. app closed immediately after editing).
-      const cached=await readScopedSnapshot(profileId,storeId);
-      const chosen=chooseSnapshotRecovery(pending,cached,{profileId,storeId});
-      for(const candidate of chosen.review){await archiveSnapshotRecovery(candidate);snapshotReviewRef.current=true;}
-      pending=chosen.active;
-      if(pending){
-        const result=mergeStoreState(pending.base,pending.local,remote);
+      const [pending,cached]=await Promise.all([
+        readSnapshotRecovery(profileId,storeId),
+        readScopedSnapshot(profileId,storeId),
+      ]);
+      if(!isActive())return;
+      const {active: recovery,review}=chooseSnapshotRecovery(pending,cached,{profileId,storeId});
+      for(const candidate of review){await archiveSnapshotRecovery(candidate);if(!isActive())return;snapshotReviewRef.current=true;}
+      if(recovery){
+        const result=mergeStoreState(recovery.base,recovery.local,remote);
         if(result.conflicts.length){
-          await archiveSnapshotRecovery({...pending,conflicts:result.conflicts});
+          await archiveSnapshotRecovery({...recovery,conflicts:result.conflicts});
+          if(!isActive())return;
           snapshotReviewRef.current=true;setCloudStatus("sync-error");
         } else next=result.state;
       }
     } catch(error){console.warn("Recovery read failed",error);throw Error("Local recovery could not be verified; no previous cache overwritten");}
+    if(!isActive())return;
+    cloudBaseRef.current={state:structuredClone(remote),version,profileId,storeId};
     dbRef.current=next;setDb(next);setCloudVersion(version);
-    const cacheSaved=await cacheCloudSnapshot(cloudBaseRef.current!,next);
-    return cacheSaved&&!snapshotReviewRef.current;
   };
   const acceptRemoteState=async(state:Database,version:number,profileId:string,storeId:string)=>{
     const base=cloudBaseRef.current;
@@ -1154,9 +1156,12 @@ export default function App() {
     let staffResume:(()=>void)|undefined;
     let channel: any = null;
     let catalogChannel: any = null;
+    let cacheFrame: number|undefined;
+    let cacheTimer: number|undefined;
     let connecting = false;
-    const resolvePinGate = async (profileId: string, accessToken?: string) => {
-      const needsPin = await syncPinFromServer(profileId);
+    const signedInHere = verifiedLogin.current;
+    verifiedLogin.current = null;
+    const resolvePinGate = (profileId: string, needsPin: boolean, accessToken?: string) => {
       if (!active) return;
       unlockScopeRef.current = mobileLogin ? androidUnlockScope(profileId, accessToken) : "";
       if (!needsPin || (mobileLogin && androidSessionUnlocked(unlockScopeRef.current))) unlockGate();
@@ -1169,13 +1174,20 @@ export default function App() {
         if (!reconnecting) setCloudStatus("connecting");
         const {data: sessionData, error: sessionError} = await supabase.auth.getSession();
         const session = sessionData.session;
+        if (!active) return;
+        const handoff = !reconnecting && signedInHere?.session.access_token === session?.access_token ? signedInHere : null;
         const transient = (error: {name?: string; status?: number} | null) =>
           error?.name === "AuthRetryableFetchError" || Number(error?.status) >= 500;
-        const auth = isCloudConfigured && !navigator.onLine ? null : await supabase.auth.getUser();
+        const auth = !navigator.onLine && isCloudConfigured ? null
+          : handoff ? {data:{user:handoff.session.user},error:null}
+          : session ? await supabase.auth.getUser() : {data:{user:null},error:null};
         if (!active) return;
         if (session && (!auth || transient(auth.error)) && !reconnecting) {
           const profile = JSON.parse(localStorage.getItem(profileCacheKey(session.user.id)) || "null");
-          const cached = profile?.store_id ? await readScopedSnapshot(session.user.id, profile.store_id) : null;
+          const [cached,pending] = profile?.store_id ? await Promise.all([
+            readScopedSnapshot(session.user.id, profile.store_id),
+            readSnapshotRecovery(session.user.id, profile.store_id),
+          ]) : [null,null];
           if (!profile || profile.id !== session.user.id || !cached?.base || !cached?.local || cached.storeId !== profile.store_id) throw Error("Reconnect to verify the account and load offline data.");
           if (!roleAllowedInAndroidShell(ANDROID_SHELL_ROLE, profile.role)) throw Error("Account role does not match this Android app.");
           if (profile.role !== "owner" && (!profile.access_enabled || isAccessWindowExpired(profile))) throw Error("Account disabled or expired.");
@@ -1184,13 +1196,13 @@ export default function App() {
             if (!policy || policy.staffId !== profile.id || isOutsideDailyWindow(policy.dailyStart ?? null, policy.dailyEnd ?? null)) throw Error("Reconnect to verify staff access.");
           }
           let next = normalizeCloudState(cached.local);
-          const pending = await readSnapshotRecovery(profile.id, profile.store_id);
           if (pending && sameState(cached.base, cached.local)) next = normalizeCloudState(pending.local);
           if (!active) return;
           cloudBaseRef.current = {state:normalizeCloudState(cached.base),version:Number(cached.version),profileId:profile.id,storeId:profile.store_id};
           dbRef.current=next;setDb(next);setCloudVersion(Number(cached.version));
           setCloudUser(session.user);setCloudProfile(profile);setOwnerMode(profile.role==="owner"||profile.role==="manager");
-          await resolvePinGate(profile.id, session.access_token);
+          resolvePinGate(profile.id, await syncPinFromServer(profile.id), session.access_token);
+          if(!active)return;
           setCloudStatus("offline");setCloudReady(true);offlineBootstrapRef.current=true;return;
         }
         if (transient(auth?.error ?? sessionError)) throw Error("Could not reconnect to the account.");
@@ -1215,7 +1227,7 @@ export default function App() {
             console.warn("Local cache bootstrap failed", error);
           }
         }
-        const profile = data.user ? await getCurrentProfile(data.user.id) : null;
+        const profile = data.user ? handoff?.profile ?? await getCurrentProfile(data.user.id) : null;
         if (!active) return;
         if(profile&&!roleAllowedInAndroidShell(ANDROID_SHELL_ROLE,profile.role)){
           clearCachedStaffSession();await supabase.auth.signOut({scope:"local"}).catch(()=>{});
@@ -1264,9 +1276,11 @@ export default function App() {
             setCloudReady(true);
             return;
           } else {
-            const result: any = await getMyStaffAccessPolicy();
-            const policy = result?.policy || {};
-            if (isOutsideDailyWindow(policy.daily_start ?? null, policy.daily_end ?? null)) {
+            const policy = handoff?.staffPolicy ? null : (await getMyStaffAccessPolicy())?.policy;
+            if(!active)return;
+            const dailyStart = handoff?.staffPolicy?.dailyStart ?? policy?.daily_start ?? null;
+            const dailyEnd = handoff?.staffPolicy?.dailyEnd ?? policy?.daily_end ?? null;
+            if (isOutsideDailyWindow(dailyStart, dailyEnd)) {
               clearCachedStaffSession();
               await supabase.auth.signOut().catch(() => {});
               setCloudUser(null);
@@ -1279,9 +1293,9 @@ export default function App() {
               return;
             }
             cacheStaffSession({
-              dailyStart: policy.daily_start ?? null,
-              dailyEnd: policy.daily_end ?? null,
-              allowedSections: Array.isArray(policy.allowed_sections) ? policy.allowed_sections : null,
+              dailyStart,
+              dailyEnd,
+              allowedSections: handoff?.staffPolicy?.allowedSections ?? (Array.isArray(policy?.allowed_sections) ? policy.allowed_sections : null),
               staffId: profile.id,
               staffName: profile.staff_name,
               accessMode: profile.access_mode,
@@ -1293,10 +1307,13 @@ export default function App() {
           }
         }
         if (!profile?.store_id) { setCloudStatus("offline"); setCloudReady(true); return; }
-        const remote = await loadCloudState(profile);
-        if (!active) return;
-        if (!remote?.state || remote.storeId !== profile.store_id) throw new Error("Cloud state unavailable; autosave disabled");
-        const initialSnapshotClean=await initializeCloudState(remote.state,remote.version,profile.id,profile.store_id);
+        const restore = async () => {
+          const remote = await loadCloudState(profile);
+          if (!active) return;
+          if (!remote?.state || remote.storeId !== profile.store_id) throw new Error("Cloud state unavailable; autosave disabled");
+          await initializeCloudState(remote.state,remote.version,profile.id,profile.store_id,()=>active);
+        };
+        const [,needsPin] = await Promise.all([restore(), reconnecting ? false : syncPinFromServer(profile.id)]);
         if(!active||!scopeMatches(cloudBaseRef.current,{profileId:profile.id,storeId:profile.store_id}))return;
         const stillCurrent=()=>active&&scopeMatches(cloudBaseRef.current,{profileId:profile.id,storeId:profile.store_id});
         cacheCloudIdentity(profile);
@@ -1324,11 +1341,18 @@ export default function App() {
           setLiveCatalogByClientId({...byClientId, ...catalogUpdatesByClientId});
           setLiveCatalogBySku({...bySku, ...catalogUpdatesBySku});
         }).catch(error => console.warn("Live catalog initial fetch failed", error));
-        if (!reconnecting) await resolvePinGate(profile.id, session?.access_token);
+        if (!reconnecting) resolvePinGate(profile.id, needsPin, session?.access_token);
         if (!active) return;
         offlineBootstrapRef.current=false;
-        setCloudStatus(initialSnapshotClean?"online":"sync-error");
+        setCloudStatus(snapshotReviewRef.current?"sync-error":"online");
         setCloudReady(true);
+        cacheFrame = requestAnimationFrame(() => {
+          cacheTimer = window.setTimeout(() => {
+            const base = cloudBaseRef.current;
+            if (!stillCurrent() || !base) return;
+            void cacheCloudSnapshot(base, dbRef.current);
+          },0);
+        });
         if (profile.role !== "staff") {
           channel = supabase.channel(`store-state-${profile.store_id}`).on('postgres_changes', { event: '*', schema: 'public', table: 'store_state', filter: `store_id=eq.${profile.store_id}` }, (payload: any) => {
             const row = payload.new;
@@ -1355,7 +1379,6 @@ export default function App() {
           staffStatePoll=window.setInterval(staffResume,3000);
 
         }
-        await flushOfflineQueue();
       } catch (e) {
         if (!active) return;
         console.warn("Cloud bootstrap failed", e);
@@ -1369,7 +1392,7 @@ export default function App() {
     window.addEventListener("online",reconnect);
     window.addEventListener("focus",reconnect);
     document.addEventListener("visibilitychange",reconnect);
-    return () => { window.removeEventListener("online",reconnect); window.removeEventListener("focus",reconnect); document.removeEventListener("visibilitychange",reconnect); active = false; if(staffStatePoll!==undefined)window.clearInterval(staffStatePoll); if(staffResume){window.removeEventListener("online",staffResume);document.removeEventListener("visibilitychange",staffResume);} if (channel) supabase.removeChannel(channel); if (catalogChannel) supabase.removeChannel(catalogChannel); };
+    return () => { window.removeEventListener("online",reconnect); window.removeEventListener("focus",reconnect); document.removeEventListener("visibilitychange",reconnect); active = false; if(cacheFrame!==undefined)cancelAnimationFrame(cacheFrame);window.clearTimeout(cacheTimer);if(staffStatePoll!==undefined)window.clearInterval(staffStatePoll); if(staffResume){window.removeEventListener("online",staffResume);document.removeEventListener("visibilitychange",staffResume);} if (channel) supabase.removeChannel(channel); if (catalogChannel) supabase.removeChannel(catalogChannel); };
   }, [bootstrapAttempt]);
 
   // Realtime is an invalidation signal, not an ordering guarantee. Always
@@ -1760,8 +1783,10 @@ export default function App() {
 
   // Automatic reconnect/background sync. Non-essential polling is paused while the tab is hidden.
   useEffect(() => {
-    if (!cloudUser) return;
+    if (!cloudReady || !cloudUser || !cloudProfile?.store_id) return;
+    const scope={profileId:cloudUser.id,storeId:cloudProfile.store_id};
     return startConnectivitySync(async (result) => {
+      if (!scopeMatches(cloudBaseRef.current,scope)) return;
       if (result.processed > 0 || result.failed > 0) {
         setCloudStatus(result.failed||snapshotReviewRef.current ? "sync-error" : "online");
         if (result.processed > 0) {
@@ -1769,7 +1794,7 @@ export default function App() {
             const fresh = await loadCloudState();
             if (fresh?.state) {
               const base=cloudBaseRef.current;
-              if(base&&fresh.storeId===base.storeId) await acceptRemoteState(fresh.state,fresh.version,base.profileId,base.storeId);
+              if(base&&scopeMatches(base,scope)&&fresh.storeId===scope.storeId) await acceptRemoteState(fresh.state,fresh.version,scope.profileId,scope.storeId);
             }
           } catch (error) {
             console.warn("Cloud state refresh after sync failed", error);
@@ -1777,7 +1802,7 @@ export default function App() {
         }
       }
     });
-  }, [cloudUser]);
+  }, [cloudReady,cloudUser,cloudProfile?.store_id]);
 
   // Background photo backfill: any product photo still stored as a data:
   // URL (saved before the Storage migration, or saved once while offline)
@@ -1879,15 +1904,6 @@ export default function App() {
       }
     })();
   }, [currentPage, cloudUser, ownerMode]);
-
-  useEffect(() => {
-    const onVisibility = () => {
-      if (document.hidden) return;
-      void flushOfflineQueue().catch((error) => console.warn("Resume sync failed", error));
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
-  }, []);
 
   // Save DB
   const saveState = (updated: Database) => {
@@ -4448,7 +4464,7 @@ export default function App() {
                   {ownerMode ? (
                     <>
                       <button className="btn primary sm" onClick={() => setIsAddProductOpen(true)}>
-                        <Sparkles size={14} /> + Add New Item (AI Photo Scan)
+                        <Sparkles size={14} /> + Add New Item
                       </button>
                       {!isStaffIdentity&&<button type="button" className="btn sm" onClick={()=>requireOwner(()=>setIsQuickStockAddOpen(true))}>Fast stock add</button>}
                       <button type="button" className="btn sm jam-import-action" onClick={()=>requireOwner(()=>setIsPurchaseBillReviewOpen(true))}><FileText size={14}/> Import purchase bill</button>
@@ -5713,7 +5729,7 @@ export default function App() {
     return ()=>{if(window.jaiAmbeyHandleAndroidBack===back)delete window.jaiAmbeyHandleAndroidBack;};
   },[mobileLogin,gateUnlocked,isMobileNavOpen,mobileToolsOpen,viewingProductId]);
 
-  if (!cloudReady && (mobileLogin && isCloudConfigured || gateUnlocked && cloudUser)) {
+  if (!cloudReady && (mobileLogin && isCloudConfigured || cloudUser)) {
     return (
       <div className="gate-screen">
         <div className="gate-auth-card" role="status">

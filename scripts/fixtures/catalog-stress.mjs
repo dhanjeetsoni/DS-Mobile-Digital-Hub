@@ -66,11 +66,11 @@ export function stockPhotoOcrFixture(body,scanNumber){
 export async function enterDemoStock(page){
  const editor=page.locator(".ds-product-editor");
  const save=editor.getByRole("button",{name:"Save Product to Catalog"});
- assert(await save.isDisabled());
+ await editor.getByText("No product photos added.",{exact:false}).waitFor();
  await editor.getByLabel("Product front photo",{exact:true}).setInputFiles(await stockPhoto(page,"front"));
  await editor.getByRole("button",{name:"Add back photo",exact:true}).click({trial:true});
  await page.waitForFunction(()=>document.querySelector('input[placeholder="Brand name"]')?.value==="CI Demo");
- assert(await save.isDisabled());
+ await editor.getByText("Back photo missing.",{exact:false}).waitFor();
  await editor.getByLabel("Product back photo",{exact:true}).setInputFiles(await stockPhoto(page,"back"));
  await page.waitForFunction(()=>document.querySelector('input[aria-label="Printed MRP"]')?.value==="119");
  assert.equal(await editor.getByPlaceholder("Brand name").inputValue(),"CI Demo");
@@ -80,6 +80,35 @@ export async function enterDemoStock(page){
  await editor.locator(".field").filter({has:page.locator("label").filter({hasText:"Original / Purchase Price"})}).locator("input[type=number]").fill("5");
  await save.click();
  await editor.waitFor({state:"hidden",timeout:15000});
+}
+
+export const manualStockCases=[
+ {name:"QA Manual Both Photos",sides:["front","back"],warning:null},
+ {name:"QA Manual Front Only",sides:["front"],warning:"Back photo missing."},
+ {name:"QA Manual No Photos",sides:[],warning:"No product photos added."},
+ {name:"QA Manual Back Only",sides:["back"],warning:"Front photo missing."},
+];
+
+export async function enterManualStock(page, entry) {
+ await page.getByRole("button",{name:/Add New Item/}).click();
+ const editor=page.locator(".ds-product-editor");
+ await editor.getByRole("button",{name:"Enter manually",exact:true}).click();
+ assert.equal(await editor.getByRole("button",{name:"Enter manually",exact:true}).getAttribute("aria-pressed"),"true");
+ await editor.getByPlaceholder("Search model or product").fill(entry.name);
+ await editor.getByPlaceholder("Brand name").fill("CI Manual Brand");
+ await editor.getByLabel("Product category",{exact:true}).selectOption("General");
+ await editor.locator(".field").filter({has:page.locator("label").filter({hasText:"Stock Quantity"})}).locator("input[type=number]").fill("4");
+ await editor.getByLabel(/Selling Price \(₹\)/).fill("49.50");
+ for(const side of entry.sides) {
+  await editor.getByLabel("Product "+side+" photo",{exact:true}).setInputFiles(await stockPhoto(page,side));
+  await editor.getByAltText("Product "+side,{exact:true}).waitFor();
+  await editor.getByRole("button",{name:"Save Product to Catalog",exact:true}).click({trial:true});
+ }
+ assert.equal(await editor.getByPlaceholder("Search model or product").inputValue(),entry.name);
+ if(entry.warning) await editor.getByText(entry.warning,{exact:false}).waitFor();
+ else assert.equal(await editor.getByText("You can add photos later.",{exact:false}).count(),0);
+ await editor.getByRole("button",{name:"Save Product to Catalog",exact:true}).click();
+ await editor.waitFor({state:"detached"});
 }
 export function verifyDemoStockRequest(body){
  assert.equal(body.p_name,newStockName);
@@ -130,12 +159,12 @@ export async function checkGlassPresets(page,readPhoto) {
  const addPhotos=async(frontReady=false)=>{
   const addBack=fast.getByRole("button",{name:"Add back photo",exact:true});
   if(!frontReady){
-   assert(await fast.getByRole("button",{name:"Save pending & add next",exact:true}).isDisabled());
+   await fast.getByText("No product photos added.",{exact:false}).waitFor();
    await fast.getByLabel("Product photo file",{exact:true}).setInputFiles(photoFiles[0]);
    await fast.getByRole("img",{name:"Product front",exact:true}).waitFor();
    await fast.getByText("Reading product label…",{exact:true}).waitFor({state:"hidden",timeout:90000});
   }
-  assert(await fast.getByRole("button",{name:"Save pending & add next",exact:true}).isDisabled());
+  await fast.getByText("Back photo missing.",{exact:false}).waitFor();
   await addBack.waitFor();
   await fast.getByLabel("Product back photo file",{exact:true}).setInputFiles(photoFiles[1]);
   await fast.getByRole("img",{name:"Product back",exact:true}).waitFor();

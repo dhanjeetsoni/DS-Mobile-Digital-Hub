@@ -8,7 +8,8 @@ import { roleAllowedInAndroidShell } from "./androidShellRole";
 // reads/toggles (list staff, turn access on/off) go straight to `profiles`
 // under RLS — no function round-trip needed.
 
-import { supabase, isCloudConfigured } from "./supabaseClient";
+import { supabase, isCloudConfigured, getCurrentProfile } from "./supabaseClient";
+import type { Session } from "@supabase/supabase-js";
 import { getMyStaffAccessPolicy } from "./phase6";
 
 export interface StaffProfile {
@@ -261,8 +262,15 @@ export function clearCachedStaffSession() {
   } catch {}
 }
 
+export type VerifiedStaffLogin = {
+  status: "ok";
+  profile: NonNullable<Awaited<ReturnType<typeof getCurrentProfile>>>;
+  session: Session;
+  staffPolicy?: CachedStaffSession;
+};
+
 export type StaffSignInResult =
-  | { status: "ok"; profile: any }
+  | VerifiedStaffLogin
   | { status: "disabled" }
   | { status: "expired" }
   | { status: "outsideWindow" }
@@ -275,14 +283,10 @@ export async function staffSignIn(loginId: string, password: string, shell?: str
   }
   const email = loginIdToEmail(loginId);
   const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-  if (error || !data.user) {
+  if (error || !data.user || !data.session) {
     return { status: "error", message: "Galat Login ID ya Password." };
   }
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("id,email,full_name,store_id,role,staff_login_id,staff_name,access_enabled,access_mode,access_expires_at,access_granted_at,visibility_from")
-    .eq("id", data.user.id)
-    .maybeSingle();
+  const profile = await getCurrentProfile(data.user.id);
 
   // 2026-09-05: this login form now accepts BOTH kinds of Login ID/Password
   // generated from the Android Access Area — a "staff" credential (limited,
@@ -310,7 +314,7 @@ export async function staffSignIn(loginId: string, password: string, shell?: str
 
   if (profile.role === "manager") {
     supabase.rpc("touch_staff_last_active").then(() => {}, () => {});
-    return { status: "ok", profile };
+    return { status: "ok", profile, session: data.session };
   }
 
   // Phase 6: recurring daily time-of-day window (separate from the
@@ -338,7 +342,7 @@ export async function staffSignIn(loginId: string, password: string, shell?: str
   // Step 1.7: stamp "Last active" for the Owner's Live Access Control table.
   // Best-effort — never block/fail the actual sign-in over this.
   supabase.rpc("touch_staff_last_active").then(() => {}, () => {});
-  cacheStaffSession({
+  const staffPolicy: CachedStaffSession = {
     staffId: profile.id,
     staffName: profile.staff_name,
     accessMode: profile.access_mode,
@@ -347,6 +351,6 @@ export async function staffSignIn(loginId: string, password: string, shell?: str
     dailyStart,
     dailyEnd,
     allowedSections,
-  });
-  return { status: "ok", profile: { ...profile, dailyStart, dailyEnd, allowedSections } };
+  };
+  return { status: "ok", profile, session: data.session, staffPolicy };
 }

@@ -3,7 +3,7 @@ import {chromium} from "playwright";
 import {execFileSync,spawn} from "node:child_process";
 import {mkdirSync,writeFileSync,readFileSync,rmSync} from "node:fs";
 import assert from "node:assert/strict";
-import {stockProbe,stockServerId,lastProduct,catalogProductId,catalogRows,scopedCatalog,sampleProductsCount,addLateCatalogItem,enterDemoStock,verifyDemoStockRequest,verifyStockPhotos,newStockName,stockPhotoOcrFixture,glassStockFixture,checkGlassPresets} from "./fixtures/catalog-stress.mjs";
+import {stockProbe,stockServerId,lastProduct,catalogProductId,catalogRows,scopedCatalog,sampleProductsCount,addLateCatalogItem,enterDemoStock,enterManualStock,manualStockCases,verifyDemoStockRequest,verifyStockPhotos,newStockName,stockPhotoOcrFixture,glassStockFixture,checkGlassPresets} from "./fixtures/catalog-stress.mjs";
 import {createHash} from "node:crypto";
 const host="https://dsmdh-ci.invalid",shop="11111111-1111-4111-8111-111111111111";
 const ids={manager:"22222222-2222-4222-8222-222222222222",staff:"33333333-3333-4333-8333-333333333333"};
@@ -60,6 +60,18 @@ try{
     let barcodeLookups=0,barcodePurchases=0,barcodeCreated=0,stockPhotoScans=0,signInCount=0,hasPin=false,disabled=false,serverStock=10,stockReadFailed=false,stockReadCount=0,lastStock=9,createdDemoStock=0,latePageReads=0;const unexpected=[],errors=[],rpcCalls=[];let billPosts=0,billSaves=0,archiveUploads=0,cloudInvoiceScans=0,splitPosts=0,rejectSplit=true;let archiveMime="image/png";let archiveBytes=null;let archiveHash="";const billId="55555555-5555-4555-8555-555555555555";let bill={id:billId,hash:"a".repeat(64),revision:1,status:"needs_verification",payload:{supplier:"CI supplier",invoiceRef:"CI-IMPORT-1",invoiceDate:"2026-12-08",billTotal:100,payment:"",reviewed:false,lines:[{id:"ci-line",name:"CI Imported Cable",brand:"CI",category:"Cable",quantity:2,printedRate:50,gstPercent:0,landedCost:null,sellingPrice:null,confidentialPrice:null,mrp:null,existingId:"",serialized:false,photo:"",photoVerified:false,verified:false}]}};
     let portalReferences=[],saleOperation="",allowPhotoUpload=false;
     let demoProductId="",demoProductEdits=0,demoStockAdjustments=0;
+    let profileReads=0, startupHeld=false, pinCallStarted, stateCallStarted, readsAtFirstShopRequest;
+    const firstPin=new Promise(resolve=>{pinCallStarted=resolve;});
+    const firstState=new Promise(resolve=>{stateCallStarted=resolve;});
+    const awaitFirstPin=async()=>{
+     if(!startupHeld)return;
+     readsAtFirstShopRequest??={profileReads,policyReads:rpcCalls.filter(name=>name==="get_my_staff_access_policy").length};
+     stateCallStarted();await firstPin;
+    };
+    const manualWrites=new Map();
+    let checkingManual=false,manualAiRequests=0,manualFastId="",manualApprovalCount=0;
+    const manualFastName="QA Manual Fast Stock";
+    const manualFastServerId="14444444-4444-4444-8444-111111111120";
     const demoProductServerId="14444444-4444-4444-8444-111111111111";
     const editedStockName="QA Edited Stock";
     const saleServerId="77777777-7777-4777-8777-777777777777";
@@ -84,6 +96,7 @@ try{
      const headers={"access-control-allow-origin":"*","access-control-allow-headers":"*","access-control-allow-methods":"GET,POST,PATCH,DELETE,OPTIONS","content-type":"application/json"};
      const json=(data,status=200)=>route.fulfill({status,headers,body:JSON.stringify(data)});
      if(req.method()==="OPTIONS")return route.fulfill({status:204,headers});
+     if(checkingManual && u.pathname.startsWith("/functions/v1/ai-"))manualAiRequests++;
      if(u.pathname==="/auth/v1/token"){
       signInCount++;
       const b=req.postDataJSON();
@@ -92,8 +105,12 @@ try{
      }
      if(u.pathname==="/auth/v1/user")return json(user(role));
      if(u.pathname==="/auth/v1/logout")return route.fulfill({status:204,headers});
-     if(u.pathname==="/rest/v1/profiles")return json([profile(role,!disabled)]);
-     if(u.pathname==="/rest/v1/store_state")return json([{state:scopedState,version:1,store_id:shop}]);
+     if(u.pathname==="/rest/v1/profiles"){profileReads++;return json([profile(role,!disabled)]);}
+     if(u.pathname==="/rest/v1/store_state"){
+      await awaitFirstPin();
+      return json([{state:scopedState,version:1,store_id:shop}]);
+     }
+     if(u.pathname==="/rest/v1/products"&&manualFastId&&u.searchParams.get("client_id")==="eq."+manualFastId)return json([{id:manualFastServerId}]);
      if(u.pathname.startsWith("/rest/v1/rpc/")){
       const name=u.pathname.split("/").pop();rpcCalls.push(name);
       if(name==="current_account_allowed"||name==="register_staff_session")return json(!disabled);
@@ -101,7 +118,10 @@ try{
       if(name==="get_my_staff_access_policy")return json(policy);
       if(name==="read_staff_work_records")return json({leave:[],payroll:[]});
       if(name==="get_gemini_key_status"&&role==="manager")return json(Array.from({length:10},(_,index)=>({slot:index+1,has_key:index===0,status:index===0?"active":"unset",provider:"gemini"})));
-      if(name==="get_own_pin_status")return json({hasPin,revision:hasPin?"fixture-r1":"fixture-r0",lockedUntil:null});
+      if(name==="get_own_pin_status"){
+       if(startupHeld){pinCallStarted();await firstState;}
+       return json({hasPin,revision:hasPin?"fixture-r1":"fixture-r0",lockedUntil:null});
+      }
       if(name==="change_my_pin"){const b=req.postDataJSON();if(role!=="manager"||b?.p_new_pin!=="5826"||hasPin)return json({ok:false});hasPin=true;return json({ok:true,revision:"fixture-r1"});}
       if(name==="verify_own_pin")return json({ok:req.postDataJSON()?.p_pin==="5826",revision:"fixture-r1"});
       if(name==="gst_portal_reference_register"){
@@ -156,8 +176,40 @@ try{
        return json(saleServerId);
       }
       if(name==="upsert_product_catalog"){
-       const glassId=glassStockFixture(req.postDataJSON(),role);
+       const body=req.postDataJSON();
+       const glassId=glassStockFixture(body,role);
        if(glassId)return json(glassId);
+       const manualEntry=manualStockCases.find(entry=>entry.name===body.p_name);
+       if(manualEntry) {
+        assert.equal(role,"manager");
+        assert.equal(body.p_brand,"CI Manual Brand");
+        assert.equal(body.p_category,"General");
+        assert.equal(body.p_stock_qty,4);
+        assert.equal(body.p_selling_price,49.50);
+        assert.equal(body.p_photos.length,manualEntry.sides.length);
+        assert.equal(body.p_photo||null,body.p_photos[0]??null);
+        if(manualEntry.sides.length===2)verifyStockPhotos(body);
+        assert(!manualWrites.has(body.p_name));
+        manualWrites.set(body.p_name,body);
+        return json("14444444-4444-4444-8444-11111111111"+(manualStockCases.indexOf(manualEntry)+2));
+       }
+       if(body.p_name===manualFastName){
+        assert.equal(role,"manager");
+        assert.equal(body.p_brand,"CI Fast Brand");
+        assert.equal(body.p_category,"Cables");
+        assert.equal(body.p_review_status,"pending_review");
+        assert.deepEqual(body.p_photos,[]);
+        manualFastId=body.p_local_id;
+        return json(manualFastServerId);
+       }
+      }
+      if(name==="set_product_review_status"){
+       const body=req.postDataJSON();
+       assert.equal(role,"manager");
+       assert.equal(body.p_product_id,manualFastServerId);
+       assert.equal(body.p_approve,true);
+       manualApprovalCount++;
+       return json(null);
       }
       if(name==="upsert_product_catalog"&&req.postDataJSON().p_name==="CI Barcode Cooktop"){
        const body=req.postDataJSON();
@@ -195,7 +247,10 @@ try{
        demoStockAdjustments++;
        return json(null);
       }
-      if(name==="load_scoped_store_state")return json({state:scopedState,version:1,storeId:shop});
+      if(name==="load_scoped_store_state"){
+       await awaitFirstPin();
+       return json({state:scopedState,version:1,storeId:shop});
+      }
       if(name==="touch_staff_last_active"||name==="touch_staff_offline_download")return json(null);
       if(name.includes("purchase_bill_review")){
        if(role!=="manager")return json({message:"Owner only"},403);
@@ -314,13 +369,24 @@ try{
      await login.waitFor();
      await submit.click();await p.getByRole("alert").getByText("Login ID aur Password dono bharo.").waitFor();assert.equal(signInCount,0);
      await login.fill(role);await password.fill("invalid");await submit.click();await p.getByText("Galat Login ID ya Password.",{exact:true}).waitFor();assert.equal(signInCount,1);
+     const beforeLoginProfileReads=profileReads;
+     const beforeLoginPolicyReads=rpcCalls.filter(name=>name==="get_my_staff_access_policy").length;
+     await p.evaluate(()=>{window.qaLoginDocument="same-document";});
+     startupHeld=true;
      await password.fill("CI-synthetic-only");await submit.click();
      if((shell==="staff"&&role!=="staff")||(shell==="owner"&&role!=="manager")){
       await p.getByText("Account role does not match this Android app.",{exact:true}).waitFor();
       assert.equal(await p.locator("#app").count(),0);
+      startupHeld=false;pinCallStarted();stateCallStarted();
       results.push({platform,role,feature:"wrong-role-login",status:"functional"});continue;
      }
-     await p.locator("#app").waitFor({timeout:30000});
+     try{
+      await p.locator("#app").waitFor({timeout:15000});
+     }finally{startupHeld=false;pinCallStarted();stateCallStarted();}
+     assert.equal(await p.evaluate(()=>window.qaLoginDocument),"same-document","Login reloaded the application");
+     assert.equal(readsAtFirstShopRequest?.profileReads-beforeLoginProfileReads,1,"Startup fetched the verified profile again before loading shop data");
+     assert.equal(readsAtFirstShopRequest?.policyReads-beforeLoginPolicyReads,role==="staff"?1:0);
+     results.push({platform,role,feature:"verified login stays in the same document and loads PIN and shop state concurrently",status:"functional"});
      assert.equal(signInCount,2);
      assert.equal(await p.locator("#staff-gate-password").count(),0);
      if(mobile&&shell==="mobile"){
@@ -725,6 +791,13 @@ try{
       assert.equal(createdDemoStock,1);
       assert.equal(stockPhotoScans,2);
       results.push({platform,role,feature:"Owner scans and retains two stock photos with private cost fields",status:"functional"});
+      checkingManual=true;
+      for(const entry of manualStockCases) await enterManualStock(p,entry);
+      checkingManual=false;
+      assert.equal(manualWrites.size,manualStockCases.length);
+      assert.equal(manualAiRequests,0);
+      assert.equal(stockPhotoScans,2);
+      results.push({platform,role,feature:"manual catalog entry with two photos, one photo and no photos",status:"functional"});
       const navigateTo=async key=>{
        await p.getByRole("button",{name:"Open global tool search"}).click();
        await p.getByRole("textbox",{name:"Find a tool"}).fill(key);
@@ -912,6 +985,26 @@ try{
       await checkGlassPresets(p,!mobile||shell==="mobile");
       assert.equal(stockPhotoScans,8);
       results.push({platform,role,feature:"glass presets, two product photos and pending stock",status:"functional"});
+      checkingManual=true;
+      await p.getByRole("button",{name:"Fast stock add",exact:true}).click();
+      const fastManual=p.getByRole("dialog",{name:"Fast Stock Add"});
+      await fastManual.getByRole("button",{name:"Enter manually",exact:true}).click();
+      await fastManual.getByLabel("Product name",{exact:true}).fill(manualFastName);
+      await fastManual.getByLabel("Brand",{exact:true}).fill("CI Fast Brand");
+      await fastManual.getByLabel("Category",{exact:true}).fill("Cables");
+      await fastManual.getByLabel("Selling price (₹)",{exact:true}).fill("30");
+      await fastManual.getByText("Purchase cost, confidential price and MRP",{exact:true}).click();
+      await fastManual.getByLabel("Purchase cost (₹)",{exact:true}).fill("15");
+      await fastManual.getByText("No product photos added.",{exact:false}).waitFor();
+      await fastManual.getByRole("button",{name:"Save pending & add next",exact:true}).click();
+      await fastManual.getByRole("button",{name:"Done",exact:true}).click();
+      const pendingCard=p.locator(".card").filter({hasText:manualFastName});
+      await pendingCard.getByRole("button",{name:"Verify & Live Karo",exact:true}).click();
+      await pendingCard.waitFor({state:"detached"});
+      checkingManual=false;
+      assert.equal(manualApprovalCount,1);
+      assert.equal(manualAiRequests,0);
+      results.push({platform,role,feature:"complete a manual Fast Stock draft without photos or an AI request",status:"functional"});
       // Actual production-variant UI navigation, not a desktop build
       // merely resized to phone width. Mock data only, no live writes.
       for(const key of modules){

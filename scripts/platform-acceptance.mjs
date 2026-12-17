@@ -69,7 +69,8 @@ try{
      stateCallStarted();await firstPin;
     };
     const manualWrites=new Map();
-    let checkingManual=false,manualAiRequests=0,manualFastId="",manualApprovalCount=0;
+    let checkingManual=false,manualFastId="",manualApprovalCount=0;
+    const manualAiRequests=[];
     const manualFastName="QA Manual Fast Stock";
     const manualFastServerId="14444444-4444-4444-8444-111111111120";
     const demoProductServerId="14444444-4444-4444-8444-111111111111";
@@ -96,7 +97,7 @@ try{
      const headers={"access-control-allow-origin":"*","access-control-allow-headers":"*","access-control-allow-methods":"GET,POST,PATCH,DELETE,OPTIONS","content-type":"application/json"};
      const json=(data,status=200)=>route.fulfill({status,headers,body:JSON.stringify(data)});
      if(req.method()==="OPTIONS")return route.fulfill({status:204,headers});
-     if(checkingManual && u.pathname.startsWith("/functions/v1/ai-"))manualAiRequests++;
+     if(checkingManual && u.pathname.startsWith("/functions/v1/ai-"))manualAiRequests.push(u.pathname);
      if(u.pathname==="/auth/v1/token"){
       signInCount++;
       const b=req.postDataJSON();
@@ -183,7 +184,8 @@ try{
        if(manualEntry) {
         assert.equal(role,"manager");
         assert.equal(body.p_brand,"CI Manual Brand");
-        assert.equal(body.p_category,"General");
+        assert.equal(body.p_category,manualEntry.category??"General");
+        assert.deepEqual(body.p_compatible_models,manualEntry.model?[manualEntry.model]:[]);
         assert.equal(body.p_stock_qty,4);
         assert.equal(body.p_selling_price,49.50);
         assert.equal(body.p_photos.length,manualEntry.sides.length);
@@ -786,18 +788,18 @@ try{
       assert.equal(barcodePurchases,1);
       assert.equal(barcodeLookups,1);
       results.push({platform,role,feature:"Box barcode autofills details and known barcode opens existing stock inward",status:"functional"});
+      checkingManual=true;
+      for(const entry of manualStockCases) await enterManualStock(p,entry);
+      checkingManual=false;
+      assert.equal(manualWrites.size,manualStockCases.length);
+      assert.deepEqual(manualAiRequests,[]);
+      assert.equal(stockPhotoScans,0);
+      results.push({platform,role,feature:"manual catalog entry with two photos, one photo and no photos",status:"functional"});
       await p.getByRole("button",{name:/Add New Item/}).click();
       await enterDemoStock(p);
       assert.equal(createdDemoStock,1);
       assert.equal(stockPhotoScans,2);
       results.push({platform,role,feature:"Owner scans and retains two stock photos with private cost fields",status:"functional"});
-      checkingManual=true;
-      for(const entry of manualStockCases) await enterManualStock(p,entry);
-      checkingManual=false;
-      assert.equal(manualWrites.size,manualStockCases.length);
-      assert.equal(manualAiRequests,0);
-      assert.equal(stockPhotoScans,2);
-      results.push({platform,role,feature:"manual catalog entry with two photos, one photo and no photos",status:"functional"});
       const navigateTo=async key=>{
        await p.getByRole("button",{name:"Open global tool search"}).click();
        await p.getByRole("textbox",{name:"Find a tool"}).fill(key);
@@ -1003,7 +1005,7 @@ try{
       await pendingCard.waitFor({state:"detached"});
       checkingManual=false;
       assert.equal(manualApprovalCount,1);
-      assert.equal(manualAiRequests,0);
+      assert.deepEqual(manualAiRequests,[]);
       results.push({platform,role,feature:"complete a manual Fast Stock draft without photos or an AI request",status:"functional"});
       // Actual production-variant UI navigation, not a desktop build
       // merely resized to phone width. Mock data only, no live writes.

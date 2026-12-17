@@ -85,7 +85,7 @@ export async function enterDemoStock(page){
 export const manualStockCases=[
  {name:"QA Manual Both Photos",sides:["front","back"],warning:null},
  {name:"QA Manual Front Only",sides:["front"],warning:"Back photo missing."},
- {name:"QA Manual No Photos",sides:[],warning:"No product photos added."},
+ {name:"QA Manual No Photos",sides:[],warning:"No product photos added.",category:"Tempered Glass",model:"Samsung Galaxy A54 5G"},
  {name:"QA Manual Back Only",sides:["back"],warning:"Front photo missing."},
 ];
 
@@ -96,7 +96,12 @@ export async function enterManualStock(page, entry) {
  assert.equal(await editor.getByRole("button",{name:"Enter manually",exact:true}).getAttribute("aria-pressed"),"true");
  await editor.getByPlaceholder("Search model or product").fill(entry.name);
  await editor.getByPlaceholder("Brand name").fill("CI Manual Brand");
- await editor.getByLabel("Product category",{exact:true}).selectOption("General");
+ await editor.getByLabel("Product category",{exact:true}).selectOption(entry.category??"General");
+ if(entry.model){
+  const models=editor.getByPlaceholder("Search or paste models");
+  await models.fill(entry.model);
+  await models.press("Enter");
+ }
  await editor.locator(".field").filter({has:page.locator("label").filter({hasText:"Stock Quantity"})}).locator("input[type=number]").fill("4");
  await editor.getByLabel(/Selling Price \(₹\)/).fill("49.50");
  for(const side of entry.sides) {

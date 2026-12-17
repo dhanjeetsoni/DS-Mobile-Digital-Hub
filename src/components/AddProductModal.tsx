@@ -641,7 +641,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   const [isLookingUpSize, setIsLookingUpSize] = useState(false);
   const [sizeManuallyEdited, setSizeManuallyEdited] = useState(false);
   const autoFillDisplaySizeFromModels = async (models: string[]) => {
-    if (sizeManuallyEdited || !models.length) return;
+    if (!useAi || sizeManuallyEdited || !models.length) return;
     setIsLookingUpSize(true);
     try {
       const { minSize, maxSize } = await lookupScreenSizeRange(models);
@@ -840,7 +840,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
           <div>
             <h4>Product photos</h4>
             <StockPhotoMode useAi={useAi} onChange={setUseAi}
-              disabled={photoLoading || isScanning || isGeneratingPhoto || enhanceState.loading || priceSuggestLoading || specsLoading || isGeneratingRules} />
+              disabled={photoLoading || isScanning || isGeneratingPhoto || enhanceState.loading || priceSuggestLoading || specsLoading || isGeneratingRules || isLookingUpSize} />
             <div
               style={{
                 border: "2px dashed var(--line)",
@@ -1195,7 +1195,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
 
                   <div style={{ marginTop: "10px" }}>
                     <label>
-                      Display Size (inches) — optional, for AI matching
+                      Display Size (inches) · optional
                       {isLookingUpSize && (
                         <span style={{ marginLeft: "8px", fontWeight: 700, color: "var(--glow)", fontSize: "11px" }}>
                           <Sparkles size={11} style={{ verticalAlign: "middle", marginRight: "2px" }} />
@@ -1219,7 +1219,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                         placeholder="e.g. 6.9 (agar range)"
                         style={{ maxWidth: "140px" }}
                       />
-                      {sizeManuallyEdited && (
+                      {useAi && sizeManuallyEdited && (
                         <button
                           type="button"
                           className="btn sm"
@@ -1231,7 +1231,6 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                         </button>
                       )}
                     </div>
-                    <div className="hint" style={{ marginTop: "4px" }}>AI size match • verify range.</div>
                   </div>
 
                   <div className="hint" style={{ marginTop: "6px" }}>Shared stock and price.</div>

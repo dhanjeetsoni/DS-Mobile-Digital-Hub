@@ -17,6 +17,7 @@ interface StockReviewQueueViewProps {
   onOpenFastAdd?:()=>void;
   onSaveGlassPrices?:(prices:GlassPrices)=>void;
   onUpdate: () => void;
+  onProductSaved: (id: string, changes: Partial<Product>) => void;
   toast: (msg: string, type?: "green" | "red" | "amber") => void;
 }
 
@@ -45,7 +46,7 @@ function pendingFields(product:Product){
   return issues;
 }
 
-export const StockReviewQueueView: React.FC<StockReviewQueueViewProps> = ({ db, storeId, ownerMode, onOpenBillReview,onOpenFastAdd,onSaveGlassPrices,onUpdate, toast }) => {
+export const StockReviewQueueView: React.FC<StockReviewQueueViewProps> = ({ db, storeId, ownerMode, onOpenBillReview,onOpenFastAdd,onSaveGlassPrices,onUpdate,onProductSaved,toast }) => {
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [query,setQuery]=useState("");
@@ -151,16 +152,18 @@ export const StockReviewQueueView: React.FC<StockReviewQueueViewProps> = ({ db, 
         {pages.pageCount>1&&<div className="retail-page-nav"><button className="btn sm" disabled={pages.page<=1} onClick={()=>setPage(pages.page-1)}>Previous</button><span>Page {pages.page} / {pages.pageCount}</span><button className="btn sm" disabled={pages.page>=pages.pageCount} onClick={()=>setPage(pages.page+1)}>Next</button></div>}
       </div>
 
-      <EditProductModal
-        isOpen={!!editingProduct}
-        product={editingProduct}
-        ownerMode={ownerMode}
-        db={db}
-        storeId={storeId}
-        onClose={() => setEditingProduct(null)}
-        onSaved={() => { setEditingProduct(null); onUpdate(); }}
-        toast={toast}
-      />
+      {editingProduct && (
+        <EditProductModal
+          key={editingProduct.id}
+          product={editingProduct}
+          ownerMode={ownerMode}
+          db={db}
+          storeId={storeId}
+          onClose={() => setEditingProduct(null)}
+          onSaved={onProductSaved}
+          toast={toast}
+        />
+      )}
     </div>
   );
 };

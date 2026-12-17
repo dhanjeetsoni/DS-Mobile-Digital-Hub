@@ -15,13 +15,12 @@ import { generateProductInvoiceRules } from "../services/aiInvoiceRules";
 import { synthesizeProductRules } from "../utils/invoiceRulesEngine";
 
 interface EditProductModalProps {
-  isOpen: boolean;
-  product: Product | null;
+  product: Product;
   ownerMode: boolean;
-  db?: Database;
+  db: Database;
   storeId?: string;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (id: string, changes: Partial<Product>) => void;
   toast: (msg: string, type?: "green" | "red" | "amber") => void;
 }
 
@@ -30,7 +29,6 @@ interface EditProductModalProps {
 // go through Stock Adjustment / Purchases so the FIFO stockBatches ledger
 // stays in sync with product.stock (see StockAdjustView's own bug-fix notes).
 export const EditProductModal: React.FC<EditProductModalProps> = ({
-  isOpen,
   product,
   ownerMode,
   db,
@@ -274,8 +272,6 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     toast(`Barcode generated: ${code} — Save Changes dabate hi ye save ho jayega`, "green");
   };
 
-  if (!isOpen || !product) return null;
-
   // Defense-in-depth: even if this modal is somehow opened while not in
   // owner mode, block the actual edit instead of trusting the caller.
   if (!ownerMode) {
@@ -407,38 +403,45 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     if (mrp > 0 && mrp < sellingPrice) {
       toast("Note: MRP, Selling Price se kam hai — check kar lein ki yeh sahi hai.", "amber");
     }
-    if (barcode.trim() && db?.products?.some((p) => p.barcode === barcode.trim() && p.id !== product.id)) {
+    if (barcode.trim() && db.products.some((p) => p.barcode === barcode.trim() && p.id !== product.id)) {
       toast("Ye barcode already kisi doosre product mein use ho raha hai. Naya generate karein.", "red");
       return;
     }
 
-    product.name = name.trim();
-    product.brand = brand.trim();
-    product.category = category;
-    product.purchasePrice = purchasePrice || null;
-    product.pendingCost = !purchasePrice;
-    product.confidentialPrice = confidentialPrice || null;
-    product.sellingPrice = sellingPrice;
-    product.mrp = mrp || null;
-    product.minStock = minStock;
-    product.supplier = supplier.trim();
-    product.notes = notes.trim();
-    product.barcode = barcode.trim() || undefined;
-    product.warrantyEnabled = warrantyEnabled;
-    product.warrantyMonths = warrantyEnabled ? warrantyMonths : 0;
-    product.requireCustomerDetails = warrantyEnabled ? true : requireCustomerDetails;
-    product.specifications = specifications.length ? specifications : undefined;
-    product.featureHighlights = featureHighlights.length ? featureHighlights : undefined;
-    product.compatibleModels = compatibleModels.length ? compatibleModels : undefined;
-    product.screenSizeInches = isScreenAccessory && screenSizeInches ? screenSizeInches : undefined;
-    product.screenSizeMaxInches =
-      isScreenAccessory && screenSizeMaxInches && screenSizeMaxInches > screenSizeInches
-        ? screenSizeMaxInches
-        : undefined;
-    product.customTerms = customTerms.length ? customTerms.filter((t) => t.trim()) : undefined;
-    product.customQuote = customQuote.trim() ? customQuote.trim() : undefined;
-    product.photo = photo;
-    product.photos = [photo, photo2].filter(Boolean);
+    const current = db.products.find((item) => item.id === product.id);
+    if (!current) {
+      toast("This product is no longer in inventory.", "amber");
+      requestClose();
+      return;
+    }
+    const changes: Partial<Product> = {
+      name: name.trim(),
+      brand: brand.trim(),
+      category,
+      purchasePrice: purchasePrice || null,
+      pendingCost: !purchasePrice,
+      confidentialPrice: confidentialPrice || null,
+      sellingPrice,
+      mrp: mrp || null,
+      minStock,
+      supplier: supplier.trim(),
+      notes: notes.trim(),
+      barcode: barcode.trim() || undefined,
+      warrantyEnabled,
+      warrantyMonths: warrantyEnabled ? warrantyMonths : 0,
+      requireCustomerDetails: warrantyEnabled || requireCustomerDetails,
+      specifications: specifications.length ? specifications : undefined,
+      featureHighlights: featureHighlights.length ? featureHighlights : undefined,
+      compatibleModels: compatibleModels.length ? compatibleModels : undefined,
+      screenSizeInches: isScreenAccessory && screenSizeInches ? screenSizeInches : undefined,
+      screenSizeMaxInches: isScreenAccessory && screenSizeMaxInches > screenSizeInches ? screenSizeMaxInches : undefined,
+      customTerms: customTerms.length ? customTerms.filter((term) => term.trim()) : undefined,
+      customQuote: customQuote.trim() || undefined,
+      photo,
+      photos: [photo, photo2].filter(Boolean),
+    };
+    const updated = {...current, ...changes};
+    onSaved(product.id, changes);
 
     // Best-effort cleanup: if the photo was replaced or removed and the OLD
     // value was a real Storage URL, delete that now-unused object. Never
@@ -460,27 +463,26 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     // too, same best-effort/offline-queue-fallback pattern as Add Product.
     if (isCloudConfigured && storeId) {
       const idempotencyKey = crypto.randomUUID();
-      upsertProductCatalog(storeId, product).catch(async (err) => {
+      upsertProductCatalog(storeId, updated).catch(async (err) => {
         console.warn("Product catalog cloud write failed; queueing for retry", err);
         try {
-          await queueOfflineOperation("product", "products", { product }, idempotencyKey);
+          await queueOfflineOperation("product", "products", { product: updated }, idempotencyKey);
         } catch {
           // Local save already succeeded above; this is a best-effort mirror.
         }
       });
     }
 
-    onSaved();
-    toast(`${product.name} updated`, "green");
+    toast(`${updated.name} updated`, "green");
     requestClose();
   };
 
   return (
     <div className={`overlay show ${closing ? "closing" : ""}`}>
-      <div className={`modal wide ds-product-editor ${closing ? "closing" : ""}`}>
+      <div className={`modal wide ds-product-editor ${closing ? "closing" : ""}`} role="dialog" aria-modal="true" aria-labelledby="edit-product-title">
         <div className="modal-head">
-          <h3>Edit Product — {product.name}</h3>
-          <button onClick={requestClose}>&times;</button>
+          <h3 id="edit-product-title">Edit Product — {product.name}</h3>
+          <button type="button" aria-label="Close product editor" onClick={requestClose}>&times;</button>
         </div>
 
         <form onSubmit={handleSave}>
@@ -587,8 +589,8 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
 
           <div className="formgrid">
             <div className="field full">
-              <label>Product Name <span className="req">*</span></label>
-              <input value={name} onChange={(e) => setName(e.target.value)} required />
+              <label htmlFor="edit-product-name">Product Name <span className="req">*</span></label>
+              <input id="edit-product-name" value={name} onChange={(e) => setName(e.target.value)} required />
             </div>
 
             <div className="field">
@@ -977,13 +979,9 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
             )}
           </div>
 
-          <p className="hint" style={{ marginTop: "10px" }}>
-            Quantity: use Stock Adjustment.
-          </p>
-
           <div className="modal-actions" style={{ marginTop: "16px" }}>
             <button type="button" className="btn" onClick={requestClose}>Cancel</button>
-            <button type="submit" className="btn primary">
+            <button type="submit" className="btn primary" disabled={closing}>
               <CheckCircle2 size={16} /> Save Changes
             </button>
           </div>

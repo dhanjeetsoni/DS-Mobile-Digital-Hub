@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Wrench, Plus, CheckCircle2, AlertTriangle, ArrowUpDown, History, Stethoscope } from "lucide-react";
 import { Database, Product } from "../types";
 import { todayStr, nowTimeStr, uid, addStockBatch, consumeFIFO, findStockMismatches, StockMismatch } from "../utils/fifoEngine";
@@ -12,6 +12,7 @@ interface StockAdjustViewProps {
   // every adjustment/mismatch-fix path here correctly keeps using the real
   // db.products, unchanged.
   catalogProducts?: Product[];
+  initialProductId?: string;
   storeId?: string;
   onUpdate: () => void;
   toast: (msg: string, type?: "green" | "red" | "amber") => void;
@@ -27,17 +28,27 @@ function isBusinessRejection(message: string): boolean {
 export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
   db,
   catalogProducts,
+  initialProductId = "",
   storeId,
   onUpdate,
   toast,
 }) => {
-  const [selectedProductId, setSelectedProductId] = useState("");
-  const [expectedAtSelection,setExpectedAtSelection]=useState<number|null>(null);
+  const selectableProducts = catalogProducts ?? db.products;
+  const initialProduct = selectableProducts.find(product => product.id === initialProductId);
+  const [selectedProductId, setSelectedProductId] = useState(initialProduct?.id ?? "");
+  const [expectedAtSelection,setExpectedAtSelection] = useState<number | null>(initialProduct?.stock ?? null);
   const [adjustType, setAdjustType] = useState<"SET_EXACT" | "ADD" | "SUBTRACT">("SET_EXACT");
-  const [quantityInput, setQuantityInput] = useState<number>(0);
+  const [quantityInput, setQuantityInput] = useState(initialProduct?.stock ?? 0);
   const [reason, setReason] = useState("Physical Inventory Audit Count");
   const [notes, setNotes] = useState("");
   const [filterSearch, setFilterSearch] = useState("");
+  const adjustmentForm = useRef<HTMLFormElement>(null);
+
+  useEffect(() => {
+    if (!initialProductId) return;
+    const frame = requestAnimationFrame(() => adjustmentForm.current?.scrollIntoView({block: "start"}));
+    return () => cancelAnimationFrame(frame);
+  }, [initialProductId]);
 
   const selectedProduct = db.products.find((p) => p.id === selectedProductId);
   const currentStock=catalogProducts?.find(p=>p.id===selectedProductId)?.stock??selectedProduct?.stock??0;
@@ -365,22 +376,23 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
           )}
         </div>
 
-        <form onSubmit={handleApplyAdjustment} style={{ background: "var(--paper)", padding: "18px", borderRadius: "10px", marginBottom: "20px" }}>
+        <form ref={adjustmentForm} onSubmit={handleApplyAdjustment} style={{ background: "var(--paper)", padding: "18px", borderRadius: "10px", marginBottom: "20px" }}>
           <div className="formgrid">
             <div className="field full">
-              <label>Select Product to Adjust</label>
+              <label htmlFor="adjust-stock-product">Select Product to Adjust</label>
               <select
+                id="adjust-stock-product"
                 value={selectedProductId}
                 onChange={(e) => {
                   setSelectedProductId(e.target.value);
-                  const p = (catalogProducts||db.products).find((x) => x.id === e.target.value);
+                  const p = selectableProducts.find((x) => x.id === e.target.value);
                   setExpectedAtSelection(p?.stock??null);
-                  if (p) setQuantityInput(p.stock);
+                  setQuantityInput(adjustType === "SET_EXACT" ? p?.stock ?? 0 : 0);
                 }}
                 required
               >
                 <option value="">-- Choose Product from Inventory --</option>
-                {(catalogProducts || db.products).map((p) => (
+                {selectableProducts.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name} ({p.category}) — Current Stock: {p.stock} {p.sku ? `[${p.sku}]` : ""}
                   </option>
@@ -391,8 +403,12 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
             {selectedProduct && (
               <>
                 <div className="field">
-                  <label>Adjustment Mode</label>
-                  <select value={adjustType} onChange={(e) => setAdjustType(e.target.value as any)}>
+                  <label htmlFor="adjust-stock-mode">Adjustment Mode</label>
+                  <select id="adjust-stock-mode" value={adjustType} onChange={(e) => {
+                    const mode = e.target.value as typeof adjustType;
+                    setAdjustType(mode);
+                    setQuantityInput(mode === "SET_EXACT" ? currentStock : 0);
+                  }}>
                     <option value="SET_EXACT">Set Exact Physical Count</option>
                     <option value="ADD">+ Add Stock / Found Extra</option>
                     <option value="SUBTRACT">- Subtract Stock / Damage / Loss (/)</option>
@@ -400,10 +416,11 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
                 </div>
 
                 <div className="field">
-                  <label>
+                  <label htmlFor="adjust-stock-quantity">
                     {adjustType === "SET_EXACT" ? "Actual Physical Count in Shop" : "Adjustment Quantity"}
                   </label>
                   <input
+                    id="adjust-stock-quantity"
                     type="number"
                     min="0"
                     value={quantityInput}

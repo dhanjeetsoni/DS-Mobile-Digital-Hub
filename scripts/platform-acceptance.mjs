@@ -59,6 +59,9 @@ try{
     const ctx=await browser.newContext({viewport:mobile?{width:390,height:844}:{width:1440,height:900},isMobile:mobile,hasTouch:mobile,serviceWorkers:"block"});
     let barcodeLookups=0,barcodePurchases=0,barcodeCreated=0,stockPhotoScans=0,signInCount=0,hasPin=false,disabled=false,serverStock=10,stockReadFailed=false,stockReadCount=0,lastStock=9,createdDemoStock=0,latePageReads=0;const unexpected=[],errors=[],rpcCalls=[];let billPosts=0,billSaves=0,archiveUploads=0,cloudInvoiceScans=0,splitPosts=0,rejectSplit=true;let archiveMime="image/png";let archiveBytes=null;let archiveHash="";const billId="55555555-5555-4555-8555-555555555555";let bill={id:billId,hash:"a".repeat(64),revision:1,status:"needs_verification",payload:{supplier:"CI supplier",invoiceRef:"CI-IMPORT-1",invoiceDate:"2026-12-08",billTotal:100,payment:"",reviewed:false,lines:[{id:"ci-line",name:"CI Imported Cable",brand:"CI",category:"Cable",quantity:2,printedRate:50,gstPercent:0,landedCost:null,sellingPrice:null,confidentialPrice:null,mrp:null,existingId:"",serialized:false,photo:"",photoVerified:false,verified:false}]}};
     let portalReferences=[],saleOperation="",allowPhotoUpload=false;
+    let demoProductId="",demoProductEdits=0,demoStockAdjustments=0;
+    const demoProductServerId="14444444-4444-4444-8444-111111111111";
+    const editedStockName="QA Edited Stock";
     const saleServerId="77777777-7777-4777-8777-777777777777";
     const receiptFiles=new Map();
     const batchDrafts=new Map(),batchOriginals=new Map();
@@ -131,6 +134,10 @@ try{
       }
       if(name==="resolve_product_for_sale"){
        const body=req.postDataJSON();
+       if(body.p_local_id===demoProductId) {
+        assert.equal(role,"manager");
+        return json(demoProductServerId);
+       }
        assert([stockProbe.id,lastProduct.id].includes(body.p_local_id));
        assert.equal(body.p_cost_price,role==="staff"?0:body.p_local_id===stockProbe.id?5:2);
        return json(catalogProductId(body.p_local_id));
@@ -164,8 +171,29 @@ try{
        return json("25555555-5555-4555-8555-555555555556");
       }
       if(name==="upsert_product_catalog"&&req.postDataJSON().p_name===newStockName){
-       assert.equal(role,"manager");verifyDemoStockRequest(req.postDataJSON());createdDemoStock++;
-       return json("14444444-4444-4444-8444-111111111111");
+       const body=req.postDataJSON();
+       assert.equal(role,"manager");verifyDemoStockRequest(body);createdDemoStock++;
+       demoProductId=body.p_local_id;
+       return json(demoProductServerId);
+      }
+      if(name==="upsert_product_catalog"&&req.postDataJSON().p_name===editedStockName){
+       const body=req.postDataJSON();
+       assert.equal(role,"manager");
+       assert.equal(body.p_local_id,demoProductId);
+       assert.equal(body.p_stock_qty,11);
+       verifyStockPhotos(body);
+       demoProductEdits++;
+       return json(demoProductServerId);
+      }
+      if(name==="atomic_apply_stock_adjustment_checked"){
+       const body=req.postDataJSON();
+       assert.equal(role,"manager");
+       assert.equal(body.p_store_id,shop);
+       assert.equal(body.p_product_id,demoProductServerId);
+       assert.equal(body.p_expected_stock,11);
+       assert.equal(body.p_delta,2);
+       demoStockAdjustments++;
+       return json(null);
       }
       if(name==="load_scoped_store_state")return json({state:scopedState,version:1,storeId:shop});
       if(name==="touch_staff_last_active"||name==="touch_staff_offline_download")return json(null);
@@ -297,8 +325,23 @@ try{
      assert.equal(await p.locator("#staff-gate-password").count(),0);
      if(mobile&&shell==="mobile"){
       hasPin=true;
-      await p.reload();
-      await p.locator("#app").waitFor({timeout:30000});
+      let resumeCatalog;
+      const catalogHold=new Promise(resolve=>{resumeCatalog=resolve;});
+      const catalogEndpoint="**/rest/v1/products_staff_view?*";
+      const delayCatalog=async route=>{
+       if(!new URL(route.request().url()).searchParams.get("select")?.includes("stock_qty"))await catalogHold;
+       await route.fallback();
+      };
+      await p.route(catalogEndpoint,delayCatalog);
+      try{
+       const catalogRequest=p.waitForRequest(req=>new URL(req.url()).pathname==="/rest/v1/products_staff_view"&&!new URL(req.url()).searchParams.get("select")?.includes("stock_qty"),{timeout:15000});
+       await Promise.all([p.reload({waitUntil:"domcontentloaded"}),catalogRequest]);
+       await p.locator("#app").waitFor({timeout:15000});
+      }finally{
+       resumeCatalog();
+       await p.unroute(catalogEndpoint,delayCatalog);
+      }
+      results.push({platform,role,feature:"session restore completes while catalog details request is held",status:"functional"});
       await p.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
       assert.equal(await p.locator("#staff-gate-password,.gate-pass-input").count(),0);
       await p.getByRole("button",{name:"Tools",exact:true}).click();
@@ -682,6 +725,45 @@ try{
       assert.equal(createdDemoStock,1);
       assert.equal(stockPhotoScans,2);
       results.push({platform,role,feature:"Owner scans and retains two stock photos with private cost fields",status:"functional"});
+      const navigateTo=async key=>{
+       await p.getByRole("button",{name:"Open global tool search"}).click();
+       await p.getByRole("textbox",{name:"Find a tool"}).fill(key);
+       await p.locator(`[data-command-key="${key}"]`).click();
+       await p.locator(`#page[data-current-page="${key}"]`).waitFor();
+      };
+      const inventorySearch=p.getByRole("textbox",{name:"Search inventory"});
+      await inventorySearch.fill(newStockName);
+      const newCard=p.locator(".product-card").filter({hasText:newStockName});
+      await newCard.getByRole("button",{name:"Edit",exact:true}).click();
+      const editProduct=p.getByRole("dialog",{name:/Edit Product/});
+      await editProduct.getByRole("button",{name:"Cancel",exact:true}).click();
+      await editProduct.waitFor({state:"detached"});
+      await navigateTo("ownerreports");
+      await p.getByRole("heading",{name:/Owner Executive Financial Review/}).waitFor();
+      await navigateTo("products");
+      await inventorySearch.fill(newStockName);
+      await newCard.getByText(newStockName,{exact:true}).click();
+      await p.getByRole("button",{name:"Edit",exact:true}).click();
+      await editProduct.getByLabel("Product Name").fill(editedStockName);
+      await editProduct.getByRole("button",{name:"Save Changes",exact:true}).click();
+      await editProduct.waitFor({state:"detached"});
+      await p.getByRole("heading",{name:editedStockName,exact:true}).waitFor();
+      assert.equal(demoProductEdits,1);
+      await p.getByRole("button",{name:"Adjust Quantity",exact:true}).click();
+      const selected=p.getByLabel("Select Product to Adjust");
+      await selected.waitFor();
+      assert.equal(await selected.inputValue(),demoProductId);
+      const adjustQuantity=p.getByLabel("Actual Physical Count in Shop");
+      assert.equal(await adjustQuantity.inputValue(),"11");
+      await adjustQuantity.fill("13");
+      await p.getByRole("button",{name:"Save Stock Adjustment",exact:true}).click();
+      await p.getByText(/Stock for QA Edited Stock updated/).waitFor();
+      assert.equal(demoStockAdjustments,1);
+      await navigateTo("products");
+      await inventorySearch.fill(editedStockName);
+      await p.locator(".product-card").filter({hasText:editedStockName}).getByText("Stock: 13",{exact:true}).waitFor();
+      await inventorySearch.fill("");
+      results.push({platform,role,feature:"reopen editor after Reports, save product details and adjust selected stock",status:"functional"});
       await p.getByRole("button",{name:"Import purchase bill",exact:true}).click();
       const review=p.getByRole("dialog",{name:"Purchase bill verification"});
       const savedBills=()=>review.getByText(/^Saved bills/).click();

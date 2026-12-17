@@ -49,8 +49,8 @@ export async function resolveTransactionRefs(storeId:string,sale:{id?:string|nul
   return data as {saleId:string;productIds:Record<string,string>;customerId:string|null};
 }
 
-export async function loadCloudState() {
-  const profile = await getCurrentProfile();
+export async function loadCloudState(verifiedProfile?: Pick<NonNullable<Awaited<ReturnType<typeof getCurrentProfile>>>, "role" | "store_id">) {
+  const profile = verifiedProfile ?? await getCurrentProfile();
   if (!profile?.store_id) return null;
 
   // Read the redacted staff state and version atomically from the same row.

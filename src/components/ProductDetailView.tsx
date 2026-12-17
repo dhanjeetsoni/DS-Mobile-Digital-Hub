@@ -9,6 +9,7 @@ interface ProductDetailViewProps {
   isOwner: boolean;
   onBack: () => void;
   onEdit?: () => void;
+  onAdjustStock?: () => void;
   onDelete?: () => void;
   onAddToCart?: () => void;
   // Phase 7 — Amazon-style "Buy Now": adds the item to the cart AND jumps
@@ -38,6 +39,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   isOwner,
   onBack,
   onEdit,
+  onAdjustStock,
   onDelete,
   onAddToCart,
   onBuyNow,
@@ -135,6 +137,9 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
             <span className={`badge ${low ? "danger" : "ok"}`}>
               {out ? "Out of stock" : `${stock} in stock`}
             </span>
+            {isOwner && onAdjustStock && (
+              <button type="button" className="btn sm" onClick={onAdjustStock}>Adjust Quantity</button>
+            )}
             {product.warrantyEnabled ? (
               <span className="badge ok">{product.warrantyMonths} month warranty</span>
             ) : null}

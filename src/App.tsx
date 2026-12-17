@@ -346,6 +346,8 @@ export default function App() {
     if (routeRef.current === page) return;
     if(!clearBackHistory)routeTrail.current = [...routeTrail.current.slice(-23),routeRef.current];
     routeRef.current = page;
+    setViewingProductId(null);
+    setStockAdjustmentProductId("");
     setRoutePage(page);
   };
   useEffect(()=>{const page=document.getElementById("page");if(page){page.scrollTop=0;page.scrollLeft=0;}},[currentPage]);
@@ -452,7 +454,6 @@ export default function App() {
     setIsQuickStockAddOpen(false);
     setBarcodeInwardProduct(product);
   };
-  const [isEditProductOpen, setIsEditProductOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [isKycModalOpen, setIsKycModalOpen] = useState(false);
   const [viewingKyc, setViewingKyc] = useState<SecondHandKYC | null>(null);
@@ -496,6 +497,7 @@ export default function App() {
   // normal page body while this is set) instead of a modal, matching how
   // e-commerce apps open a full product page on tap rather than a popup.
   const [viewingProductId, setViewingProductId] = useState<string | null>(null);
+  const [stockAdjustmentProductId, setStockAdjustmentProductId] = useState("");
   // Phase 6: shop logo upload (Settings -> receipt branding). Kept as a
   // small compressed data URL directly in db.settings.logo (already read
   // by InvoiceViewerModal everywhere it prints a receipt/invoice — the
@@ -1291,8 +1293,9 @@ export default function App() {
           }
         }
         if (!profile?.store_id) { setCloudStatus("offline"); setCloudReady(true); return; }
-        const remote = await loadCloudState();
-        if (!remote?.state) throw new Error("Cloud state unavailable; autosave disabled");
+        const remote = await loadCloudState(profile);
+        if (!active) return;
+        if (!remote?.state || remote.storeId !== profile.store_id) throw new Error("Cloud state unavailable; autosave disabled");
         const initialSnapshotClean=await initializeCloudState(remote.state,remote.version,profile.id,profile.store_id);
         if(!active||!scopeMatches(cloudBaseRef.current,{profileId:profile.id,storeId:profile.store_id}))return;
         const stillCurrent=()=>active&&scopeMatches(cloudBaseRef.current,{profileId:profile.id,storeId:profile.store_id});
@@ -1304,18 +1307,23 @@ export default function App() {
         // side (upsertProductCatalog) shipped. Deliberately independent of
         // liveStock's channel/state so a bug here can't regress the
         // already-verified stock-sync behaviour.
-        try {
-          const { byClientId, bySku } = await fetchLiveCatalog(profile.store_id);
-          if(stillCurrent()){setLiveCatalogByClientId(byClientId);setLiveCatalogBySku(bySku);}
-        } catch (e) {
-          console.warn("Live catalog initial fetch failed; falling back to blob catalog fields until realtime catches up", e);
-        }
-        if(!stillCurrent())return;
+        const catalogUpdatesByClientId: Record<string, LiveCatalogEntry> = {};
+        const catalogUpdatesBySku: Record<string, LiveCatalogEntry> = {};
         catalogChannel = subscribeToLiveCatalog(profile.store_id, (clientId, sku, entry) => {
           if(!stillCurrent())return;
-          if (clientId) setLiveCatalogByClientId(prev => ({ ...prev, [clientId]: entry }));
-          else if (sku) setLiveCatalogBySku(prev => ({ ...prev, [sku]: entry }));
+          if (clientId) {
+            catalogUpdatesByClientId[clientId] = entry;
+            setLiveCatalogByClientId(prev => ({ ...prev, [clientId]: entry }));
+          } else if (sku) {
+            catalogUpdatesBySku[sku] = entry;
+            setLiveCatalogBySku(prev => ({ ...prev, [sku]: entry }));
+          }
         });
+        void fetchLiveCatalog(profile.store_id).then(({byClientId, bySku}) => {
+          if (!stillCurrent()) return;
+          setLiveCatalogByClientId({...byClientId, ...catalogUpdatesByClientId});
+          setLiveCatalogBySku({...bySku, ...catalogUpdatesBySku});
+        }).catch(error => console.warn("Live catalog initial fetch failed", error));
         if (!reconnecting) await resolvePinGate(profile.id, session?.access_token);
         if (!active) return;
         offlineBootstrapRef.current=false;
@@ -1898,6 +1906,16 @@ export default function App() {
     } catch (e) {
       console.error("Local cache save error", e);
     }
+  };
+
+  const saveEditedProduct = (id: string, changes: Partial<Product>) => {
+    const current = dbRef.current;
+    saveState({...current, products: current.products.map(product => product.id === id ? {...product, ...changes} : product)});
+  };
+
+  const openStockAdjustment = (productId: string) => {
+    setCurrentPage("stockadjust");
+    setStockAdjustmentProductId(productId);
   };
 
   const showToast = (msg: string, kind?: string) => {
@@ -3309,15 +3327,8 @@ export default function App() {
             stock={stockOf(viewedProduct)}
             isOwner={ownerMode}
             onBack={() => setViewingProductId(null)}
-            onEdit={
-              ownerMode
-                ? () => {
-                    setEditingProduct(viewedProduct);
-                    setIsEditProductOpen(true);
-                    setViewingProductId(null);
-                  }
-                : undefined
-            }
+            onEdit={ownerMode ? () => setEditingProduct(viewedProduct) : undefined}
+            onAdjustStock={ownerMode ? () => openStockAdjustment(viewedProduct.id) : undefined}
             onDelete={ownerMode ? () => void handleDeleteProduct(viewedProduct) : undefined}
             onAddToCart={
               stockOf(viewedProduct) > 0
@@ -4511,8 +4522,11 @@ export default function App() {
                         </div>
                         {ownerMode && (
                           <div className="product-card-actions">
-                            <button className="btn sm" onClick={(e) => { e.stopPropagation(); setEditingProduct(p); setIsEditProductOpen(true); }}>
+                            <button className="btn sm" onClick={(e) => { e.stopPropagation(); setEditingProduct(p); }}>
                               <Pencil size={12} /> Edit
+                            </button>
+                            <button className="btn sm" onClick={(e) => { e.stopPropagation(); openStockAdjustment(p.id); }}>
+                              Adjust Quantity
                             </button>
                             <button className="btn sm danger" onClick={(e) => { e.stopPropagation(); void handleDeleteProduct(p); }} title="Product permanently delete karo (photo bhi cloud se hat jayegi)">
                               <Trash2 size={12} />
@@ -4580,10 +4594,11 @@ export default function App() {
                             <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
                               <button
                                 className="btn sm"
-                                onClick={() => { setEditingProduct(p); setIsEditProductOpen(true); }}
+                                onClick={() => setEditingProduct(p)}
                               >
                                 <Pencil size={12} /> Edit Price
                               </button>
+                              <button className="btn sm" onClick={() => openStockAdjustment(p.id)}>Adjust Quantity</button>
                               <button
                                 className="btn sm danger"
                                 onClick={() => void handleDeleteProduct(p)}
@@ -5003,8 +5018,10 @@ export default function App() {
       case "stockadjust":
         return (
           <StockAdjustView
+            key={stockAdjustmentProductId}
             db={db}
             catalogProducts={catalogProducts}
+            initialProductId={stockAdjustmentProductId}
             storeId={cloudProfile?.store_id}
             onUpdate={() => saveState({ ...db })}
             toast={showToast}
@@ -5118,6 +5135,7 @@ export default function App() {
             onOpenBillReview={()=>requireOwner(()=>setIsPurchaseBillReviewOpen(true))}
             onOpenFastAdd={()=>requireOwner(()=>setIsQuickStockAddOpen(true))}
             onSaveGlassPrices={prices=>{const current=dbRef.current;saveState({...current,settings:{...current.settings,glassPrices:prices}});showToast("Glass prices saved.","green");}}
+            onProductSaved={saveEditedProduct}
             onUpdate={() => saveState({ ...db })}
             toast={showToast}
           />
@@ -5639,10 +5657,7 @@ export default function App() {
           <DeadStockHeatmapView
             products={catalogProducts}
             sales={db.sales}
-            onOpenEditProduct={(p) => {
-              setEditingProduct(p);
-              setIsEditProductOpen(true);
-            }}
+            onOpenEditProduct={setEditingProduct}
             showToast={showToast}
           />
         );
@@ -6448,16 +6463,18 @@ export default function App() {
         syncNow={()=>{emitSyncEvent(STATE_DIRTY);return flushOfflineQueue();}} onClose={()=>setBillStatusOpen(false)}
       />}
       {isPurchaseBillReviewOpen && ownerMode && !isStaffIdentity && <PurchaseBillReviewModal key={cloudProfile?.id||"local"} connected={!!cloudProfile?.store_id&&["owner","manager"].includes(cloudProfile?.role)} storeId={cloudProfile?.store_id||""} products={db.products} purchases={db.purchases} glassPrices={db.settings.glassPrices} onClose={()=>setIsPurchaseBillReviewOpen(false)} onPosted={async()=>{const scope=cloudBaseRef.current;if(!scope)return false;const fresh=await loadCloudState();if(!fresh?.state||fresh.storeId!==scope.storeId||!scopeMatches(cloudBaseRef.current,scope))return false;await acceptRemoteState(fresh.state,fresh.version,scope.profileId,scope.storeId);return (cloudBaseRef.current?.version||0)>=fresh.version;}}/>}
-      <EditProductModal
-        isOpen={isEditProductOpen}
-        product={editingProduct}
-        ownerMode={ownerMode}
-        db={db}
-        storeId={cloudProfile?.store_id}
-        onClose={() => { setIsEditProductOpen(false); setEditingProduct(null); }}
-        onSaved={() => saveState({ ...db })}
-        toast={showToast}
-      />
+      {editingProduct && ownerMode && !isStaffIdentity && (
+        <EditProductModal
+          key={editingProduct.id}
+          product={editingProduct}
+          ownerMode={ownerMode}
+          db={db}
+          storeId={cloudProfile?.store_id}
+          onClose={() => setEditingProduct(null)}
+          onSaved={saveEditedProduct}
+          toast={showToast}
+        />
+      )}
 
       {isKycModalOpen && ownerMode && (
         <SecondHandKycModal

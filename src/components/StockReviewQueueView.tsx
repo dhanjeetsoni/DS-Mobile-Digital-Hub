@@ -39,7 +39,6 @@ function pendingFields(product:Product){
   const issues:string[]=[];
   if(!product.name.trim()||/^(unidentified product|new item)$/i.test(product.name))issues.push("Product name");
   if(/^Tempered Glass · (?:.+ · )?(Standard|Premium)$/.test(product.name)&&!product.compatibleModels?.length)issues.push("Phone model");
-  if(!product.photo?.trim()&&!(product.photos??[]).some(photo=>photo?.trim()))issues.push("Product photo");
   if(product.pendingCost||!validMoney(product.purchasePrice))issues.push("Purchase cost");
   if(!validMoney(product.sellingPrice)||product.sellingPrice<=0||product.sellingPrice<Number(product.purchasePrice))issues.push("Selling price");
   if(!validStockQuantity(product.stock,1))issues.push("Quantity");
@@ -120,6 +119,7 @@ export const StockReviewQueueView: React.FC<StockReviewQueueViewProps> = ({ db, 
                 <div style={{ fontWeight: 800 }}>{p.name}</div>
                 {p.supplier&&<small>Wholesaler · {p.supplier}</small>}
                 <div className="hint">{[p.brand, p.category].filter(Boolean).join(" · ")}</div>
+                {!p.photo?.trim() && !(p.photos??[]).some(photo=>photo?.trim()) && <p className="hint">No product photos added.</p>}
                 {pendingFields(p).length>0&&<p className="hint">Missing {pendingFields(p).join(", ")}</p>}
                 <div style={{ marginTop: "8px", fontSize: "13px", display: "grid", gridTemplateColumns: "1fr 1fr", gap: "4px" }}>
                   <div>Qty: <strong>{p.stock}</strong></div>

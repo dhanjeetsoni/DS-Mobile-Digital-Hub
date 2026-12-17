@@ -3,6 +3,7 @@ import {sameStockBarcode,type BarcodeCatalogProduct} from "../../supabase/functi
 import {useEffect,useRef,useState,type ChangeEvent} from "react";
 import {Camera,Loader2,Minus,Plus,Sparkles} from "lucide-react";
 import {WholesalerField} from "./WholesalerField";
+import {StockPhotoMode, StockPhotoWarning} from "./StockPhotoOptions";
 import type {Database,GlassStockTemplate,Product,StockBatch} from "../types";
 import {genBarcode,genSku,todayStr,uid} from "../utils/fifoEngine";
 import {readStockPhoto} from "../utils/stockPhotoOcr";
@@ -40,6 +41,7 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,onStockInwar
   const [supplier,setSupplier]=useState("");
   const [repeat,setRepeat]=useState(true);
   const [photo,setPhoto]=useState("");
+  const [useAi,setUseAi]=useState(true);
   const [backPhoto,setBackPhoto]=useState("");
   const [reading,setReading]=useState(false);
   const [readingResult,setReadingResult]=useState("");
@@ -94,6 +96,10 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,onStockInwar
       const upload=uploadProductPhotoOrFallback(storeId,uid("qsa"),file).then(({url,uploaded})=>{
         if(current()&&uploaded)setImage(url);
       }).catch(()=>{});
+      if (!useAi) {
+        await upload;
+        return;
+      }
       let detectedModels:string[]=[];
       let detectedName="",detectedBrand="",detectedCategory="General",printedMrp:number|undefined;
       if(current())try {
@@ -155,11 +161,15 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,onStockInwar
   };
 
   const save=()=>{
-    if(readingFlight.current||!photo||!backPhoto||matchingBarcode)return;
+    if(readingFlight.current||matchingBarcode)return;
     if(!validStockQuantity(qty,1)){toast("Enter a whole stock quantity.","amber");return;}
     if(!validPrices())return;
     const compatibleModels=splitModels(models);
-    const itemCategory=quality?GLASS_CATEGORY:category;
+    if (!photo && !backPhoto && (quality ? !compatibleModels.length : !name.trim())) {
+      toast(quality ? "Enter the phone model for this glass." : "Enter the product name.", "amber");
+      return;
+    }
+    const itemCategory=quality?GLASS_CATEGORY:category.trim()||"General";
     const itemName=quality?glassStockName(compatibleModels[0]??"",quality,line):name.trim()||"Unidentified product";
     const itemBrand=(brand||(quality&&compatibleModels[0]?detectBrandFromModel(compatibleModels[0]):"")).trim().slice(0,100);
     if((!quality||compatibleModels.length>0)&&itemName!=="Unidentified product"&&db.products.some(p=>productKey(p.name)===productKey(itemName)&&productKey(p.brand)===productKey(itemBrand))){
@@ -168,7 +178,7 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,onStockInwar
     const product:Product={
       id:uid("p"),name:itemName,category:itemCategory,brand:itemBrand,
       sku:genSku(quality||itemCategory==="Curved Glass"?"GLS":itemCategory==="Back Covers"?"CVR":"ACC"),barcode:barcode.trim()||genBarcode(),
-      photo,photos:[photo,backPhoto],purchasePrice:purchase,pendingCost:purchase===null,
+      photo:photo||backPhoto,photos:[photo,backPhoto].filter(Boolean),purchasePrice:purchase,pendingCost:purchase===null,
       confidentialPrice:confidential||null,sellingPrice:price??0,mrp:listedMrp||null,stock:qty,minStock:0,
       warrantyEnabled:false,warrantyMonths:0,requireCustomerDetails:false,supplier:supplier.trim(),notes:"",
       compatibleModels,createdAt:new Date().toISOString(),reviewStatus:"pending_review",
@@ -204,8 +214,8 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,onStockInwar
     <StockBarcodeLookup key={sessionCount} products={db.products} barcode={barcode} onBarcode={setBarcode}
       onCatalog={fillFromBarcode} onStockInward={onStockInward} disabled={reading}/>
     <fieldset className="jam-stock-photos">
-      <legend>Product photos (required)</legend>
-      <p className="hint">Upload the front and back of the pack. AI reads both photos and saves them with the product.</p>
+      <legend>Product photos</legend>
+      <StockPhotoMode useAi={useAi} onChange={setUseAi} disabled={reading} />
       <input ref={fileInput} aria-label="Product photo file" type="file" accept="image/*" capture="environment" hidden onChange={e=>void handlePhoto(e,"front")}/>
       <input ref={backInput} aria-label="Product back photo file" type="file" accept="image/*" capture="environment" hidden onChange={e=>void handlePhoto(e,"back")}/>
       <div className="jam-stock-photo-grid">
@@ -218,9 +228,13 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,onStockInwar
           <button className="btn" type="button" disabled={reading} onClick={()=>backInput.current?.click()}><Camera size={17}/> {backPhoto?"Retake back photo":"Add back photo"}</button>
         </div>
       </div>
-      <p className="hint" role="status">{reading?<><Loader2 size={14} className="spin"/> Reading product label…</>:readingResult}</p>
+      {(reading || useAi && readingResult) && <p className="hint" role="status">{reading?<><Loader2 size={14} className="spin"/> {useAi ? "Reading product label…" : "Saving photo…"}</>:readingResult}</p>}
     </fieldset>
     {!quality&&<label className="field">Product name<input value={name} maxLength={160} onChange={e=>setName(e.target.value)}/></label>}
+    {!quality && !useAi && <>
+      <label className="field">Brand<input value={brand} maxLength={100} onChange={e=>setBrand(e.target.value)}/></label>
+      <label className="field">Category<input value={category} maxLength={100} onChange={e=>setCategory(e.target.value)}/></label>
+    </>}
     {quality&&<label className="field">Glass line<input value={line} maxLength={72} placeholder="e.g. SuperX 280" onChange={e=>setLine(e.target.value)}/></label>}
     <label className="field">Phone models<input value={models} maxLength={360} placeholder="For example, Samsung Galaxy A54 5G" onChange={e=>setModels(e.target.value)}/></label>
     <label className="field">Quantity<div className="jam-stock-stepper">
@@ -231,8 +245,8 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,onStockInwar
     <div className="jam-stock-shortcuts">{QTY_SHORTCUTS.map(q=><button key={q} className="btn sm" type="button" aria-pressed={q===qty} onClick={()=>setQty(q)}>{q}</button>)}</div>
     <label className="field">Selling price (₹)<input type="number" min="0" step="0.01" inputMode="decimal" value={price??""} onChange={e=>setSelling(e.target.value===""?0:Number(e.target.value))}/></label>
     {quality&&<p className="hint">{appliedPreset===null?"Set saved glass prices in Stock Review Queue.":`Saved ${GLASS_QUALITIES[quality]} price ₹${appliedPreset}`}</p>}
-    {suggesting&&<p className="hint">Checking a selling price suggestion…</p>}
-    {suggestion&&<button className="btn sm" type="button" onClick={()=>{setSelling(suggestion.recommendedSellingPrice);if(suggestion.mrp)setMrp(suggestion.mrp);}}><Sparkles size={13}/> Apply suggestion ₹{suggestion.recommendedSellingPrice}</button>}
+    {useAi&&suggesting&&<p className="hint">Checking a selling price suggestion…</p>}
+    {useAi&&suggestion&&<button className="btn sm" type="button" onClick={()=>{setSelling(suggestion.recommendedSellingPrice);if(suggestion.mrp)setMrp(suggestion.mrp);}}><Sparkles size={13}/> Apply suggestion ₹{suggestion.recommendedSellingPrice}</button>}
     <WholesalerField db={db} id="fast-stock-wholesalers" value={supplier} onChange={setSupplier}/>
     <details><summary>Purchase cost, confidential price and MRP</summary>
       <label className="field">Purchase cost (₹)<input type="number" min="0" step="0.01" value={purchase??""} onChange={e=>setPurchase(e.target.value===""?null:Number(e.target.value))}/></label>
@@ -243,7 +257,8 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,onStockInwar
       <label><input type="checkbox" checked={repeat} onChange={e=>setRepeat(e.target.checked)}/> Reuse prices and wholesaler for next model</label>
       <button className="btn sm" type="button" onClick={saveTemplate}>Save glass template</button>
     </div>}
+    <StockPhotoWarning front={!!photo} back={!!backPhoto} />
     <div className="modal-actions"><button className="btn" type="button" onClick={onClose}>Done</button>
-      <button className="btn primary" type="button" disabled={reading||!photo||!backPhoto||!!matchingBarcode} onClick={save}>Save pending &amp; add next</button></div>
+      <button className="btn primary" type="button" disabled={reading||!!matchingBarcode} onClick={save}>Save pending &amp; add next</button></div>
   </section></div>;
 }

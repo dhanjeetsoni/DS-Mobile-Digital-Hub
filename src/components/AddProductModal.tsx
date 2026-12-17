@@ -16,6 +16,7 @@ import { useAnimatedClose } from "../hooks/useAnimatedClose";
 import { isCloudConfigured } from "../services/supabaseClient";
 import { queueOfflineOperation, upsertProductCatalog } from "../services/repository";
 import { enhanceProductPhoto } from "../services/photoEnhance";
+import { StockPhotoMode, StockPhotoWarning } from "./StockPhotoOptions";
 import { generateProductPhoto } from "../services/phase6";
 import { generateProductInvoiceRules } from "../services/aiInvoiceRules";
 import { synthesizeProductRules, DEFAULT_CATEGORY_INVOICE_RULES } from "../utils/invoiceRulesEngine";
@@ -99,6 +100,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   const photoPathIdRef = useRef<string>(uid("tmp"));
 
   const [photo, setPhoto] = useState<string>("");
+  const [useAi, setUseAi] = useState(true);
   const [photoIsAiGenerated, setPhotoIsAiGenerated] = useState(false);
   // True once `photo` holds a real Storage URL rather than a data: URL
   // fallback. Purely informational (small hint in the UI); Save works
@@ -486,8 +488,10 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
           if (front) setPhotoIsUploaded(true);
         }
       }).catch(() => {});
-      const scanData = await compressImageForScan(file).catch(() => dataUrl);
-      if (current()) await runScan(scanData, revision, file);
+      if (useAi) {
+        const scanData = await compressImageForScan(file).catch(() => dataUrl);
+        if (current()) await runScan(scanData, revision, file);
+      }
       await upload;
     } catch (err) {
       if (current()) toast(err instanceof Error ? err.message : "Photo process nahi ho payi, dobara try karein", "red");
@@ -637,7 +641,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   const [isLookingUpSize, setIsLookingUpSize] = useState(false);
   const [sizeManuallyEdited, setSizeManuallyEdited] = useState(false);
   const autoFillDisplaySizeFromModels = async (models: string[]) => {
-    if (sizeManuallyEdited || !models.length) return;
+    if (!useAi || sizeManuallyEdited || !models.length) return;
     setIsLookingUpSize(true);
     try {
       const { minSize, maxSize } = await lookupScreenSizeRange(models);
@@ -679,10 +683,6 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     if(submitFlight.current||closing||photoFlight.current||isScanning)return;
-    if (!photo || photoIsAiGenerated || !photo2) {
-      toast("Product ki front aur back photo upload karein.", "amber");
-      return;
-    }
     const error=stockDraftError({quantity:stock,minimumStock:minStock,selling:sellingPrice,purchase:hideCostFields?0:purchasePrice,confidential:hideCostFields?0:confidentialPrice,mrp});
     if(error){toast(error,"red");return;}
     if (!brand.trim()) {
@@ -733,9 +733,9 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       brand: brand.trim(),
       sku: genSku(category === "Tempered Glass" || category === "Curved Glass" ? "GLS" : category === "Back Covers" ? "CVR" : "ACC"),
       barcode: barcode.trim() || undefined,
-      photo,
+      photo: photo || photo2,
       photoIsAiGenerated: photoIsAiGenerated || undefined,
-      photos: [photo, photo2],
+      photos: [photo, photo2].filter(Boolean),
       purchasePrice: purchasePrice || null,
       pendingCost: !purchasePrice,
       confidentialPrice: confidentialPrice || null,
@@ -838,8 +838,9 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
         <div className="grid cols-2 ds-product-editor-grid" style={{ alignItems: "flex-start", gap: "12px" }}>
           {/* Left: photo + AI scan */}
           <div>
-            <h4>Product photos (required)</h4>
-            <p className="hint">Add the front and back photos. AI reads both and saves them with the product.</p>
+            <h4>Product photos</h4>
+            <StockPhotoMode useAi={useAi} onChange={setUseAi}
+              disabled={photoLoading || isScanning || isGeneratingPhoto || enhanceState.loading || priceSuggestLoading || specsLoading || isGeneratingRules || isLookingUpSize} />
             <div
               style={{
                 border: "2px dashed var(--line)",
@@ -873,8 +874,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                   <button type="button" className="btn primary sm" style={{ marginTop: 0 }}>
                     <Upload size={14} /> Add front photo
                   </button>
-                  <div className="hint">AI auto-fill</div>
-                  {(name.trim() || brand.trim()) && (
+                  {useAi && (name.trim() || brand.trim()) && (
                     <button
                       type="button"
                       className="btn sm"
@@ -885,7 +885,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                       <Sparkles size={13} /> {isGeneratingPhoto ? "AI photo ban rahi hai…" : "Ya AI se photo banwayein"}
                     </button>
                   )}
-                  {aiPhotoError && (
+                  {useAi && aiPhotoError && (
                     <div className="hint" style={{ color: "var(--red)", marginTop: "6px" }}>{aiPhotoError}</div>
                   )}
                 </div>
@@ -901,7 +901,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
               />
             </div>
 
-            {photo && !photoLoading && !isScanning && (
+            {useAi && photo && !photoLoading && !isScanning && (
               <button type="button" className="btn sm" style={{ width: "100%", marginTop: "10px" }} onClick={() => { setSizeManuallyEdited(false); void rescanCurrentPhoto(); }}>
                 <RefreshCw size={13} /> Re-scan front photo
               </button>
@@ -910,15 +910,15 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
             {/* Phase 7 — AI photo enhancement (clean background, centered,
                 studio lighting) of the shop's OWN photo. Never auto-applies —
                 shows a before/after so the owner reviews before accepting. */}
-            {photo && !photoLoading && !isScanning && !enhancedPhoto && (
+            {useAi && photo && !photoLoading && !isScanning && !enhancedPhoto && (
               <button type="button" className="btn sm" style={{ width: "100%", marginTop: "6px" }} disabled={enhanceState.loading} onClick={handleEnhancePhoto}>
                 <Sparkles size={13} /> {enhanceState.loading ? "AI photo saaf kar raha hai..." : "AI Enhance Photo (professional look)"}
               </button>
             )}
-            {enhanceState.error && (
+            {useAi && enhanceState.error && (
               <div className="hint" style={{ marginTop: "4px", color: "var(--red)" }}>{enhanceState.error}</div>
             )}
-            {enhancedPhoto && (
+            {useAi && enhancedPhoto && (
               <div style={{ marginTop: "10px", border: "1px solid var(--line)", borderRadius: "10px", padding: "10px", background: "var(--card)" }}>
                 <div style={{ fontWeight: 700, fontSize: "12px", marginBottom: "6px" }}>AI Enhanced Preview — compare karein:</div>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
@@ -949,14 +949,14 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
               </div>
             )}
 
-            {scanError && (
+            {useAi && scanError && (
               <div className="alert red" style={{ marginTop: "10px" }}>
                 <AlertCircle size={16} />
                 <span>{scanError}</span>
               </div>
             )}
 
-            {aiApplied && !isScanning && (
+            {useAi && aiApplied && !isScanning && (
               <div className="alert" style={{ marginTop: "10px", background: "var(--green-light)", color: "var(--green)" }}>
                 <CheckCircle2 size={16} />
                 <span>AI filled • review before saving.</span>
@@ -1033,6 +1033,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                 {!isAddingCategory ? (
                   <div style={{ display: "flex", gap: "6px" }}>
                     <select
+                      aria-label="Product category"
                       value={category}
                       onChange={(e) => { setCategory(e.target.value); setCategoryTouched(true); tryAutoFillPriceFromBrand(brand, e.target.value); }}
                       style={{ flex: 1 }}
@@ -1093,18 +1094,13 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                       }}
                       onClick={() => { setCategory(suggestion); setCategoryTouched(true); }}
                     >
-                      <Sparkles size={12} /> AI Suggestion: "{suggestion}" — Apply karein
+                      Use suggested category · {suggestion}
                     </button>
                   );
                 })()}
               </div>
 
-              {/* Step 2026-09-04b: this whole block (compatible models +
-                  screen-size range) only makes sense once a glass/cover
-                  item's packaging photo is actually attached — without a
-                  photo there is nothing yet to link models against, so it
-                  stays hidden until `photo` is set (by upload or AI scan). */}
-              {isScreenAccessory && photo && (
+              {isScreenAccessory && (photo || !useAi) && (
                 <div className="field full" style={{ background: "var(--paper)", padding: "10px 12px", borderRadius: "8px" }}>
                   <label>Compatible Phone Models ({compatibleModels.length}) — Smart Auto-Suggest</label>
                   <div style={{ display: "flex", gap: "8px", alignItems: "flex-start" }}>
@@ -1199,7 +1195,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
 
                   <div style={{ marginTop: "10px" }}>
                     <label>
-                      Display Size (inches) — optional, for AI matching
+                      Display Size (inches) · optional
                       {isLookingUpSize && (
                         <span style={{ marginLeft: "8px", fontWeight: 700, color: "var(--glow)", fontSize: "11px" }}>
                           <Sparkles size={11} style={{ verticalAlign: "middle", marginRight: "2px" }} />
@@ -1223,7 +1219,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                         placeholder="e.g. 6.9 (agar range)"
                         style={{ maxWidth: "140px" }}
                       />
-                      {sizeManuallyEdited && (
+                      {useAi && sizeManuallyEdited && (
                         <button
                           type="button"
                           className="btn sm"
@@ -1235,7 +1231,6 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                         </button>
                       )}
                     </div>
-                    <div className="hint" style={{ marginTop: "4px" }}>AI size match • verify range.</div>
                   </div>
 
                   <div className="hint" style={{ marginTop: "6px" }}>Shared stock and price.</div>
@@ -1260,7 +1255,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
               <div className="field full" style={{ background: "var(--paper)", padding: "10px 12px", borderRadius: "8px" }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
                   <div style={{ fontWeight: 700, fontSize: "13px" }}>4-Tier Pricing</div>
-                  <button
+                  {useAi && <button
                     type="button"
                     className="btn sm"
                     onClick={handleSuggestPrice}
@@ -1268,7 +1263,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                     style={{ display: "flex", alignItems: "center", gap: "4px" }}
                   >
                     <Sparkles size={13} /> {priceSuggestLoading ? "Sochte hain…" : "AI Suggest Price"}
-                  </button>
+                  </button>}
                 </div>
                 
                 {priceAutoFilledHint && (
@@ -1276,7 +1271,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                     ✓ {priceAutoFilledHint}
                   </div>
                 )}
-                {priceSuggestion && (
+                {useAi && priceSuggestion && (
                   <div style={{ marginTop: "8px", padding: "8px 10px", borderRadius: "8px", background: "var(--card)", border: "1px solid var(--line)" }}>
                     <div style={{ fontSize: "12px", fontWeight: 700 }}>
                       AI suggestion: ₹{priceSuggestion.recommendedSellingPrice} (₹{priceSuggestion.priceRangeLow}–₹{priceSuggestion.priceRangeHigh})
@@ -1332,7 +1327,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
 <div className="field full" style={{ background: "var(--paper)", padding: "10px 12px", borderRadius: "8px" }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
                   <div style={{ fontWeight: 700, fontSize: "13px" }}>Specifications</div>
-                  <button
+                  {useAi && <button
                     type="button"
                     className="btn sm"
                     onClick={handleSuggestSpecifications}
@@ -1340,9 +1335,8 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                     style={{ display: "flex", alignItems: "center", gap: "4px" }}
                   >
                     <Sparkles size={13} /> {specsLoading ? "Sochte hain…" : "AI Fill Specs"}
-                  </button>
+                  </button>}
                 </div>
-                <div className="hint" style={{ marginTop: "2px" }}>AI estimates • verify before saving.</div>
                 {specifications.length > 0 && (
                   <div style={{ marginTop: "8px", display: "flex", flexDirection: "column", gap: "4px" }}>
                     {specifications.map((spec, i) => (
@@ -1429,7 +1423,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                     </div>
                     <div className="hint" style={{ marginTop: "2px" }}>Printed on customer bills.</div>
                   </div>
-                  <button
+                  {useAi && <button
                     type="button"
                     className="btn sm"
                     onClick={handleGenerateInvoiceRules}
@@ -1437,7 +1431,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                     style={{ fontSize: "11.5px" }}
                   >
                     <Sparkles size={12} /> {isGeneratingRules ? "Generating..." : "AI Generate Rules & Quote"}
-                  </button>
+                  </button>}
                 </div>
 
                 <div style={{ marginTop: "10px" }}>
@@ -1553,12 +1547,13 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
             </div>
 
             {!hideCostFields&&<WholesalerField db={db} id="add-product-wholesalers" value={supplier} onChange={setSupplier}/>}
+            <StockPhotoWarning front={!!photo && !photoIsAiGenerated} back={!!photo2} />
             <div className="modal-actions" style={{ marginTop: "16px" }}>
               <button type="button" className="btn" onClick={() => runClosing(() => { resetForm(); onClose(); })}>Cancel</button>
-              <button type="submit" className="btn primary" disabled={closing || photoLoading || isScanning || !photo || photoIsAiGenerated || !photo2 || !!matchingBarcode}>
+              <button type="submit" className="btn primary" disabled={closing || photoLoading || isScanning || !!matchingBarcode}>
                 <CheckCircle2 size={16} /> Save Product to Catalog
               </button>
-              {!hideCostFields&&<button type="submit" value="next-model" className="btn" disabled={closing || photoLoading || isScanning || !photo || photoIsAiGenerated || !photo2 || !!matchingBarcode}>Save &amp; add next model</button>}
+              {!hideCostFields&&<button type="submit" value="next-model" className="btn" disabled={closing || photoLoading || isScanning || !!matchingBarcode}>Save &amp; add next model</button>}
             </div>
           </form>
         </div>

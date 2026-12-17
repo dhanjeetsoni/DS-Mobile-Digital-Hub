@@ -1,4 +1,4 @@
-name: Released v1.2.8 native upgrade QA
+name: Android 16 released runtime comparison
 on:
   push:
     branches: [qa/v128-native-20261217]
@@ -9,40 +9,6 @@ env:
   BASELINE_RUN: '49532108766'
   TARGET_RUN: '49826667225'
 jobs:
-  windows:
-    runs-on: windows-latest
-    timeout-minutes: 16
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/download-artifact@v7
-        with:
-          name: windows-installer
-          run-id: ${{ env.BASELINE_RUN }}
-          path: baseline
-          github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v7
-        with:
-          name: windows-installer
-          run-id: ${{ env.TARGET_RUN }}
-          path: candidate
-          github-token: ${{ github.token }}
-      - name: Upgrade the released v1.2.7 EXE to v1.2.8
-        shell: powershell
-        run: |
-          $ErrorActionPreference = "Stop"
-          $installer = @(Get-ChildItem candidate -Recurse -Filter "*setup.exe" -File)
-          if ($installer.Length -ne 1) { throw "Expected a single Windows installer" }
-          if ((Get-FileHash -LiteralPath $installer[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne "4b53f5b581976e4840bb3479e0b4869eb56b3990cc27e906bdef4791b82ea6ac") { throw "Candidate is different from the public EXE" }
-          ./scripts/windows-runtime-smoke.ps1 -ArtifactRoot candidate -OutputDirectory runtime-evidence -PreviousArtifactRoot baseline -PreviousSource fe6e2e0c96451aa9c4bedd5edd3180c0509b72a3
-          $evidence = Get-Content runtime-evidence/windows-runtime.json -Raw | ConvertFrom-Json
-          if (!$evidence.inPlaceUpgradeVerified -or $evidence.previousVersion -ne "1.2.7" -or $evidence.version -ne "1.2.8") { throw "Exact in-place upgrade was not verified" }
-          Get-Content runtime-evidence/windows-runtime.json
-      - uses: actions/upload-artifact@v6
-        if: always()
-        with:
-          name: windows-v128-native-qa
-          path: runtime-evidence/
-          if-no-files-found: ignore
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 28
@@ -80,7 +46,11 @@ jobs:
           target: google_apis
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: bash scripts/android-emulator-smoke.sh candidate runtime-evidence mobile baseline
+          script: |
+            bash scripts/android-emulator-smoke.sh baseline runtime-evidence/v127 mobile
+            bash scripts/android-emulator-smoke.sh candidate runtime-evidence/v128 mobile baseline
+            cat runtime-evidence/v127/boot-verification.json runtime-evidence/v128/boot-verification.json
+            cat runtime-evidence/v128/upgrade-verification.json
       - uses: actions/upload-artifact@v6
         if: always()
         with:

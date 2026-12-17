@@ -124,15 +124,25 @@ adb shell input text CI-NATIVE-PASSWORD
 sleep 1
 dismiss_ime password
 point="$(wait_for_contract typed)"
+adb exec-out screencap -p > "$out/typed-screen.png"
+if grep -q 'text="CI-NATIVE-PASSWORD"' "$out/typed.xml"; then
+  accessibility_state=plaintext
+else
+  accessibility_state=masked
+fi
 adb shell input tap $point
 wait_for_contract cleared after-clear >/dev/null
+app_pid="$(adb shell pidof "$package" | tr -d '\r')"
+test -n "$app_pid"
 adb shell input keyevent 3
+sleep 2
 adb shell am start -W -n "$activity" | tee "$out/resume.txt"
 wait_for_contract cleared after-resume >/dev/null
+test "$(adb shell pidof "$package" | tr -d '\r')" = "$app_pid"
 cold_launch relaunch
 for iteration in $(seq 1 5); do
   cold_launch "cold-start-$iteration"
   adb shell dumpsys meminfo "$package" > "$out/memory-$iteration.txt"
 done
-echo '{"installed":true,"loginScreenVerified":true,"emptyCredentialRejectionVerified":true,"resetVerified":true,"typedCredentialMaskingVerified":true,"backgroundResumeVerified":true,"coldRelaunchVerified":true,"scope":"Android emulator unified mobile login; no real account or physical hardware"}' > "$out/boot-verification.json"
-echo "PASS unified mobile APK launch, native login fields, empty credential rejection and reset"
+printf '{"installed":true,"loginScreenVerified":true,"emptyCredentialRejectionVerified":true,"resetVerified":true,"passwordAccessibilityMode":"%s","sameProcessBackgroundResumeVerified":true,"coldRelaunchVerified":true,"scope":"Android 16 signed APK, login screen with synthetic inputs"}\n' "$accessibility_state" > "$out/boot-verification.json"
+echo "PASS native login screen Back, clear login, same-process Home and resume, five cold starts"

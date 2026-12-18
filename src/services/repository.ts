@@ -1,7 +1,7 @@
 import {syncBillPhotos} from "./saleBillPhotos";
 import {checkoutAcknowledgement,requireReceiptReference} from "../utils/saleConfirmation";
 import { supabase, getCurrentProfile } from "./supabaseClient";
-import type { Database,Sale,SaleItem } from "../types";
+import type { Database,Product,Sale,SaleItem } from "../types";
 import {collectCatalogRows,stockMapFromRows} from "../utils/liveCatalogPagination";
 import {verifyCheckpoint} from "../utils/encryptedBackup";
 import { sqliteEnqueue, sqliteList, sqliteRemove, sqliteReplace,sqliteTransaction } from "./localSqlite";
@@ -401,6 +401,25 @@ const recoveryId=(profileId:string,storeId:string)=>"snapshot-recovery:"+profile
 export async function saveSnapshotRecovery(recovery:SnapshotRecovery) {
   await sqliteReplace("snapshot_recovery","store_state",recovery,recoveryId(recovery.scope.profileId,recovery.scope.storeId));
 }
+// Keep the catalog operations and their local inventory changes recoverable
+// together if the app closes before the normal cloud snapshot save.
+export async function persistBulkStock(recovery: SnapshotRecovery, products: Product[]) {
+  const { scope } = recovery;
+  await sqliteTransaction(db => {
+    const createdAt = new Date().toISOString();
+    for (const product of products) {
+      const operationId = product.id;
+      const envelope = { operationId, deviceId, scope, payload: { product, opening: true } };
+      db.run("INSERT INTO offline_queue (id,operation,entity,payload,created_at) VALUES (?,?,?,?,?)",
+        [operationId, "product", "products", JSON.stringify(envelope), createdAt]);
+    }
+    db.run("INSERT OR REPLACE INTO offline_queue (id,operation,entity,payload,created_at) VALUES (?,?,?,?,?)",
+      [recoveryId(scope.profileId, scope.storeId), "snapshot_recovery", "store_state", JSON.stringify(recovery), createdAt]);
+  });
+  emitSyncEvent(QUEUE_CHANGED);
+  emitSyncEvent(QUEUE_WAKE);
+}
+
 export async function readSnapshotRecovery(profileId:string,storeId:string):Promise<SnapshotRecovery|null> {
   const row=(await sqliteList()).find(x=>x[0]===recoveryId(profileId,storeId));
   if(!row) return null;
@@ -680,6 +699,14 @@ async function processOperation(row: any, storeId: string) {
     // Offline-queued Add/Edit Product catalog write (see
     // upsertProductCatalog) — replayed once connectivity returns.
     const product = payload.product || payload;
+    if (payload.opening === true) {
+      const { data: existing, error } = await supabase.from("products")
+        .select("id,notes,barcode").eq("store_id", storeId).eq("client_id", product.id).maybeSingle();
+      if (error) throw error;
+      // Catalog writes set notes (including empty text). Checkout can first
+      // create a minimal row with null notes and barcode that still needs prices.
+      if (existing?.id && (existing.notes != null || existing.barcode)) return { serverId: existing.id };
+    }
     const id = await upsertProductCatalog(storeId, product);
     return { serverId: id };
   }

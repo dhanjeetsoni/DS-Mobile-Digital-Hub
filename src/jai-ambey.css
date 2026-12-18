@@ -259,3 +259,20 @@
   .jam-login-medallion::before { animation:none; }
 }
 html[data-retail-motion=quiet] .jam-login-medallion::before { animation:none; }
+
+.ds-bulk-glass{width:min(700px,calc(100vw - 16px));max-height:calc(100dvh - 16px);overflow:auto;overscroll-behavior:contain}
+.ds-bulk-glass form{display:grid;gap:12px}
+.ds-bulk-glass form>button{justify-self:start}
+.jam-glass-row{min-width:0;margin:0;border:1px solid var(--line);border-radius:12px;padding:12px}
+.jam-glass-row legend{padding:0 6px;font-weight:700}
+.jam-glass-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 12px}
+.jam-glass-fields input,.jam-glass-fields select{min-width:0;width:100%}
+.jam-glass-row>button{margin-top:10px}
+.jam-glass-error{margin:0;color:var(--red);font-weight:600}
+.jam-glass-footer{position:sticky;bottom:0;z-index:1;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;background:var(--card);border-top:1px solid var(--line);padding:10px 0;font-weight:700}
+@media(max-width:600px){
+  .jam-glass-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .jam-glass-fields .field:nth-child(2){grid-column:span 2;grid-row:1}
+  .jam-glass-fields input,.jam-glass-fields select{font-size:16px}
+  .ds-bulk-glass button{min-height:44px}
+}

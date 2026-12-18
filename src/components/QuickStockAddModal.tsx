@@ -22,6 +22,7 @@ const splitModels=(value:string)=>[...new Set(value.split(/[,;\n]/).map(s=>s.tri
 interface QuickStockAddModalProps {
   isOpen:boolean;
   onOpenBillReview?:()=>void;
+  onOpenBulkGlass?:()=>void;
   onStockInward?:(product:Product)=>void;
   onClose:()=>void;
   db:Database;
@@ -31,7 +32,7 @@ interface QuickStockAddModalProps {
   toast:(msg:string,type?:"green"|"red"|"amber")=>void;
 }
 
-export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,onStockInward,db,storeId,onCreated,onSaveTemplates,toast}:QuickStockAddModalProps) {
+export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,onOpenBulkGlass,onStockInward,db,storeId,onCreated,onSaveTemplates,toast}:QuickStockAddModalProps) {
   const fileInput=useRef<HTMLInputElement>(null);
   const backInput=useRef<HTMLInputElement>(null);
   const readingFlight=useRef(false);
@@ -201,6 +202,7 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,onStockInwar
   return <div className="overlay show"><section className="modal ds-fast-stock" role="dialog" aria-modal="true" aria-label="Fast Stock Add">
     <div className="modal-head"><h3>Fast Stock Add{sessionCount>0?" · "+sessionCount+" saved":""}</h3><button type="button" aria-label="Close fast stock" onClick={onClose}>×</button></div>
     {onOpenBillReview&&<button type="button" className="btn jam-import-action" onClick={onOpenBillReview}>Import purchase bills</button>}
+    {onOpenBulkGlass && <button type="button" className="btn" onClick={onOpenBulkGlass}>Bulk glass stock</button>}
     {templates.length>0&&<label className="field">Use saved glass template
       <select aria-label="Use saved glass template" value="" disabled={reading} onChange={e=>applyTemplate(e.target.value)}>
         <option value="">Choose a template</option>

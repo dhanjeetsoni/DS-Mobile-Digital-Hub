@@ -238,6 +238,7 @@ export interface CartItem {
   warrantyMonths: number;
   requireCustomerDetails: boolean;
   selectedImeis?: string[];
+  imeiDraft?: string[];
   isMobilePhone?: boolean;
   // Phase 10: Optional product-level custom terms/quote snapshots
   customTerms?: string[];

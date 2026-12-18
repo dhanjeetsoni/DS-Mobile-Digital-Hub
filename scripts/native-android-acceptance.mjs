@@ -1,3 +1,4 @@
+import {checkoutImeiFixture,exerciseCheckoutImei} from "./fixtures/checkout-imei.mjs";
 import {checkBulkGlassStock} from "./fixtures/bulk-glass-stock.mjs";
 import {counterBillFixture, checkCounterBillStatus} from "./fixtures/counter-bill-status.mjs";
 import {chromium} from "playwright";
@@ -103,6 +104,7 @@ for(const role of ["staff","manager"]){
   const url=new URL(p.url()).origin;
   assert(/^https?:\/\/(tauri\.localhost|localhost)(:\d+)?$/.test(url),"Unexpected native origin "+url);
     const state=scopedCatalog(role);
+    const checkoutDevice=checkoutImeiFixture(state, role, shop);
     let nativeSalePosts=0;
     let stockPhotoScans=0,glassWrites=0;
     let signInCount=0,hasPin=false,disabled=false,serverStock=10,stockReadFailed=false,stockReadCount=0,lastStock=9,createdDemoStock=0,latePageReads=0;const unexpected=[],errors=[],rpcCalls=[];
@@ -116,6 +118,8 @@ for(const role of ["staff","manager"]){
      const headers={"access-control-allow-origin":"*","access-control-allow-headers":"*","access-control-allow-methods":"GET,POST,PATCH,DELETE,OPTIONS","content-type":"application/json"};
      const json=(data,status=200)=>route.fulfill({status,headers,body:JSON.stringify(data)});
      if(req.method()==="OPTIONS")return route.fulfill({status:204,headers});
+     const checkoutResponse=checkoutDevice.route(u, req, json);
+     if(checkoutResponse)return checkoutResponse;
      if(u.pathname==="/auth/v1/token"){
       signInCount++;
       const b=req.postDataJSON();
@@ -452,6 +456,33 @@ for(const role of ["staff","manager"]){
       }
       await p.screenshot({path:"visual-review/platforms/"+platform+"-manager.png",animations:"disabled"});
      }
+     if(role==="staff"){
+      await p.getByRole("navigation",{name:"Primary navigation"}).getByRole("button",{name:"Sell",exact:true}).click();
+     }else{
+      await p.getByRole("button",{name:"Open global tool search"}).click();
+      await p.getByRole("textbox",{name:"Find a tool"}).fill("sell");
+      await p.locator('[data-command-key="sell"]').click();
+     }
+     await p.locator('#page[data-current-page="sell"]').waitFor();
+     const waitForKeyboardClose=async()=>{
+      for(let attempt=0;attempt<12&&keyboardShown();attempt++)await new Promise(resolve=>setTimeout(resolve,200));
+     };
+     await exerciseCheckoutImei(p, role, checkoutDevice, {
+      reload:true,checkLayout:()=>checkMobileLayout(p,role+"-checkout-imei-photo",true),
+      waitForKeyboardClose,
+      unlockAfterReload:async input=>{
+       const unlock=p.getByRole("button",{name:"Unlock",exact:true});
+       await input.or(unlock).first().waitFor();
+       if(await unlock.isVisible()){
+        const pin=p.locator(".gate-pass-input");
+        await pin.fill("5826");
+        await pin.blur();
+        await waitForKeyboardClose();
+        await unlock.click();
+       }
+      },
+     });
+     results.push({platform,role,feature:"phone IMEI reservation and private bill photo through checkout",status:"functional"});
      writeFileSync("visual-review/platforms/"+role+"-memory.txt",adb("shell","dumpsys","meminfo",packageName));
      assert.equal(adb("shell","pidof",packageName).split(/\s+/)[0],launchPid,"App process restarted during "+role);
      assert.deepEqual(errors,[],"Uncaught errors for "+platform+"/"+role);

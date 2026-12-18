@@ -74,11 +74,20 @@ export function createBulkGlassQueueFixture() {
         writes.set(model.name, id);
         return json(id);
       }
+      if (pathname === "/rest/v1/rpc/upsert_customer" && role === "manager") {
+        const body = request.postDataJSON();
+        if (body.p_name === "QA test customer" && body.p_phone === "9000000000") {
+          return json("14444444-4444-4444-8444-111111111132");
+        }
+      }
       if (pathname !== "/rest/v1/sync_queue" || role !== "manager") return;
       if (request.method() === "POST") {
         const body = request.postDataJSON();
-        if (body.operation !== "product" || !body.payload.opening) return;
-        assert.equal(body.operation_id, body.payload.product.id);
+        if (body.operation === "product" && body.payload.opening) {
+          assert.equal(body.operation_id, body.payload.product.id);
+        } else if (body.operation !== "customer" || body.payload.customer?.name !== "QA test customer") {
+          return;
+        }
         if (!queue.has(body.operation_id)) queue.set(body.operation_id, {...body,id:body.operation_id});
         return json(null, 201);
       }

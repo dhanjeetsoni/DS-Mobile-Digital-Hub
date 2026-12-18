@@ -756,6 +756,12 @@ try{
       await p.getByRole("textbox",{name:"Find a tool"}).fill("products");
       await p.locator('[data-command-key="products"]').click();
       await p.locator('#page[data-current-page="products"]').waitFor();
+      await checkBulkGlassStock(p, mobile ? () => checkMobileLayout(p, "bulk-glass-stock", true) : undefined);
+      for (let attempt = 0; attempt < 80 && bulkGlass.writes.size < 2; attempt++) {
+       await new Promise(resolve => setTimeout(resolve, 250));
+      }
+      assert.equal(bulkGlass.writes.size, 2, "Bulk glass catalog writes did not complete");
+      results.push({platform,role,feature:"bulk tempered and curved glass with unit prices and scoped catalog sync",status:"functional"});
       await p.getByRole("button",{name:/Add New Item/}).click();
       const editor=p.locator(".ds-product-editor");
       await editor.getByRole("button",{name:"Scan box barcode",exact:true}).click();
@@ -1011,15 +1017,6 @@ try{
       assert.equal(manualApprovalCount,1);
       assert.deepEqual(manualAiRequests,[]);
       results.push({platform,role,feature:"complete a manual Fast Stock draft without photos or an AI request",status:"functional"});
-      await p.getByRole("button",{name:"Open global tool search"}).click();
-      await p.getByRole("textbox",{name:"Find a tool"}).fill("products");
-      await p.locator('[data-command-key="products"]').click();
-      await checkBulkGlassStock(p, mobile ? () => checkMobileLayout(p, "bulk-glass-stock", true) : undefined);
-      for (let attempt = 0; attempt < 40 && bulkGlass.writes.size < 2; attempt++) {
-       await new Promise(resolve => setTimeout(resolve, 250));
-      }
-      assert.equal(bulkGlass.writes.size, 2);
-      results.push({platform,role,feature:"bulk tempered and curved glass with unit prices and scoped catalog sync",status:"functional"});
       // Actual production-variant UI navigation, not a desktop build
       // merely resized to phone width. Mock data only, no live writes.
       for(const key of modules){

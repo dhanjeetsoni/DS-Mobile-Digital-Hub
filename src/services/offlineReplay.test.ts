@@ -51,10 +51,10 @@ describe("offline replay conditional ownership",()=>{
     p_payment_method:"Split Payment",p_split_payments:parts,p_due_amount:10,p_amount_paid:40
   })]);
  });
- it("replays a product split sale with the same line that was submitted before acknowledgement was lost",async()=>{
+ it.each([false,true])("replays the same product split sale after acknowledgement was lost with optional IMEI %s",async(omitImei)=>{
   const {submitSale,resolveCheckoutLine,flushOfflineQueue}=await import("./repository");
-  const product={productId:"product-local",sku:"QA-01",brand:"QA",category:"Accessories",name:"Test charger",
-   qty:1,price:50,warrantyEnabled:false,warrantyMonths:0,purchasePrice:25,stockAtSale:1};
+  const product={productId:"product-local",sku:"QA-01",brand:"QA",category:omitImei?"New Mobile":"Accessories",name:omitImei?"Test phone":"Test charger",
+   qty:1,price:50,warrantyEnabled:false,warrantyMonths:0,purchasePrice:25,stockAtSale:1,...(omitImei?{imeiOmitted:true}:{})};
   const parts={cash:10.25,upi:20.05,card:9.70,credit:10};
   Object.assign(row.payload.sale,{amountPaid:40,dueAmount:10,splitPayments:parts,payment:"Split Payment (Multi-Mode)",items:[product]});
   await submitSale({p_store_id:"shop",p_invoice_no:"CI-1",p_customer_name:null,p_customer_phone:null,
@@ -66,6 +66,7 @@ describe("offline replay conditional ownership",()=>{
   expect(calls).toHaveLength(2);
   expect(calls[0]).toEqual(calls[1]);
   expect(calls[1][1].p_items[0]).toMatchObject({selected_imeis:[],warranty_enabled:false,warranty_months:0});
+  expect(calls[1][1].p_items[0].imei_omitted).toBe(omitImei?true:undefined);
  });
  it("retains pending records when account changes",async()=>{account="other";const {flushOfflineQueue}=await import("./repository");await expect(flushOfflineQueue()).rejects.toThrow("SYNC_ACCOUNT_CHANGED");expect(m.rpc).not.toHaveBeenCalled();expect(updates).toHaveLength(0);});
 });

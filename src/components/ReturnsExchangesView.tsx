@@ -3,7 +3,7 @@ import React, { useState, useEffect } from "react";
 import { RotateCcw, Search, CheckCircle2, ArrowRight, Printer, AlertTriangle, RefreshCw, ShieldCheck, Clock } from "lucide-react";
 import { Database, Sale, ReturnRecord, ExchangeRecord, ReturnItem, ReturnDisposition, WarrantyClaim, Product } from "../types";
 import { inr } from "../utils/indianCurrency";
-import {returnSelectionIssue,markVerifiedReturnedDevice} from "../utils/returnIntegrity";
+import {returnSelectionIssue,markVerifiedReturnedDevice,needsReturnedDeviceImei} from "../utils/returnIntegrity";
 import { todayStr, nowTimeStr, uid, addStockBatch, consumeFIFO } from "../utils/fifoEngine";
 import { supabase, isCloudConfigured } from "../services/supabaseClient";
 import { queueOfflineOperation, resolveTransactionRefs } from "../services/repository";
@@ -256,7 +256,7 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
       if(!qty)continue;
       const item=foundSale.items.find(x=>x.productId===productId);
       const product=db.products.find(x=>x.id===productId);
-      if(product?.isMobilePhone||item?.selectedImeis?.length){
+      if(needsReturnedDeviceImei(product,item)){
         if(isStaff||!storeId||!isCloudConfigured||!navigator.onLine){toast("Serialized device return requires connected owner and physical IMEI verification.","red");return;}
         if(qty!==1){toast("Return one serialized device per product at a time.","red");return;}
         const imei=window.prompt("Enter the 15-digit primary IMEI from the physically inspected returned phone.");

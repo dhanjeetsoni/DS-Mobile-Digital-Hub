@@ -15,7 +15,7 @@ export function restoreCancelledSaleStock(db:Database,sale:Sale,date:string):voi
   const qty=lots.reduce((sum,b)=>sum+b.qty,0);
   if(lots.some(b=>!Number.isFinite(b.qty)||b.qty<=0||!Number.isFinite(b.purchasePrice)||b.purchasePrice<0)||round2(qty)!==round2(item.qty)||!Number.isFinite(item.cost)||round2(fifoCostTotal(lots.map(b=>({batchId:null,...b}))))!==round2(item.cost))throw Error("Original FIFO cost cannot be reconciled. Review invoice before cancelling.");
   const identifiers=item.selectedImeis||[];
-  if((product.isMobilePhone||identifiers.length>0)&&identifiers.length!==item.qty)throw Error("Original device identifiers are incomplete.");
+  if(((product.isMobilePhone && item.imeiOmitted !== true)||identifiers.length>0)&&identifiers.length!==item.qty)throw Error("Original device identifiers are incomplete.");
   const units:IMEIUnit[]=[];
   for(const imei of identifiers){
    if(seen.has(imei))throw Error("Duplicate device identifier on invoice.");

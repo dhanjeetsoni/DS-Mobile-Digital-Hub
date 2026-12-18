@@ -1,22 +1,28 @@
 import assert from "node:assert/strict";
 
-const phone = {id:"qa-imei-phone",name:"QA Nokia Classic",brand:"QA",category:"New Mobile",sku:"QA-IMEI-PHONE",
-  stock:1,minStock:0,sellingPrice:1450,units:[],photo:"",compatibleModels:[],warrantyEnabled:false,
+const testPhoto = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZoAAAAASUVORK5CYII=";
+const phone = {id:"qa-imei-phone",name:"QA Nokia Classic",brand:"QA Nokia",category:"New Mobile",sku:"QA-IMEI-PHONE",
+  stock:1,minStock:0,sellingPrice:1450,units:[],photo:testPhoto,compatibleModels:[],warrantyEnabled:false,
   warrantyMonths:0,requireCustomerDetails:false,pendingCost:false};
 const productId = "74444444-4444-4444-8444-111111111100";
 const saleId = "74444444-4444-4444-8444-111111111101";
 const receipt = "QA-IMEI-0001";
 const imei = "490154203237518";
 
-export function checkoutImeiFixture(state, role, shop) {
+export function checkoutImeiFixture(state, role, shop, { optional = false } = {}) {
   state.products.push({...phone,...(role==="staff"?{}:{purchasePrice:900})});
   state.stockBatches.push({id:"qa-imei-lot",productId:phone.id,qty:1,remainingQty:1,
     ...(role==="staff"?{}:{purchasePrice:900}),date:"2026-01-01",createdAt:"2026-01-01"});
+  const glass = {...phone,id:"qa-imei-glass",name:"QA Edge Guard",brand:"QA Glass",category:"Tempered Glass",sku:"QA-IMEI-GLASS",compatibleModels:[phone.name]};
+  state.products.push({...glass,...(role==="staff"?{}:{purchasePrice:50})});
+  state.stockBatches.push({id:"qa-glass-lot",productId:glass.id,qty:1,remainingQty:1,
+    ...(role==="staff"?{}:{purchasePrice:50}),date:"2026-01-01",createdAt:"2026-01-01"});
   let active=false, version=1, canonical=role==="staff", operation="", posts=0, uploads=0;
   const aiRequests=[];
   const files=new Map();
   let latest=state;
   return {
+    optional,
     start() { active=true; },
     assertFinished() { assert.equal(posts,1); assert.equal(uploads,1); assert.deepEqual(aiRequests,[], "Bill attachments do not call an AI service"); },
     route(url, request, json) {
@@ -39,7 +45,7 @@ export function checkoutImeiFixture(state, role, shop) {
         }
         if(posts){
           assert.equal(product.stock,0);
-          if(role==="manager")assert.equal(product.units.find(unit=>unit.imei1===imei).status,"Sold");
+          if(role==="manager" && !optional)assert.equal(product.units.find(unit=>unit.imei1===imei).status,"Sold");
         }
         latest=body.p_state;
         return json(++version);
@@ -52,9 +58,15 @@ export function checkoutImeiFixture(state, role, shop) {
       if(pathname==="/rest/v1/rpc/atomic_complete_sale_v2"){
         const body=request.postDataJSON();
         if(body.p_items.length!==1||body.p_items[0].product_id!==productId)return;
-        if(!canonical||body.p_items[0].selected_imeis[0]!==imei)
-          return json({code:"P0001",message:"IMEI reservation: device not available in synchronized inventory"},400);
-        assert.deepEqual(body.p_items[0].selected_imeis,[imei]);
+        if (optional) {
+          assert.equal(body.p_items[0].imei_omitted, true);
+          assert.deepEqual(body.p_items[0].selected_imeis, []);
+        } else {
+          if (!canonical || body.p_items[0].selected_imeis[0] !== imei)
+            return json({code:"P0001",message:"IMEI reservation: device not available in synchronized inventory"},400);
+          assert.deepEqual(body.p_items[0].selected_imeis,[imei]);
+          assert.equal(body.p_items[0].imei_omitted, undefined);
+        }
         assert.equal(body.p_items[0].quantity,1);
         assert.equal(body.p_amount_paid,1450);
         assert.equal(body.p_store_id,shop);
@@ -87,8 +99,22 @@ export function checkoutImeiFixture(state, role, shop) {
 export async function exerciseCheckoutImei(page, role, fixture, { reload = false, checkLayout, waitForKeyboardClose, unlockAfterReload } = {}) {
   fixture.start();
   const search=page.getByRole("textbox",{name:"Search products to sell",exact:true});
+  await search.fill(phone.name);
+  const results=page.locator(".seller-search-results .seller-product");
+  const card=results.filter({has:page.getByText(phone.name,{exact:true}).and(page.locator(".product-card-name"))});
+  const related=results.filter({hasText:"QA Edge Guard"});
+  await related.waitFor();
+  const thumb=card.getByRole("img",{name:phone.name,exact:true});
+  await thumb.waitFor();
+  const thumbnail=await thumb.evaluate(async image=>{
+    await image.decode();
+    return { loaded: image.naturalWidth > 0, width: image.clientWidth };
+  });
+  assert(thumbnail.loaded && thumbnail.width > 0 && thumbnail.width <= 56,
+    "POS search renders the saved product photo as a thumbnail: "+JSON.stringify(thumbnail));
+  await search.fill(phone.brand);
+  await card.waitFor();
   await search.fill(phone.sku);
-  const card=page.locator(".seller-product").filter({hasText:phone.name});
   const add=card.getByRole("button",{name:"Add to Bill",exact:true});
   await add.waitFor();
   await search.blur();
@@ -103,8 +129,11 @@ export async function exerciseCheckoutImei(page, role, fixture, { reload = false
   await customer.fill("QA device checkout");
   await customer.blur();
   await waitForKeyboardClose?.();
+  await input.fill("123");
+  await input.blur();
+  await waitForKeyboardClose?.();
   await submit.click();
-  await page.getByText(/enter the 15-digit IMEI 1/).waitFor();
+  await page.getByText(/enter one 15-digit IMEI 1/).waitFor();
 
   const photo=await page.evaluate(()=>{
     const canvas=document.createElement("canvas");canvas.width=320;canvas.height=210;
@@ -120,19 +149,19 @@ export async function exerciseCheckoutImei(page, role, fixture, { reload = false
   await preview.waitFor();
   const prefix=await preview.evaluate(async image => [...new Uint8Array(await (await fetch(image.src)).arrayBuffer()).slice(0,3)]);
   assert.deepEqual(prefix,[255,216,255]);
-  await input.fill(imei);
-  if(reload){
+  await input.fill(fixture.optional ? "" : imei);
+  if(reload && !fixture.optional){
     await page.reload({waitUntil:"domcontentloaded"});
     await unlockAfterReload?.(input);
     await input.waitFor();
     await page.getByAltText("New bill photo 1",{exact:true}).waitFor();
     assert.equal(await input.inputValue(),imei);
   }
-  if(role==="manager"){
+  if(!fixture.optional && role==="manager"){
     await submit.click();
     await page.getByText(/confirm the link to existing stock/).waitFor();
     await page.getByRole("checkbox",{name:/I verified the IMEI/}).check();
-  }else{
+  }else if(!fixture.optional){
     assert.equal(await page.getByRole("checkbox",{name:/I verified the IMEI/}).count(),0);
     await input.fill("356938035643809");
     await submit.click();

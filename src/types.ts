@@ -276,6 +276,7 @@ export interface SaleItem {
   warrantyEnd?: string | null;
   returnedQty?: number;
   selectedImeis?: string[];
+  imeiOmitted?: boolean;
   // Step 5.1 / 5.2 — see the matching comment on CartItem; these are just
   // the permanent, post-sale copies of the same snapshot fields.
   mrp?: number | null;

@@ -14,13 +14,14 @@ interface ProductThumbProps {
   name?: string;
   size?: number;
   fullSize?: boolean;
+  zoom?: boolean;
 }
 
 // Small Flipkart-style rounded product thumbnail. Falls back to a neutral
 // placeholder icon when a product has no photo yet (older items added
 // before this feature existed). Click to view full-size (or a gallery, when
 // more than one photo was provided for this product).
-export const ProductThumb: React.FC<ProductThumbProps> = React.memo(({ photo, photos, name, size = 44, fullSize=false }) => {
+export const ProductThumb: React.FC<ProductThumbProps> = React.memo(({ photo, photos, name, size = 44, fullSize=false, zoom=true }) => {
   const [open, setOpen] = useState(false);
   const [index, setIndex] = useState(0);
 
@@ -31,6 +32,7 @@ export const ProductThumb: React.FC<ProductThumbProps> = React.memo(({ photo, ph
   useEffect(()=>setBroken(false),[first]);
   useEffect(()=>{if(!open)return;const key=(e:KeyboardEvent)=>{if(e.key==="Escape")setOpen(false);if(e.key==="ArrowLeft"&&gallery.length>1)setIndex(i=>(i-1+gallery.length)%gallery.length);if(e.key==="ArrowRight"&&gallery.length>1)setIndex(i=>(i+1)%gallery.length);};window.addEventListener("keydown",key);return()=>window.removeEventListener("keydown",key);},[open,gallery.length]);
 
+  const canZoom = zoom && !!first && !broken;
   const boxStyle: React.CSSProperties = {
     width: fullSize?"100%":size,
     height: fullSize?"100%":size,
@@ -43,14 +45,14 @@ export const ProductThumb: React.FC<ProductThumbProps> = React.memo(({ photo, ph
     justifyContent: "center",
     flexShrink: 0,
     position: "relative",
-    cursor: first&&!broken ? "zoom-in" : "default",
+    cursor: canZoom ? "zoom-in" : "default",
   };
 
   return (
     <>
-      <div style={boxStyle} role={first&&!broken?"button":undefined} tabIndex={first&&!broken?0:undefined} aria-label={first&&!broken?`View photos of ${name||"product"}`:undefined} onKeyDown={e=>{if(first&&!broken&&(e.key==="Enter"||e.key===" ")){e.preventDefault();setIndex(0);setOpen(true);}}} onClick={() => first&&!broken && (setIndex(0), setOpen(true))} title={name || "Product photo"}>
+      <div style={boxStyle} role={canZoom?"button":undefined} tabIndex={canZoom?0:undefined} aria-label={canZoom?`View photos of ${name||"product"}`:undefined} onKeyDown={e=>{if(canZoom&&(e.key==="Enter"||e.key===" ")){e.preventDefault();setIndex(0);setOpen(true);}}} onClick={() => canZoom && (setIndex(0), setOpen(true))} title={name || "Product photo"}>
         {first&&!broken ? (
-          <img src={first} alt={name || "Product"} loading="lazy" decoding="async" onError={()=>setBroken(true)} style={{ width: "100%", height: "100%", objectFit: fullSize?"contain":"cover" }} />
+          <img src={first} alt={zoom ? name || "Product" : ""} loading="lazy" decoding="async" onError={()=>setBroken(true)} style={{ width: "100%", height: "100%", objectFit: fullSize?"contain":"cover" }} />
         ) : (
           <ImageOff size={fullSize?40:Math.round(size * 0.4)} style={{ opacity: 0.35 }} />
         )}

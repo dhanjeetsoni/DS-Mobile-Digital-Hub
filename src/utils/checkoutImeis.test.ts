@@ -15,12 +15,21 @@ function fixture(units: IMEIUnit[] = [], stock = 1) {
 }
 
 describe("phone checkout", () => {
-  it("requires a 15-digit entry and separate confirmation for a new legacy stock link", () => {
+  it("validates a provided IMEI and confirms a new legacy stock link", () => {
     const db = fixture();
-    expect(() => prepareCheckoutImeis(db, [item], owner)).toThrow(/15-digit IMEI/);
+    expect(() => prepareCheckoutImeis(db, [{ ...item, imeiDraft: ["123"] }], owner)).toThrow(/15-digit IMEI/);
     expect(() => prepareCheckoutImeis(db, [{ ...item, imeiDraft: [sampleImei] }], { ...owner, linkNew: false })).toThrow(/confirm/);
     expect(() => prepareCheckoutImeis(db, [{ ...item, imeiDraft: ["490154203237519"] }], owner)).toThrow(/Check the digits/);
     expect(db.products[0].units).toEqual([]);
+  });
+  it("posts a blank IMEI as a quantity-only line for owner or staff without assigning registered stock", () => {
+    const db = fixture([unit], 2);
+    for (const isOwner of [true, false]) {
+      const result = prepareCheckoutImeis(db, [{ ...item, qty: 2, imeiDraft: ["", " "] }], { ...owner, owner: isOwner });
+      expect(result.items[0]).toMatchObject({ selectedImeis: [], imeiOmitted: true, qty: 2 });
+      expect(result.updated).toBe(db);
+      expect(needsCheckoutImeiSync(db, result.items)).toBe(false);
+    }
   });
   it("links to a unit already counted without changing stock, prices or FIFO", () => {
     const db = fixture();

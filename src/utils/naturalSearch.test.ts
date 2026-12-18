@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { naturalMatch, expandSearchTerms,createNaturalMatcher } from "./naturalSearch";
 import { boundedPage } from "./boundedPage";
-import {preferExactCatalogMatches} from "./catalogIdentitySearch";
+import {rankCatalogSearchMatches} from "./catalogIdentitySearch";
 
 describe("naturalSearch & typo-tolerant matching (Phase 8)", () => {
   it("matches exact substrings", () => {
@@ -55,7 +55,7 @@ it("finds exact items and keeps rendered pages bounded in a 100,000-record synth
  const match=createNaturalMatcher("catalog item 099999");
  const found=rows.filter(p=>match(p.name));
  expect(found).toEqual([rows[99999]]);
- expect(preferExactCatalogMatches(rows,"SKU-99999")).toEqual([rows[99999]]);
+ expect(rankCatalogSearchMatches(rows,"SKU-99999")[0]).toBe(rows[99999]);
  const last=boundedPage(rows,100000,60);
  expect(last.rows.length).toBeLessThanOrEqual(60);
  expect(last.rows.at(-1)).toBe(rows[99999]);

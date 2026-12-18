@@ -5,7 +5,7 @@ import {exceedsKhataLimit,openKhataInvoices} from "./utils/khataAllocation";
 import {BillRegister} from "./components/BillRegister";
 import {useCheckoutBillPhotos} from "./hooks/useCheckoutBillPhotos";
 import {CheckoutImeiFields} from "./components/CheckoutImeiFields";
-import {hasCheckoutImei, needsCheckoutImeiSync, prepareCheckoutImeis, requiresPhoneImei} from "./utils/checkoutImeis";
+import {hasCheckoutImei, needsCheckoutImeiSync, prepareCheckoutImeis, isPhoneProduct, type CheckoutCartLine} from "./utils/checkoutImeis";
 import {BillPhotoPicker,SaleBillPhotos} from "./components/BillPhotos";
 import {discardStagedBillPhotos,readPendingBillPhotos,stageBillPhotos,wakeBillPhotos} from "./services/saleBillPhotos";
 import {estimateToCart} from "./utils/estimateToCart";
@@ -27,7 +27,6 @@ import {
 } from "./types";
 import { inr, round2, numberToWordsIndian, computeSaleTotals, computeDiscountPercent } from "./utils/indianCurrency";
 import { uid, todayStr, nowTimeStr, genSku, backfillMissingSkus, addStockBatch, consumeFIFO, consumeFifoStock, fifoCostTotal, getAvailableStock } from "./utils/fifoEngine";
-import { createNaturalMatcher } from "./utils/naturalSearch";
 import { recentCounterProducts } from "./utils/quickCounter";
 import {favoriteRows} from "./utils/scopedFavorites";
 import {useScopedFavorites} from "./hooks/useScopedFavorites";
@@ -36,7 +35,7 @@ import {appendRepairStatus,REPAIR_STAGES,REPAIR_PAYMENT_METHODS,repairMoneyValid
 import {shiftCalendarMonths} from "./utils/businessPeriod";
 import {applyRepaymentDraft,type RepaymentInput,type RepaymentResult} from "./utils/repaymentDraft";
 import {supplierPaymentIssue,supplierBalanceAfterPayment} from "./utils/supplierPaymentGuard";
-import {preferExactCatalogMatches} from "./utils/catalogIdentitySearch";
+import {catalogProductModels,createCatalogProductMatcher,rankCatalogSearchMatches} from "./utils/catalogIdentitySearch";
 import { Sidebar, PRIMARY_NAV_ITEMS, SECONDARY_NAV_ITEMS } from "./components/Sidebar";
 import { RetailCommandBar, RetailQuickRail } from "./components/RetailCommandBar";
 import {findWorkspaceRecords,type RecordHit} from "./utils/workspaceSearch";
@@ -967,7 +966,7 @@ export default function App() {
       const items = catalogProducts
         .filter((p) => stockOf(p) > 0)
         .slice(0, 400)
-        .map((p) => ({ id: p.id, name: p.name, brand: p.brand, category: p.category, compatibleModels: p.compatibleModels }));
+        .map((p) => ({ id: p.id, name: p.name, brand: p.brand, category: p.category, compatibleModels: catalogProductModels(p) }));
       void findAiSearchMatches(query, items).then((ids) => {
         if (!cancelled) setAiSearchResult({query,scope:aiScope,ids});
       }).catch(()=>{if(!cancelled)setAiSearchResult(null);});
@@ -2163,8 +2162,7 @@ export default function App() {
         showToast("Not enough stock available!", "red");
         return;
       }
-      const updatedImeis=allocateCartImeis(product,cart,existing.qty+1,existing.selectedImeis||[],explicitImei,existingIdx)
-        ?? (requiresPhoneImei(product) && !explicitImei ? [] : null);
+      const updatedImeis=allocateCartImeis(product,cart,existing.qty+1,existing.selectedImeis||[],explicitImei,existingIdx);
       if(!updatedImeis){showToast("No distinct available IMEI for this quantity or repeated scan.","red");return;}
       const newCart = [...cart];
       newCart[existingIdx] = {
@@ -2176,8 +2174,7 @@ export default function App() {
       setCart(newCart);
     } else {
       // Find an available IMEI if mobile phone
-      const availableImeis=allocateCartImeis(product,cart,1,[],explicitImei)
-        ?? (requiresPhoneImei(product) && !explicitImei ? [] : null);
+      const availableImeis=allocateCartImeis(product,cart,1,[],explicitImei);
       if(!availableImeis){showToast("No available unreserved device IMEI.","red");return;}
 
       setCart([
@@ -2223,7 +2220,7 @@ export default function App() {
       showToast("Yeh product pehle se hi gift ke roop mein add hai.", "amber");
       return;
     }
-    const availableImeis=allocateCartImeis(product,cart,1) ?? (requiresPhoneImei(product) ? [] : null);
+    const availableImeis=allocateCartImeis(product,cart,1);
     if(!availableImeis){showToast("No available unreserved gift IMEI.","red");return;}
     setCart([
       ...cart,
@@ -2265,7 +2262,7 @@ export default function App() {
         return;
       }
       if(stockOf(product)<=cartStockQuantity(cart,product.id)){showToast("Not enough combined stock.","red");return;}
-      const availableImeis=allocateCartImeis(product,cart,1) ?? (requiresPhoneImei(product) ? [] : null);
+      const availableImeis=allocateCartImeis(product,cart,1);
       if(!availableImeis){showToast("No available unreserved device IMEI.","red");return;}
       setCart([
         ...cart,
@@ -2327,7 +2324,7 @@ export default function App() {
       return;
     }
     const newCart = [...cart];
-    const imeis=prod?allocateCartImeis(prod,cart,newQty,item.selectedImeis||[],undefined,idx) ?? (requiresPhoneImei(prod) ? [] : null):[];
+    const imeis=prod?allocateCartImeis(prod,cart,newQty,item.selectedImeis||[],undefined,idx):[];
     if(!imeis){showToast("No distinct available device IMEI.","red");return;}
     newCart[idx] = { ...item, qty: newQty, selectedImeis: imeis, imeiDraft: item.imeiDraft?.slice(0,newQty) };
     setCart(newCart);
@@ -2431,7 +2428,7 @@ export default function App() {
     }
     checkoutInFlight.current=true;setCheckoutBusy(true);
     try {
-    if(!cartIdentifiersValid(cart)||cart.some(i=>!validMoney(i.price)||!Number.isSafeInteger(i.qty)||i.qty<=0)){showToast("Invalid quantity, price or duplicate device identifier.","red");return;}
+    if(cart.some(i=>!validMoney(i.price)||!Number.isSafeInteger(i.qty)||i.qty<=0)){showToast("Invalid quantity or price.","red");return;}
     const subtotal = cart.reduce((a, i) => a + i.price * i.qty, 0);
     if(!Number.isFinite(subtotal)||!Number.isFinite(cartDiscount)||cartDiscount<0||cartDiscount>subtotal){showToast("Invalid bill amount or discount.","red");return;}
     const { taxAmount, total } = computeSaleTotals(subtotal, cartDiscount, db.settings.gstEnabled, db.settings.gstPercent);
@@ -2443,9 +2440,10 @@ export default function App() {
       }
     }
     const checkoutScope=cloudBaseRef.current;
-    let saleCart: CartItem[];
+    let saleCart: CheckoutCartLine[];
     try {
       saleCart = await resolveCheckoutImeis();
+      if (!cartIdentifiersValid(saleCart)) throw Error("Check the quantity and device identifiers in the bill.");
     } catch (error) {
       const message = (error as { message?: string })?.message;
       showToast(message || "Could not verify the phone IMEI. Check stock and retry.", "red");
@@ -2645,6 +2643,7 @@ export default function App() {
         warrantyStart,
         warrantyEnd,
         selectedImeis: item.selectedImeis,
+        ...(item.imeiOmitted ? { imeiOmitted: true } : {}),
         mrp: item.mrp ?? null,
         isGift: item.isGift || false,
         isService: item.isService === true,
@@ -3894,46 +3893,12 @@ export default function App() {
           { id: "Cyber & Xerox", label: "🖨️ Cyber/Xerox" },
         ];
 
-        const matchesSell=createNaturalMatcher(sellSearchQuery);
-        const aiIds=new Set(aiSearchMatchIds);
-        const matchesProduct=(p:Product)=>matchesSell([p.name,p.brand,p.category,...(p.compatibleModels||[])].filter(Boolean).join(" "));
-        const candidateProds = catalogProducts.filter((p) => {
+        const searchQuery = sellSearchQuery.trim();
+        const matchesProduct = createCatalogProductMatcher(searchQuery);
+        const aiIds = new Set(aiSearchMatchIds);
+        const candidateProds = catalogProducts.filter(p => {
+          if (searchQuery) return matchesProduct(p) || aiIds.has(p.id);
           if (stockOf(p) <= 0) return false;
-          // Phase 8: "search currently only searches within whatever
-          // category tab you're already in" -- the category filter used to
-          // run FIRST and exclude a product before the search match below
-          // was even checked, so searching for something outside the
-          // active tab returned nothing at all. Now the category tab only
-          // narrows results when the search box is empty; typing a query
-          // searches across every category, like Amazon/Flipkart.
-          if (sellSearchQuery) {
-            const q = sellSearchQuery.toLowerCase();
-            // Phase 8: AI-powered search runs alongside this instant
-            // keyword match, not instead of it -- aiSearchMatchIds (from
-            // the debounced effect above) is UNIONED in here, catching
-            // things plain substring matching can't (a phone model number
-            // that only appears in a glass's compatibleModels list, a
-            // misspelling, different wording). If the AI call is still in
-            // flight, slow, or fails, this union just adds nothing and the
-            // instant keyword results stand alone exactly as before.
-            return (
-              matchesProduct(p) ||
-              // Phase 8 fix (2026-09-09): a tempered glass/cover's own
-              // name is usually generic ("Edge to Edge Curved Glass",
-              // brand "Super X") — the actual phone models it fits live
-              // only in compatibleModels, which this search never
-              // checked before. Searching a model number like "Realme 7"
-              // would silently miss every glass/cover tagged for it
-              // unless the model happened to also be in the product's
-              // name. This was the single most-used search box in the
-              // whole app (Sell/POS), so this was the highest-value place
-              // to fix it — ModelSearchView already did this correctly.
-              (p.sku || "").toLowerCase().includes(q) ||
-              (p.barcode || "").toLowerCase().includes(q) ||
-              (p.units || []).some((u) => (u.imei1||"").includes(q)||(u.imei2||"").includes(q)) ||
-              aiIds.has(p.id)
-            );
-          }
           if (sellCategoryFilter !== "ALL") {
             if (sellCategoryFilter === "Cyber & Xerox") {
               if (p.category !== "Cyber & Xerox" && p.category !== "Services") return false;
@@ -3944,13 +3909,13 @@ export default function App() {
           return true;
         });
 
-        const filteredProds=preferExactCatalogMatches<Product>(candidateProds,sellSearchQuery);
+        const filteredProds=rankCatalogSearchMatches<Product>(candidateProds, searchQuery);
         const sellSlice=boundedPage<Product>(filteredProds,sellPage,60);
         const recent=!sellSearchQuery&&sellCategoryFilter==="ALL"?recentCounterProducts<Product>(visibleSales,catalogProducts.filter(p=>stockOf(p)>0),6):[];
         const favorites=!sellSearchQuery&&sellCategoryFilter==="ALL"?favoriteRows<Product>(posFavorites.ids,candidateProds,8):[];
         return (
           <>
-          <div className="jam-pos-bar"><div><strong>Quick Billing</strong><span>{filteredProds.length} available · {cart.reduce((n,i)=>n+i.qty,0)} in cart</span></div><div className="jam-pos-actions"><button className="btn sm" onClick={()=>setIsCameraScannerOpen(true)}><Camera size={15}/> Scan</button><button className="btn sm" onClick={()=>setIsQuickServiceOpen(true)}>+ Service</button><button className="btn primary sm" onClick={()=>document.getElementById("pos-cart-section")?.scrollIntoView({block:"start",behavior:"smooth"})}>View bill</button></div></div>
+          <div className="jam-pos-bar"><div><strong>Quick Billing</strong><span>{filteredProds.length} {searchQuery ? "matches" : "available"} · {cart.reduce((n,i)=>n+i.qty,0)} in cart</span></div><div className="jam-pos-actions"><button className="btn sm" onClick={()=>setIsCameraScannerOpen(true)}><Camera size={15}/> Scan</button><button className="btn sm" onClick={()=>setIsQuickServiceOpen(true)}>+ Service</button><button className="btn primary sm" onClick={()=>document.getElementById("pos-cart-section")?.scrollIntoView({block:"start",behavior:"smooth"})}>View bill</button></div></div>
           <div className="grid cols-2 seller-marketplace" style={{ alignItems: "flex-start", gap: "16px" }}>
             {/* Catalog Selection */}
             <div className="section seller-catalog">
@@ -3970,7 +3935,7 @@ export default function App() {
                   // so the highlighted tab never contradicts what's on
                   // screen. The real sellCategoryFilter is left untouched,
                   // so clearing the search restores the previous tab.
-                  const displayedFilter = sellSearchQuery ? "ALL" : sellCategoryFilter;
+                  const displayedFilter = searchQuery ? "ALL" : sellCategoryFilter;
                   return (
                   <button
                     key={cat.id}
@@ -4007,35 +3972,27 @@ export default function App() {
               {favorites.length>0&&<div className="ds-recent-products" aria-label="Favorite products"><strong>Favorites</strong>{favorites.map(p=><button key={p.id} type="button" className="btn sm" onClick={()=>addToCart(p)}>{p.name} · {inr(p.sellingPrice)}</button>)}</div>}
               {recent.length>0&&<div className="ds-recent-products" aria-label="Recently sold products"><strong>Recent</strong>{recent.map(p=><button key={p.id} type="button" className="btn sm" aria-label={"Quick add "+p.name} onClick={()=>addToCart(p)}>{p.name} · {inr(p.sellingPrice)}</button>)}</div>}
               <RetailPageNav page={sellSlice} onChange={setSellPage} label="POS catalog"/>
-              <div className="seller-product-grid">
+              <div className={`seller-product-grid${searchQuery ? " seller-search-results" : ""}`}>
                 {filteredProds.length === 0 ? (
-                  <div className="empty">No in-stock products found matching query.</div>
+                  <div className="empty">{searchQuery ? "No matching products." : "No in-stock products."}</div>
                 ) : (
                   sellSlice.rows.map((p) => {
-                    // Phase 8: only badge products the AI layer found that
-                    // plain keyword matching alone would have missed --
-                    // keeps the badge meaningful (not shown on every result
-                    // once a query is typed) rather than decorative noise.
-                    const isAiOnlyMatch =
-                      !!sellSearchQuery &&
-                      aiIds.has(p.id) &&
-                      !(
-                        matchesProduct(p) ||
-                        (p.sku || "").toLowerCase().includes(sellSearchQuery.toLowerCase()) ||
-                        (p.barcode || "").toLowerCase().includes(sellSearchQuery.toLowerCase())
-                      );
+                    const isAiOnlyMatch = !!searchQuery && aiIds.has(p.id) && !matchesProduct(p);
+                    const models = searchQuery ? catalogProductModels(p).join(", ") : "";
+                    const available = stockOf(p);
                     return (
                     <article key={p.id} className="seller-product product-card">
-                      <div className="product-card-photo"><ProductThumb photo={p.photo} photos={p.photos} name={p.name} fullSize/>{p.photoIsAiGenerated && <span className="seller-ai-label">AI Photo</span>}</div>
+                      <div className="product-card-photo"><ProductThumb photo={p.photo} photos={p.photos} name={p.name} size={56} fullSize={!searchQuery}/>{p.photoIsAiGenerated && <span className="seller-ai-label">AI Photo</span>}</div>
                       <div className="seller-product-copy">
                         <div className="product-card-name">{p.name}</div><div className="product-card-sub">{[p.brand,p.category].filter(Boolean).join(" · ")}</div>
+                        {models && <div className="hint seller-product-models" title={models}>{models}</div>}
                         {isAiOnlyMatch && (
                           <span className="hint" style={{ marginLeft: "6px", color: "var(--glow)", fontWeight: 600 }} title="Keyword se match nahi hua, lekin AI ko lagta hai ye relevant hai (jaise compatible model list mein)">
                             🤖 AI match
                           </span>
                         )}
                         <div className="hint">
-                          <span className="seller-price">{inr(p.sellingPrice)}</span> {p.mrp && p.mrp>p.sellingPrice ? <s className="product-card-mrp">{inr(p.mrp)}</s>:null}<br/>Stock: <b style={{ color: stockOf(p) <= p.minStock ? "var(--red)" : "var(--green)" }}>{stockOf(p)}</b>
+                          <span className="seller-price">{inr(p.sellingPrice)}</span> {p.mrp && p.mrp>p.sellingPrice ? <s className="product-card-mrp">{inr(p.mrp)}</s>:null}<br/>Stock: <b style={{ color: available <= p.minStock ? "var(--red)" : "var(--green)" }}>{available}</b>
                           {p.warrantyEnabled ? ` • ${p.warrantyMonths}m Warranty` : ""}
                         </div>
                       </div>
@@ -4050,8 +4007,8 @@ export default function App() {
                             🔒
                           </button>
                         )}
-                        <button className="btn sm primary seller-add" onClick={() => addToCart(p)}>
-                          <Plus size={15}/> Add to Bill
+                        <button className="btn sm primary seller-add" disabled={available <= 0} onClick={() => addToCart(p)}>
+                          {available > 0 ? <><Plus size={15}/> Add to Bill</> : "Out of stock"}
                         </button>
                       </div>
                     </article>
@@ -4135,8 +4092,8 @@ export default function App() {
                                 🎁 Complimentary Gift{item.mrp ? ` — MRP ${inr(item.mrp)}` : ""}
                               </div>
                             )}
-                            {(requiresPhoneImei(item) || (prod && requiresPhoneImei(prod))) && !item.selectedImeis?.length &&
-                              <small className="hint">IMEI 1 required at checkout</small>}
+                            {(isPhoneProduct(item) || (prod && isPhoneProduct(prod))) && !item.selectedImeis?.length &&
+                              <small className="hint">IMEI optional at checkout</small>}
                             {item.selectedImeis && item.selectedImeis.length > 0 && (
                               <div style={{ fontSize: "11px", color: "var(--ink-soft)" }}>
                                 IMEI: <b>{item.selectedImeis.join(", ")}</b>
@@ -4550,12 +4507,12 @@ export default function App() {
       case "products": {
         const categories=[...new Set(catalogProducts.map(p=>p.category).filter(Boolean))].sort();
         const query=inventoryQuery.trim();
-        const matchInventory=createNaturalMatcher(query);
+        const matchInventory=createCatalogProductMatcher(query);
         const candidates=catalogProducts.filter(p=>(!inventoryCategory||p.category===inventoryCategory)&&
           (inventoryStock==="all"||(inventoryStock==="available"&&stockOf(p)>0)||(inventoryStock==="low"&&stockOf(p)>0&&stockOf(p)<=p.minStock)||(inventoryStock==="out"&&stockOf(p)<=0))&&
-          (!query||(matchInventory([p.name,p.brand,p.category,...(p.compatibleModels||[])].filter(Boolean).join(" "))||[p.sku,p.barcode,...(p.units||[]).flatMap(u=>[u.imei1,u.imei2])].some(value=>(value||"").toLowerCase().includes(query.toLowerCase())))))
+          (!query||matchInventory(p)))
           .sort((x,y)=>inventorySort==="priceLow"?x.sellingPrice-y.sellingPrice:inventorySort==="priceHigh"?y.sellingPrice-x.sellingPrice:inventorySort==="stock"?stockOf(y)-stockOf(x):x.name.localeCompare(y.name));
-        const shown=preferExactCatalogMatches<Product>(candidates,query);
+        const shown=rankCatalogSearchMatches<Product>(candidates,query);
         const inventorySlice=boundedPage<Product>(shown,inventoryPage,48);
         return (
           <div>
@@ -5190,7 +5147,7 @@ export default function App() {
         return <DailyReviewView key={parkedScope} db={{...catalogDb,products:catalogDb.products.map(p=>({...p,stock:stockOf(p)}))}} scope={ownerMode&&!isStaffIdentity?parkedScope:""} onLoadEstimate={d=>{
           if(!ownerMode||isStaffIdentity||!parkedScope||checkoutBusy){showToast("Owner access and idle counter required.","red");return;}
           if(cart.length){showToast("Hold or finish the current cart before loading an estimate.","amber");return;}
-          try{const items=estimateToCart(d,catalogProducts,stockOf,todayStr());resetCounterDraft();setCart(items);setCheckoutCustomer({name:d.customer,phone:"",address:""});setCurrentPage("sell");showToast("Estimate loaded for review. Confirm IMEIs, customer, tax and payment before sale.","green");}catch(e){showToast(e instanceof Error?e.message:"Cannot load estimate","red");}
+          try{const items=estimateToCart(d,catalogProducts,stockOf,todayStr());resetCounterDraft();setCart(items);setCheckoutCustomer({name:d.customer,phone:"",address:""});setCurrentPage("sell");showToast("Estimate loaded. Review customer, tax and payment before sale.","green");}catch(e){showToast(e instanceof Error?e.message:"Cannot load estimate","red");}
         }}/>;
 
       case "monthlyreview":
@@ -6897,7 +6854,7 @@ export default function App() {
               <CheckoutImeiFields cart={cart} products={catalogProducts} editable={!checkoutBusy}
                 confirmed={checkoutImeiConfirmed}
                 needsLink={ownerMode && cloudProfile?.role !== "staff" && cart.some(item =>
-                  (requiresPhoneImei(item) || catalogProducts.some(product => product.id === item.productId && requiresPhoneImei(product))) &&
+                  (isPhoneProduct(item) || catalogProducts.some(product => product.id === item.productId && isPhoneProduct(product))) &&
                   (item.imeiDraft ?? []).some(imei => /^\d{15}$/.test(imei) && !hasCheckoutImei(db, item.productId, imei))
                 )}
                 onChange={(index, values) => {

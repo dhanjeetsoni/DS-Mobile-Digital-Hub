@@ -44,6 +44,7 @@ interface AddProductModalProps {
    * upsert_product_catalog's Phase 17.3 migration. */
   hideCostFields?: boolean;
   onOpenBillReview?:()=>void;
+  onOpenBulkGlass?:()=>void;
 }
 
 const BUILTIN_CATEGORY_OPTIONS = [
@@ -88,6 +89,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   toast,
   hideCostFields = false,
   onOpenBillReview,
+  onOpenBulkGlass,
   onStockInward,
 }) => {
   const submitFlight=useRef(false);
@@ -833,6 +835,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
         </div>
 
         {!hideCostFields&&onOpenBillReview&&<button type="button" className="btn jam-import-action" onClick={onOpenBillReview}>Import purchase bill · Needs verification</button>}
+        {!hideCostFields && onOpenBulkGlass && <button type="button" className="btn" onClick={onOpenBulkGlass}>Bulk glass stock</button>}
         <StockBarcodeLookup key={barcodeDraft} products={db.products} barcode={barcode} onBarcode={setBarcode}
           onCatalog={fillFromBarcode} onStockInward={onStockInward} disabled={photoLoading||isScanning||closing}/>
         <div className="grid cols-2 ds-product-editor-grid" style={{ alignItems: "flex-start", gap: "12px" }}>

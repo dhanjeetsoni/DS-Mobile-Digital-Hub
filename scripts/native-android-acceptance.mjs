@@ -1,3 +1,4 @@
+import {checkBulkGlassStock} from "./fixtures/bulk-glass-stock.mjs";
 import {counterBillFixture, checkCounterBillStatus} from "./fixtures/counter-bill-status.mjs";
 import {chromium} from "playwright";
 import {execFileSync,spawn} from "node:child_process";
@@ -345,7 +346,7 @@ for(const role of ["staff","manager"]){
         await checkMobileLayout(p,"staff-"+key);
         await p.screenshot({path:"visual-review/platforms/staff-"+key+".png",animations:"disabled"});
        }
-       assert.equal(await p.getByRole("button",{name:/^Add Stock$|^Add product$|Import purchase bill|Fast stock add/i}).count(),0);
+       assert.equal(await p.getByRole("button",{name:/^Add Stock$|^Add product$|Import purchase bill|Fast stock add|Bulk glass stock/i}).count(),0);
        results.push({platform,role,feature:"stock entry unavailable to Android Staff",status:"functional"});
       }else{
        const search=p.getByRole("textbox",{name:"Search tools"});
@@ -387,6 +388,11 @@ for(const role of ["staff","manager"]){
       assert.equal(stockPhotoScans,8);
       assert.equal(glassWrites,3);
       results.push({platform,role,feature:"glass presets and pending stock on native Android",status:"functional"});
+      await p.getByRole("button",{name:"Open global tool search"}).click();
+      await p.getByRole("textbox",{name:"Find a tool"}).fill("products");
+      await p.locator('[data-command-key="products"]').click();
+      await checkBulkGlassStock(p);
+      results.push({platform,role,feature:"bulk tempered and curved glass on native Android",status:"functional"});
       // Actual production-variant UI navigation, not a desktop build
       // merely resized to phone width. Mock data only, no live writes.
       for(const key of modules){

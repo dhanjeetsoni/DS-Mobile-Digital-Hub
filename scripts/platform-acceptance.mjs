@@ -1,3 +1,4 @@
+import {checkBulkGlassStock, createBulkGlassQueueFixture} from "./fixtures/bulk-glass-stock.mjs";
 import {counterBillFixture, checkCounterBillStatus} from "./fixtures/counter-bill-status.mjs";
 import {chromium} from "playwright";
 import {execFileSync,spawn} from "node:child_process";
@@ -69,6 +70,7 @@ try{
      stateCallStarted();await firstPin;
     };
     const manualWrites=new Map();
+    const bulkGlass = createBulkGlassQueueFixture();
     let checkingManual=false,manualFastId="",manualApprovalCount=0;
     const manualAiRequests=[];
     const manualFastName="QA Manual Fast Stock";
@@ -112,6 +114,8 @@ try{
       return json([{state:scopedState,version:1,store_id:shop}]);
      }
      if(u.pathname==="/rest/v1/products"&&manualFastId&&u.searchParams.get("client_id")==="eq."+manualFastId)return json([{id:manualFastServerId}]);
+     const bulkResponse = bulkGlass.route(u, req, role, json);
+     if (bulkResponse) return bulkResponse;
      if(u.pathname.startsWith("/rest/v1/rpc/")){
       const name=u.pathname.split("/").pop();rpcCalls.push(name);
       if(name==="current_account_allowed"||name==="register_staff_session")return json(!disabled);
@@ -713,7 +717,7 @@ try{
         results.push({platform,role,feature:key,status:"rendered"});
         await checkMobileLayout(p,"staff-"+key);
        }
-       assert.equal(await p.getByRole("button",{name:/^Add Stock$|^Add product$|Import purchase bill|Fast stock add/i}).count(),0);
+       assert.equal(await p.getByRole("button",{name:/^Add Stock$|^Add product$|Import purchase bill|Fast stock add|Bulk glass stock/i}).count(),0);
        results.push({platform,role,feature:"stock entry unavailable to Android Staff",status:"functional"});
       }else{
        const search=p.getByRole("textbox",{name:"Search tools"});
@@ -724,7 +728,7 @@ try{
        if(!mobile){
         await search.fill("products");await p.locator('[data-tool-key="products"]').click();
         await p.getByText("Owner manages products & prices",{exact:true}).waitFor();
-        assert.equal(await p.getByRole("button",{name:/^Add stock$|^Add product$|Import purchase bill|Fast stock add/i}).count(),0);
+        assert.equal(await p.getByRole("button",{name:/^Add stock$|^Add product$|Import purchase bill|Fast stock add|Bulk glass stock/i}).count(),0);
         results.push({platform,role,feature:"stock entry unavailable to Windows Staff",status:"functional"});
        }
       }
@@ -752,6 +756,12 @@ try{
       await p.getByRole("textbox",{name:"Find a tool"}).fill("products");
       await p.locator('[data-command-key="products"]').click();
       await p.locator('#page[data-current-page="products"]').waitFor();
+      await checkBulkGlassStock(p, mobile ? () => checkMobileLayout(p, "bulk-glass-stock", true) : undefined);
+      for (let attempt = 0; attempt < 80 && bulkGlass.writes.size < 2; attempt++) {
+       await new Promise(resolve => setTimeout(resolve, 250));
+      }
+      assert.equal(bulkGlass.writes.size, 2, "Bulk glass catalog writes did not complete");
+      results.push({platform,role,feature:"bulk tempered and curved glass with unit prices and scoped catalog sync",status:"functional"});
       await p.getByRole("button",{name:/Add New Item/}).click();
       const editor=p.locator(".ds-product-editor");
       await editor.getByRole("button",{name:"Scan box barcode",exact:true}).click();

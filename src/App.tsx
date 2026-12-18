@@ -54,6 +54,8 @@ import { AddProductModal } from "./components/AddProductModal";
 import { PurchaseBillReviewModal } from "./components/PurchaseBillReviewModal";
 import { JAM_SHOP } from "./utils/shopBrand";
 import { QuickStockAddModal } from "./components/QuickStockAddModal";
+import { BulkGlassStockModal } from "./components/BulkGlassStockModal";
+import { prepareBulkGlassStock, type GlassStockRow } from "./utils/bulkGlassStock";
 import { StockReviewQueueView } from "./components/StockReviewQueueView";
 import { EditProductModal } from "./components/EditProductModal";
 import { ProductThumb } from "./components/ProductThumb";
@@ -144,7 +146,7 @@ import { syncOutOfStockTimestamps } from "./utils/outOfStockTracker";
 import { sqliteList } from "./services/localSqlite";
 import { mergeStoreState, sameState } from "./services/syncMerge";
 import {scopedQueueRows, scopeMatches, chooseSnapshotRecovery} from "./services/scopedRecovery";
-import { saveSnapshotRecovery, readSnapshotRecovery, clearSnapshotRecovery, archiveSnapshotRecovery } from "./services/repository";
+import { saveSnapshotRecovery, readSnapshotRecovery, clearSnapshotRecovery, archiveSnapshotRecovery, persistBulkStock } from "./services/repository";
 import {EncryptedBackupPanel} from "./components/EncryptedBackupPanel";
 import {CounterBillStatus} from "./components/CounterBillStatus";
 import {TelegramBillMonitor} from "./components/TelegramBillMonitor";
@@ -448,6 +450,8 @@ export default function App() {
   const [isAddProductOpen, setIsAddProductOpen] = useState(false);
   const [isPurchaseBillReviewOpen,setIsPurchaseBillReviewOpen]=useState(false);
   const [isQuickStockAddOpen, setIsQuickStockAddOpen] = useState(false);
+  const [isBulkGlassOpen, setIsBulkGlassOpen] = useState(false);
+  const bulkGlassSaving = useRef(false);
   const [barcodeInwardProduct,setBarcodeInwardProduct] = useState<Product|null>(null);
   const openBarcodeInward=(product:Product)=>{
     setIsAddProductOpen(false);
@@ -1096,7 +1100,7 @@ export default function App() {
     // Existing durable recovery is retained. Remove sensitive in-memory
     // state and invalidate all callbacks captured by the revoked session.
     cloudBaseRef.current=null;offlineBootstrapRef.current=false;snapshotReviewRef.current=false;
-    const empty=defaultDB();dbRef.current=empty;setDb(empty);resetCounterDraft();setIsParkedCartsOpen(false);setIsPurchaseBillReviewOpen(false);setRepairDeliveryDraft(null);
+    const empty=defaultDB();dbRef.current=empty;setDb(empty);resetCounterDraft();setIsParkedCartsOpen(false);setIsPurchaseBillReviewOpen(false);setIsBulkGlassOpen(false);setRepairDeliveryDraft(null);
     stockEpoch.current++;publishStock(emptyStockView());setLiveCatalogByClientId({});setLiveCatalogBySku({});
   };
   const normalizeCloudState=(state:Database):Database=>{
@@ -1195,11 +1199,12 @@ export default function App() {
             const policy = readCachedStaffSession();
             if (!policy || policy.staffId !== profile.id || isOutsideDailyWindow(policy.dailyStart ?? null, policy.dailyEnd ?? null)) throw Error("Reconnect to verify staff access.");
           }
-          let next = normalizeCloudState(cached.local);
-          if (pending && sameState(cached.base, cached.local)) next = normalizeCloudState(pending.local);
+          const recovery = chooseSnapshotRecovery(pending, cached, { profileId: profile.id, storeId: profile.store_id }).active;
+          const next = normalizeCloudState(recovery?.local ?? cached.local);
+          const version = Number(recovery?.version ?? cached.version);
           if (!active) return;
-          cloudBaseRef.current = {state:normalizeCloudState(cached.base),version:Number(cached.version),profileId:profile.id,storeId:profile.store_id};
-          dbRef.current=next;setDb(next);setCloudVersion(Number(cached.version));
+          cloudBaseRef.current = {state:normalizeCloudState(recovery?.base ?? cached.base),version,profileId:profile.id,storeId:profile.store_id};
+          dbRef.current=next;setDb(next);setCloudVersion(version);
           setCloudUser(session.user);setCloudProfile(profile);setOwnerMode(profile.role==="owner"||profile.role==="manager");
           resolvePinGate(profile.id, await syncPinFromServer(profile.id), session.access_token);
           if(!active)return;
@@ -1443,7 +1448,7 @@ export default function App() {
     let active=true;
     const run=async()=>{
       const base=cloudBaseRef.current;
-      if(!active||savingCloudRef.current||!base||base.profileId!==cloudProfile.id||base.storeId!==cloudProfile.store_id)return;
+      if(!active||savingCloudRef.current||bulkGlassSaving.current||!base||base.profileId!==cloudProfile.id||base.storeId!==cloudProfile.store_id)return;
       const local=structuredClone(dbRef.current);
       if(sameState(local,base.state))return;
       savingCloudRef.current=true;
@@ -1922,6 +1927,35 @@ export default function App() {
     } catch (e) {
       console.error("Local cache save error", e);
     }
+  };
+
+  const saveBulkGlass = async (rows: GlassStockRow[]) => {
+    if (!ownerMode || cloudProfile?.role === "staff") throw new Error("Only the owner can add glass stock.");
+    const base = cloudBaseRef.current;
+    const isScoped = scopeMatches(base, { profileId: cloudProfile?.id, storeId: cloudProfile?.store_id });
+    if (isCloudConfigured && (!base || !isScoped)) throw new Error("Wait for the shop account to load and try again.");
+
+    const { updated, products, batches } = prepareBulkGlassStock(dbRef.current, rows);
+    bulkGlassSaving.current = true;
+    try {
+      if (base) {
+        await persistBulkStock({
+          scope: { profileId: base.profileId, storeId: base.storeId },
+          base: base.state, local: updated, version: base.version, conflicts: [],
+        }, products);
+        if (!scopeMatches(cloudBaseRef.current, base)) return;
+        const latest = dbRef.current;
+        saveState({ ...latest, products: [...latest.products, ...products], stockBatches: [...(latest.stockBatches || []), ...batches] });
+      } else {
+        persistLocalState(updated);
+        saveState(updated);
+      }
+    } finally {
+      bulkGlassSaving.current = false;
+    }
+    const pieces = products.reduce((total, product) => total + product.stock, 0);
+    showToast(`${pieces.toLocaleString("en-IN")} glass pieces added to stock.`, "green");
+    setIsBulkGlassOpen(false);
   };
 
   const saveEditedProduct = (id: string, changes: Partial<Product>) => {
@@ -4466,6 +4500,7 @@ export default function App() {
                       <button className="btn primary sm" onClick={() => setIsAddProductOpen(true)}>
                         <Sparkles size={14} /> + Add New Item
                       </button>
+                      <button type="button" className="btn sm" onClick={() => requireOwner(() => setIsBulkGlassOpen(true))}>Bulk glass stock</button>
                       {!isStaffIdentity&&<button type="button" className="btn sm" onClick={()=>requireOwner(()=>setIsQuickStockAddOpen(true))}>Fast stock add</button>}
                       <button type="button" className="btn sm jam-import-action" onClick={()=>requireOwner(()=>setIsPurchaseBillReviewOpen(true))}><FileText size={14}/> Import purchase bill</button>
                       <button className="btn sm" onClick={() => setCurrentPage("photoFinder")}>
@@ -6439,6 +6474,7 @@ export default function App() {
           hideCostFields={isStaffIdentity}
           onStockInward={openBarcodeInward}
           onOpenBillReview={ownerMode&&!isStaffIdentity?()=>requireOwner(()=>setIsPurchaseBillReviewOpen(true)):undefined}
+          onOpenBulkGlass={() => requireOwner(() => { setIsAddProductOpen(false); setIsBulkGlassOpen(true); })}
         />
       )}
 
@@ -6448,12 +6484,17 @@ export default function App() {
           onClose={() => setIsQuickStockAddOpen(false)}
           onStockInward={openBarcodeInward}
           onOpenBillReview={()=>requireOwner(()=>{setIsQuickStockAddOpen(false);setIsPurchaseBillReviewOpen(true);})}
+          onOpenBulkGlass={() => requireOwner(() => { setIsQuickStockAddOpen(false); setIsBulkGlassOpen(true); })}
           db={db}
           storeId={cloudProfile?.store_id}
           onCreated={() => saveState({ ...db })}
           onSaveTemplates={templates=>saveState({...dbRef.current,settings:{...dbRef.current.settings,glassStockTemplates:templates}})}
           toast={showToast}
         />
+      )}
+
+      {isBulkGlassOpen && ownerMode && !isStaffIdentity && (
+        <BulkGlassStockModal onClose={() => setIsBulkGlassOpen(false)} onSave={saveBulkGlass}/>
       )}
 
       {barcodeInwardProduct && ownerMode && !isStaffIdentity && (

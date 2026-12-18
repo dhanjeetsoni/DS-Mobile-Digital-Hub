@@ -70,8 +70,13 @@ export function checkoutImeiFixture(state, role, shop) {
         return json([...files.keys()].map(name=>({name})));
       if(pathname.startsWith("/storage/v1/object/sale-bill-photos/"+shop+"/"+saleId+"/")&&request.method()==="POST"){
         const name=pathname.split("/").at(-1), bytes=request.postDataBuffer();
-        const start=bytes.indexOf(Buffer.from([255,216,255]));
-        assert(start>=0&&bytes.lastIndexOf(Buffer.from([255,217]))>start,"Bill photo upload contains a JPEG");
+        assert.equal(request.headers()["content-type"],"image/jpeg");
+        // Some Android WebView CDP versions omit binary request bytes from
+        // the intercept. The preview test separately reads its JPEG bytes.
+        if(bytes) {
+          assert.deepEqual([...bytes.subarray(0,3)],[255,216,255]);
+          assert.deepEqual([...bytes.subarray(-2)],[255,217]);
+        }
         if(!files.has(name)){uploads++;files.set(name,bytes);}
         return json({Key:pathname});
       }
@@ -111,7 +116,10 @@ export async function exerciseCheckoutImei(page, role, fixture, { reload = false
   const chooser=page.waitForEvent("filechooser");
   await picker.click();
   await (await chooser).setFiles({name:"android-gallery-photo",mimeType:"application/octet-stream",buffer:Buffer.from(photo,"base64")});
-  await page.getByAltText("New bill photo 1",{exact:true}).waitFor();
+  const preview=page.getByAltText("New bill photo 1",{exact:true});
+  await preview.waitFor();
+  const prefix=await preview.evaluate(async image => [...new Uint8Array(await (await fetch(image.src)).arrayBuffer()).slice(0,3)]);
+  assert.deepEqual(prefix,[255,216,255]);
   await input.fill(imei);
   if(reload){
     await page.reload({waitUntil:"domcontentloaded"});

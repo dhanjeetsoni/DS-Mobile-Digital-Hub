@@ -216,13 +216,14 @@ export async function syncBillPhotos(scope:BillPhotoScope,resolveSale:ResolveSal
         resolved.set(record.bill,pending);
       }
       const {saleId}=await pending;
+      const jpeg=await record.image.arrayBuffer();
       await checkActor(scope);
       const path=scope.storeId+"/"+saleId+"/"+record.id+".jpg";
-      const {error}=await bucket().upload(path,record.image,{contentType:"image/jpeg",cacheControl:"0",upsert:false});
+      const {error}=await bucket().upload(path,jpeg,{contentType:"image/jpeg",cacheControl:"0",upsert:false});
       if(error){
         const existing=await readCloudBillPhoto(scope,path);
         const previous=new Uint8Array(await existing.arrayBuffer());
-        const current=new Uint8Array(await record.image.arrayBuffer());
+        const current=new Uint8Array(jpeg);
         if(previous.length!==current.length||!current.every((byte,i)=>byte===previous[i]))continue;
       }
       await usePhotos("readwrite",store=>store.put({...record,queue:""}));

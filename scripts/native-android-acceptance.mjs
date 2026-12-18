@@ -464,10 +464,22 @@ for(const role of ["staff","manager"]){
       await p.locator('[data-command-key="sell"]').click();
      }
      await p.locator('#page[data-current-page="sell"]').waitFor();
+     const waitForKeyboardClose=async()=>{
+      for(let attempt=0;attempt<12&&keyboardShown();attempt++)await new Promise(resolve=>setTimeout(resolve,200));
+     };
      await exerciseCheckoutImei(p, role, checkoutDevice, {
       reload:true,checkLayout:()=>checkMobileLayout(p,role+"-checkout-imei-photo",true),
-      waitForKeyboardClose:async()=>{
-       for(let attempt=0;attempt<12&&keyboardShown();attempt++)await new Promise(resolve=>setTimeout(resolve,200));
+      waitForKeyboardClose,
+      unlockAfterReload:async input=>{
+       const unlock=p.getByRole("button",{name:"Unlock",exact:true});
+       await input.or(unlock).first().waitFor();
+       if(await unlock.isVisible()){
+        const pin=p.locator(".gate-pass-input");
+        await pin.fill("5826");
+        await pin.blur();
+        await waitForKeyboardClose();
+        await unlock.click();
+       }
       },
      });
      results.push({platform,role,feature:"phone IMEI reservation and private bill photo through checkout",status:"functional"});

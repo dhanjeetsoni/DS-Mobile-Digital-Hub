@@ -84,7 +84,7 @@ export function checkoutImeiFixture(state, role, shop) {
   };
 }
 
-export async function exerciseCheckoutImei(page, role, fixture, { reload = false, checkLayout, waitForKeyboardClose } = {}) {
+export async function exerciseCheckoutImei(page, role, fixture, { reload = false, checkLayout, waitForKeyboardClose, unlockAfterReload } = {}) {
   fixture.start();
   const search=page.getByRole("textbox",{name:"Search products to sell",exact:true});
   await search.fill(phone.sku);
@@ -123,6 +123,7 @@ export async function exerciseCheckoutImei(page, role, fixture, { reload = false
   await input.fill(imei);
   if(reload){
     await page.reload({waitUntil:"domcontentloaded"});
+    await unlockAfterReload?.(input);
     await input.waitFor();
     await page.getByAltText("New bill photo 1",{exact:true}).waitFor();
     assert.equal(await input.inputValue(),imei);

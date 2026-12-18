@@ -12,16 +12,18 @@ export function checkoutImeiFixture(state, role, shop) {
   state.products.push({...phone,...(role==="staff"?{}:{purchasePrice:900})});
   state.stockBatches.push({id:"qa-imei-lot",productId:phone.id,qty:1,remainingQty:1,
     ...(role==="staff"?{}:{purchasePrice:900}),date:"2026-01-01",createdAt:"2026-01-01"});
-  let active=false, version=1, canonical=role==="staff", operation="", posts=0, uploads=0, aiRequests=0;
+  let active=false, version=1, canonical=role==="staff", operation="", posts=0, uploads=0;
+  const aiRequests=[];
   const files=new Map();
   let latest=state;
   return {
     start() { active=true; },
-    assertFinished() { assert.equal(posts,1); assert.equal(uploads,1); assert.equal(aiRequests,0); },
+    assertFinished() { assert.equal(posts,1); assert.equal(uploads,1); assert.deepEqual(aiRequests,[], "Bill attachments do not call an AI service"); },
     route(url, request, json) {
       if(!active)return;
       const {pathname}=url;
-      if(pathname.startsWith("/functions/v1/ai"))aiRequests++;
+      // POS text search has its own optional AI match, independent of bill photos.
+      if(pathname.startsWith("/functions/v1/ai")&&pathname!=="/functions/v1/ai-search-match")aiRequests.push(pathname);
       if(pathname==="/rest/v1/rpc/load_scoped_store_state")return json({state:latest,version,storeId:shop});
       if(pathname==="/rest/v1/store_state")return json([{state:latest,version,store_id:shop}]);
       if(pathname==="/rest/v1/rpc/save_store_state_scoped"){

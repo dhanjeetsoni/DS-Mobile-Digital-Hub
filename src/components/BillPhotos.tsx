@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState,type ChangeEvent} from "react";
 import type {Sale} from "../types";
-import {compressImageToDataUrl} from "../utils/imageCompress";
+import {compressImageToBlob} from "../utils/imageCompress";
 import {resolveTransactionRefs} from "../services/repository";
 import {
   BILL_PHOTOS_CHANGED,MAX_BILL_PHOTOS_AT_ONCE,listBillPhotos,readCloudBillPhoto,
@@ -10,11 +10,10 @@ import {
 export function BillPhotoPicker({drafts,onChange,disabled,onBusy,kind="bill"}:{
   drafts:BillPhotoDraft[];
   kind?:"bill"|"claim";
-  onChange:(drafts:BillPhotoDraft[])=>void;
+  onChange:(drafts:BillPhotoDraft[])=>void|Promise<void>;
   disabled?:boolean;
   onBusy?:(busy:boolean)=>void;
 }){
-  const input=useRef<HTMLInputElement>(null);
   const working=useRef(false);
   const active=useRef(true);
   const [busy,setBusy]=useState(false);
@@ -35,30 +34,39 @@ export function BillPhotoPicker({drafts,onChange,disabled,onBusy,kind="bill"}:{
     try {
       const next:BillPhotoDraft[]=[];
       for(const file of files){
-        if(!file.type.startsWith("image/")||file.size>20*1024*1024)throw new Error("Choose a photo up to 20 MB.");
-        const compressed=await compressImageToDataUrl(file,{maxDimension:2300,maxBytes:900*1024,quality:0.91});
-        const jpeg=await (await fetch(compressed)).blob();
+        if(!file.size||file.size>20*1024*1024)throw new Error("Choose a photo up to 20 MB.");
+        const jpeg=await compressImageToBlob(file,{maxDimension:2300,maxBytes:900*1024,quality:0.91});
         if(jpeg.type!=="image/jpeg"||!jpeg.size||jpeg.size>900*1024)throw new Error("Photo is too large after compression. Try a closer crop.");
         next.push({id:crypto.randomUUID(),image:jpeg});
       }
-      if(active.current)onChange([...drafts,...next]);
+      if(active.current)await onChange([...drafts,...next]);
     }catch(e){if(active.current)setError(e instanceof Error?e.message:"Could not read bill photo.");}
     finally{working.current=false;if(active.current){setBusy(false);onBusy?.(false);}}
   };
 
   return <div className="jam-bill-photo-picker">
-    <input type="file" hidden ref={input} aria-label={kind==="bill"?"Bill photo files":"Claim photo files"} accept="image/*" multiple onChange={(e:ChangeEvent<HTMLInputElement>)=>{
-      const files=Array.from<File>(e.currentTarget.files??[]);
-      e.currentTarget.value="";
-      void read(files);
-    }}/>
-    <button type="button" className="btn sm" disabled={disabled||busy||drafts.length>=MAX_BILL_PHOTOS_AT_ONCE} onClick={()=>input.current?.click()}>
-      {busy?"Preparing photos…":"Attach "+kind+" photo"}
-    </button>
-    {drafts.length>0&&<div className="jam-bill-photo-list">{drafts.map((draft,i)=><div key={draft.id}>
-      <BillPhotoImage image={draft.image} label={`New bill photo ${i+1}`}/>
-      <button type="button" className="btn sm" disabled={disabled||busy} onClick={()=>onChange(drafts.filter(p=>p.id!==draft.id))}>Remove photo {i+1}</button>
-    </div>)}</div>}
+    <label className="btn sm jam-bill-photo-file">
+      {busy ? "Saving photo…" : "Attach " + kind + " photo"}
+      <input type="file" aria-label={kind==="bill"?"Bill photo files":"Claim photo files"} accept="image/*" multiple
+        disabled={disabled||busy||drafts.length>=MAX_BILL_PHOTOS_AT_ONCE} onChange={(event:ChangeEvent<HTMLInputElement>)=>{
+          const files=Array.from<File>(event.currentTarget.files??[]);
+          event.currentTarget.value="";
+          void read(files);
+        }}/>
+    </label>
+    {drafts.length>0&&<>
+      <span className="hint" role="status">{drafts.length} {drafts.length===1?"photo":"photos"} attached</span>
+      <div className="jam-bill-photo-list">{drafts.map((draft,i)=><div key={draft.id}>
+        <BillPhotoImage image={draft.image} label={`New bill photo ${i+1}`}/>
+        <button type="button" className="btn sm" disabled={disabled||busy} onClick={async()=>{
+          if(working.current)return;
+          working.current=true;setBusy(true);onBusy?.(true);setError("");
+          try{await onChange(drafts.filter(p=>p.id!==draft.id));}
+          catch{if(active.current)setError("Could not remove the photo. Try again.");}
+          finally{working.current=false;if(active.current){setBusy(false);onBusy?.(false);}}
+        }}>Remove photo {i+1}</button>
+      </div>)}</div>
+    </>}
     {error&&<p role="alert" className="hint">{error}</p>}
   </div>;
 }

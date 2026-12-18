@@ -3,8 +3,11 @@ import {dismissAndroidPopup} from "./utils/androidBack";
 import {sameStockBarcode} from "../supabase/functions/_shared/stockBarcode";
 import {exceedsKhataLimit,openKhataInvoices} from "./utils/khataAllocation";
 import {BillRegister} from "./components/BillRegister";
+import {useCheckoutBillPhotos} from "./hooks/useCheckoutBillPhotos";
+import {CheckoutImeiFields} from "./components/CheckoutImeiFields";
+import {hasCheckoutImei, needsCheckoutImeiSync, prepareCheckoutImeis, requiresPhoneImei} from "./utils/checkoutImeis";
 import {BillPhotoPicker,SaleBillPhotos} from "./components/BillPhotos";
-import {discardStagedBillPhotos,readPendingBillPhotos,stageBillPhotos,wakeBillPhotos,type BillPhotoDraft} from "./services/saleBillPhotos";
+import {discardStagedBillPhotos,readPendingBillPhotos,stageBillPhotos,wakeBillPhotos} from "./services/saleBillPhotos";
 import {estimateToCart} from "./utils/estimateToCart";
 import React, { useState, useEffect, useLayoutEffect, useRef, useMemo } from "react";
 import {
@@ -2145,7 +2148,9 @@ export default function App() {
   // Cart operations
   const addToCart = (product: Product, specificImei?: string) => {
     const availableStock = stockOf(product);
-    const explicitImei=specificImei&&(product.units||[]).some(u=>u.imei1===specificImei||u.imei2===specificImei)?specificImei:undefined;
+    const explicitImei = specificImei
+      ? product.units?.find(unit => [unit.imei1, unit.imei2, unit.serialNo].includes(specificImei))?.imei1
+      : undefined;
     if (availableStock <= cartStockQuantity(cart,product.id)) {
       showToast("Product is out of stock!", "red");
       return;
@@ -2158,18 +2163,21 @@ export default function App() {
         showToast("Not enough stock available!", "red");
         return;
       }
-      const updatedImeis=allocateCartImeis(product,cart,existing.qty+1,existing.selectedImeis||[],explicitImei,existingIdx);
+      const updatedImeis=allocateCartImeis(product,cart,existing.qty+1,existing.selectedImeis||[],explicitImei,existingIdx)
+        ?? (requiresPhoneImei(product) && !explicitImei ? [] : null);
       if(!updatedImeis){showToast("No distinct available IMEI for this quantity or repeated scan.","red");return;}
       const newCart = [...cart];
       newCart[existingIdx] = {
         ...existing,
         qty: existing.qty + 1,
         selectedImeis: updatedImeis,
+        imeiDraft: explicitImei && existing.imeiDraft?.length ? [...existing.imeiDraft, explicitImei] : existing.imeiDraft,
       };
       setCart(newCart);
     } else {
       // Find an available IMEI if mobile phone
-      const availableImeis=allocateCartImeis(product,cart,1,[],explicitImei);
+      const availableImeis=allocateCartImeis(product,cart,1,[],explicitImei)
+        ?? (requiresPhoneImei(product) && !explicitImei ? [] : null);
       if(!availableImeis){showToast("No available unreserved device IMEI.","red");return;}
 
       setCart([
@@ -2215,7 +2223,7 @@ export default function App() {
       showToast("Yeh product pehle se hi gift ke roop mein add hai.", "amber");
       return;
     }
-    const availableImeis=allocateCartImeis(product,cart,1);
+    const availableImeis=allocateCartImeis(product,cart,1) ?? (requiresPhoneImei(product) ? [] : null);
     if(!availableImeis){showToast("No available unreserved gift IMEI.","red");return;}
     setCart([
       ...cart,
@@ -2257,7 +2265,7 @@ export default function App() {
         return;
       }
       if(stockOf(product)<=cartStockQuantity(cart,product.id)){showToast("Not enough combined stock.","red");return;}
-      const availableImeis=allocateCartImeis(product,cart,1);
+      const availableImeis=allocateCartImeis(product,cart,1) ?? (requiresPhoneImei(product) ? [] : null);
       if(!availableImeis){showToast("No available unreserved device IMEI.","red");return;}
       setCart([
         ...cart,
@@ -2319,9 +2327,9 @@ export default function App() {
       return;
     }
     const newCart = [...cart];
-    const imeis=prod?allocateCartImeis(prod,cart,newQty,item.selectedImeis||[],undefined,idx):[];
+    const imeis=prod?allocateCartImeis(prod,cart,newQty,item.selectedImeis||[],undefined,idx) ?? (requiresPhoneImei(prod) ? [] : null):[];
     if(!imeis){showToast("No distinct available device IMEI.","red");return;}
-    newCart[idx] = { ...item, qty: newQty,selectedImeis:imeis };
+    newCart[idx] = { ...item, qty: newQty, selectedImeis: imeis, imeiDraft: item.imeiDraft?.slice(0,newQty) };
     setCart(newCart);
   };
 
@@ -2346,19 +2354,77 @@ export default function App() {
   const checkoutInFlight=useRef(false);
   const [checkoutBusy,setCheckoutBusy]=useState(false);
   const [pendingCounterPost,setPendingCounterPost]=useState<string|null>(null);
-  const [checkoutBillPhotos,setCheckoutBillPhotos]=useState<BillPhotoDraft[]>([]);
   const [checkoutPhotoBusy,setCheckoutPhotoBusy]=useState(false);
+  const [checkoutImeiConfirmed,setCheckoutImeiConfirmed]=useState(false);
   const updateCounterBusy=useRef(false);
   updateCounterBusy.current=checkoutPhotoBusy||cart.length>0;
 
   const billPhotoScope=cloudProfile?.store_id&&cloudProfile.id?{storeId:cloudProfile.store_id,profileId:cloudProfile.id}:null;
+  const counterPhotos=useCheckoutBillPhotos(billPhotoScope);
+  const checkoutBillPhotos=counterPhotos.drafts;
+  const resolveCheckoutImeis = async () => {
+    const owner = ownerMode && cloudProfile?.role !== "staff";
+    const prepare = (current: Database) => prepareCheckoutImeis(current, cart, {
+      owner, linkNew: checkoutImeiConfirmed, cloudStock: stockOf,
+    });
+    const scope = cloudBaseRef.current;
+    let current = dbRef.current;
+    let planned = prepare(current);
+    const needsSync = scope && owner && needsCheckoutImeiSync(scope.state, planned.items);
+    if (!needsSync && planned.updated === current) return planned.items;
+    if (!scope) {
+      if (isCloudConfigured && cloudProfile?.store_id) throw Error("Wait for shop inventory to load before linking the IMEI.");
+      saveState(planned.updated);
+      return planned.items;
+    }
+    if (!navigator.onLine) throw Error("Connect to sync this phone’s IMEI before completing the sale.");
+    if (savingCloudRef.current) throw Error("Stock is syncing. Wait a moment and tap Generate again.");
+
+    savingCloudRef.current = true;
+    try {
+      let version: number;
+      try {
+        version = await saveCloudState(planned.updated, scope.version, scope);
+      } catch (error) {
+        if (!String((error as { message?: string })?.message || error).includes("VERSION_CONFLICT")) throw error;
+        const fresh = await loadCloudState();
+        if (!fresh?.state || fresh.storeId !== scope.storeId || !scopeMatches(cloudBaseRef.current, scope)) throw Error("Could not refresh phone stock. Retry the bill.");
+        current = dbRef.current;
+        const merged = mergeStoreState(scope.state, current, normalizeCloudState(fresh.state));
+        if (merged.conflicts.length) throw Error("Phone stock changed during billing. Wait for stock sync and retry.");
+        planned = prepare(merged.state);
+        needsCheckoutImeiSync(fresh.state, planned.items);
+        version = await saveCloudState(planned.updated, fresh.version, scope);
+      }
+      if (!scopeMatches(cloudBaseRef.current, scope)) throw Error("Account changed. Open the bill again on the original account.");
+      const changes = mergeStoreState(current, dbRef.current, planned.updated);
+      cloudBaseRef.current = { ...scope, state: planned.updated, version };
+      setCloudVersion(version);
+      if (changes.conflicts.length) {
+        await archiveSnapshotRecovery({
+          scope: { profileId: scope.profileId, storeId: scope.storeId },
+          base: current, local: dbRef.current, version, conflicts: changes.conflicts,
+        });
+        if (!scopeMatches(cloudBaseRef.current, scope)) throw Error("Account changed. Open the bill again on the original account.");
+        snapshotReviewRef.current = true;
+        setCloudStatus("sync-error");
+        saveState(planned.updated);
+        throw Error("IMEI saved. Review the changed stock before retrying the bill.");
+      }
+      saveState(changes.state);
+      return planned.items;
+    } finally {
+      savingCloudRef.current = false;
+    }
+  };
+
   // Complete Sale
   const handleFinalizeSale = async (customerData: {
     name: string;
     phone: string;
     address?: string;
   }) => {
-    if (cart.length === 0 || checkoutInFlight.current || checkoutPhotoBusy) return;
+    if (cart.length === 0 || checkoutInFlight.current || checkoutPhotoBusy || !counterPhotos.ready) return;
     if (pendingCounterPost) {
       showToast("Review the previous bill attempt in Bill History and Sync before posting.","amber");
       return;
@@ -2377,6 +2443,15 @@ export default function App() {
       }
     }
     const checkoutScope=cloudBaseRef.current;
+    let saleCart: CartItem[];
+    try {
+      saleCart = await resolveCheckoutImeis();
+    } catch (error) {
+      const message = (error as { message?: string })?.message;
+      showToast(message || "Could not verify the phone IMEI. Check stock and retry.", "red");
+      return;
+    }
+    if (checkoutScope ? !scopeMatches(cloudBaseRef.current, checkoutScope) : !!cloudBaseRef.current) return;
     const checkoutBase:Database=structuredClone(dbRef.current);
     const workingDb: Database = structuredClone(checkoutBase);
     const idempotencyKey = crypto.randomUUID();
@@ -2515,7 +2590,7 @@ export default function App() {
     // drift; never let that become an unhandled promise rejection.
     let saleItems: any[];
     try {
-      saleItems = cart.map((item) => {
+      saleItems = saleCart.map((item) => {
       const prod = workingDb.products.find((p) => p.id === item.productId);
       const quantitiesOnly = !!prod && cloudProfile?.role === "staff";
       let consumed: ReturnType<typeof consumeFIFO> = [];
@@ -2636,6 +2711,7 @@ export default function App() {
 
         if (mobileLogin && parkedScope) {
           if (!saveAndroidCounterDraft(parkedScope,{...counterDraftSnapshot,pendingOperation:idempotencyKey})) {
+            if(stagedPhotoIds.length)await discardStagedBillPhotos(stagedPhotoIds).catch(()=>{});
             showToast("The bill draft could not be stored on this device. Free some space and retry.","red");
             return;
           }
@@ -2664,7 +2740,10 @@ export default function App() {
         if (!checkoutNeedsReplay(e)) {
           setPendingCounterPost(null);
           if(stagedPhotoIds.length)await discardStagedBillPhotos(stagedPhotoIds).catch(error=>console.warn("Bill photo cleanup deferred",error));
-          showToast(msg || "Sale rejected by server.", "red");
+          const imeiMessage = msg.includes("IMEI reservation")
+            ? "Phone IMEI could not be reserved. Check IMEI 1, the selected model and whether this phone was already sold."
+            : msg;
+          showToast(imeiMessage || "Sale rejected by server.", "red");
           return;
         }
         console.warn("Cloud sale unavailable; queuing offline transaction", e);
@@ -2836,17 +2915,18 @@ export default function App() {
     setSplitCash("");setSplitUpi("");setSplitCard("");setSplitCredit("");
     setFinanceForm({company:"Bajaj Finserv",loanAccountNo:"",downPayment:0,loanAmount:0,processingFee:0,dbdAmount:0});
     setCheckoutCustomer({name:"",phone:"",address:""});
-    setCheckoutBillPhotos([]);
+    counterPhotos.reset();
+    setCheckoutImeiConfirmed(false);
     setAutoSendWhatsApp(false);setOfficialWhatsApp(false);setShowCustomerSuggestions(false);
   };
   const [restoredCounterScope,setRestoredCounterScope] = useState("");
   const counterDraftSnapshot = useMemo<AndroidCounterDraft>(()=>({
     page:currentPage,cart,customer:checkoutCustomer,discount:customBillDiscount,payment:paymentMode,
     cashReceived:cashReceivedInput,split:{active:isSplitPayment,cash:splitCash,upi:splitUpi,card:splitCard,credit:splitCredit},
-    checkoutOpen:isCustomerModalOpen,
+    checkoutOpen:isCustomerModalOpen,billPhotoDraftId:counterPhotos.id,
     receiptId:isInvoiceViewerOpen&&!viewingCreditNote&&!viewingExchange?viewingSale?.id??null:null,
     pendingOperation:pendingCounterPost,
-  }),[currentPage,cart,checkoutCustomer,customBillDiscount,paymentMode,cashReceivedInput,isSplitPayment,splitCash,splitUpi,splitCard,splitCredit,isCustomerModalOpen,isInvoiceViewerOpen,viewingCreditNote,viewingExchange,viewingSale?.id,pendingCounterPost]);
+  }),[currentPage,cart,checkoutCustomer,customBillDiscount,paymentMode,cashReceivedInput,isSplitPayment,splitCash,splitUpi,splitCard,splitCredit,isCustomerModalOpen,counterPhotos.id,isInvoiceViewerOpen,viewingCreditNote,viewingExchange,viewingSale?.id,pendingCounterPost]);
   useLayoutEffect(()=>{
     if(!mobileLogin||!parkedScope||restoredCounterScope===parkedScope)return;
     const draft=readAndroidCounterDraft(parkedScope);
@@ -2856,6 +2936,7 @@ export default function App() {
     const receipt=posted||(draft.receiptId?dbRef.current.sales.find(sale=>sale.id===draft.receiptId):undefined);
     if(receipt){setViewingSale(receipt);setIsInvoiceViewerOpen(true);}
     if(posted)return;
+    counterPhotos.restore(draft.billPhotoDraftId);
     setCart(draft.cart);
     setCheckoutCustomer(draft.customer);
     setCustomBillDiscount(draft.discount);
@@ -4054,6 +4135,8 @@ export default function App() {
                                 🎁 Complimentary Gift{item.mrp ? ` — MRP ${inr(item.mrp)}` : ""}
                               </div>
                             )}
+                            {(requiresPhoneImei(item) || (prod && requiresPhoneImei(prod))) && !item.selectedImeis?.length &&
+                              <small className="hint">IMEI 1 required at checkout</small>}
                             {item.selectedImeis && item.selectedImeis.length > 0 && (
                               <div style={{ fontSize: "11px", color: "var(--ink-soft)" }}>
                                 IMEI: <b>{item.selectedImeis.join(", ")}</b>
@@ -6811,7 +6894,18 @@ export default function App() {
                 </div>
               </div>
 
-              <BillPhotoPicker drafts={checkoutBillPhotos} onChange={setCheckoutBillPhotos} disabled={checkoutBusy} onBusy={setCheckoutPhotoBusy}/>
+              <CheckoutImeiFields cart={cart} products={catalogProducts} editable={!checkoutBusy}
+                confirmed={checkoutImeiConfirmed}
+                needsLink={ownerMode && cloudProfile?.role !== "staff" && cart.some(item =>
+                  (requiresPhoneImei(item) || catalogProducts.some(product => product.id === item.productId && requiresPhoneImei(product))) &&
+                  (item.imeiDraft ?? []).some(imei => /^\d{15}$/.test(imei) && !hasCheckoutImei(db, item.productId, imei))
+                )}
+                onChange={(index, values) => {
+                  setCheckoutImeiConfirmed(false);
+                  setCart(current => current.map((item, position) => position === index ? { ...item, imeiDraft: values } : item));
+                }}
+                onConfirm={setCheckoutImeiConfirmed}/>
+              <BillPhotoPicker drafts={checkoutBillPhotos} onChange={counterPhotos.replace} disabled={checkoutBusy||!counterPhotos.ready} onBusy={setCheckoutPhotoBusy}/>
 
               {/* VIP Customer Intelligence & Past Balance */}
               {(() => {
@@ -6908,7 +7002,7 @@ export default function App() {
                 <button type="button" className="btn" disabled={checkoutBusy} onClick={() => setIsCustomerModalOpen(false)}>
                   Cancel
                 </button>
-                <button type="submit" className="btn primary" disabled={checkoutBusy||checkoutPhotoBusy}>
+                <button type="submit" className="btn primary" disabled={checkoutBusy||checkoutPhotoBusy||!counterPhotos.ready}>
                   <CheckCircle2 size={14} /> {checkoutBusy?"Recording invoice…":"Generate & Print Invoice"}
                 </button>
               </div>

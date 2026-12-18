@@ -25,27 +25,51 @@ const uuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 function openPhotos():Promise<IDBDatabase> {
   return new Promise((resolve,reject)=>{
-    const request=indexedDB.open("jai-ambey-bill-photos",1);
-    request.onupgradeneeded=()=>{
-      const store=request.result.createObjectStore("photos",{keyPath:"id"});
-      store.createIndex("bill","bill");
-      store.createIndex("queue","queue");
+    const request=indexedDB.open("jai-ambey-bill-photos",2);
+    let blocked = false;
+    request.onblocked = () => { blocked = true; reject(Error("Bill photo storage is busy.")); };
+    request.onupgradeneeded=event=>{
+      if(event.oldVersion<1){
+        const store=request.result.createObjectStore("photos",{keyPath:"id"});
+        store.createIndex("bill","bill");
+        store.createIndex("queue","queue");
+      }
+      if(event.oldVersion<2)request.result.createObjectStore("counter_drafts");
     };
-    request.onsuccess=()=>resolve(request.result);
+    request.onsuccess=()=>{
+      const db=request.result;
+      if(blocked){db.close();return;}
+      db.onversionchange=()=>db.close();
+      resolve(db);
+    };
     request.onerror=()=>reject(request.error);
   });
 }
 
-async function usePhotos<T>(mode:IDBTransactionMode,work:(store:IDBObjectStore)=>IDBRequest<T>|undefined):Promise<T|undefined> {
+async function usePhotos<T>(mode:IDBTransactionMode,work:(store:IDBObjectStore)=>IDBRequest<T>|undefined,collection="photos"):Promise<T|undefined> {
   const db=await openPhotos();
   try {
     return await new Promise((resolve,reject)=>{
-      const tx=db.transaction("photos",mode);
-      const request=work(tx.objectStore("photos"));
+      const tx=db.transaction(collection,mode);
+      const request=work(tx.objectStore(collection));
       tx.oncomplete=()=>resolve(request?.result);
       tx.onabort=()=>reject(tx.error??new Error("Bill photo could not be saved"));
     });
   }finally{db.close();}
+}
+
+export async function readCounterBillPhotos(scope: BillPhotoScope | null, draftId: string) {
+  return (await usePhotos<BillPhotoDraft[]>("readonly", store =>
+    store.get(accountKey(scope) + ":" + draftId), "counter_drafts")) ?? [];
+}
+
+export async function saveCounterBillPhotos(scope: BillPhotoScope | null, draftId: string, drafts: BillPhotoDraft[]) {
+  const key = accountKey(scope) + ":" + draftId;
+  await usePhotos("readwrite", store => {
+    if (drafts.length) store.put(drafts, key);
+    else store.delete(key);
+    return undefined;
+  }, "counter_drafts");
 }
 
 export async function stageBillPhotos(scope:BillPhotoScope|null,sale:BillPhotoSale,drafts:readonly BillPhotoDraft[]){

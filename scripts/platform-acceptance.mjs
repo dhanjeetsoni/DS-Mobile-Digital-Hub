@@ -1,3 +1,4 @@
+import {checkoutImeiFixture,exerciseCheckoutImei} from "./fixtures/checkout-imei.mjs";
 import {checkBulkGlassStock, createBulkGlassQueueFixture} from "./fixtures/bulk-glass-stock.mjs";
 import {counterBillFixture, checkCounterBillStatus} from "./fixtures/counter-bill-status.mjs";
 import {chromium} from "playwright";
@@ -82,6 +83,7 @@ try{
     const batchDrafts=new Map(),batchOriginals=new Map();
     const p=await ctx.newPage();p.on("pageerror",e=>errors.push(e.message));
     const scopedState=scopedCatalog(role);
+    const checkoutDevice=checkoutImeiFixture(scopedState, role, shop);
     scopedState.sales=[{
       id:"ci-warranty-receipt",invoiceNo:"QA-WARRANTY-0001",date:"2026-01-02",time:"10:34",
       customer:{name:"CI Warranty Customer",phone:"9000001000"},customerId:null,payment:"Cash",
@@ -99,6 +101,8 @@ try{
      const headers={"access-control-allow-origin":"*","access-control-allow-headers":"*","access-control-allow-methods":"GET,POST,PATCH,DELETE,OPTIONS","content-type":"application/json"};
      const json=(data,status=200)=>route.fulfill({status,headers,body:JSON.stringify(data)});
      if(req.method()==="OPTIONS")return route.fulfill({status:204,headers});
+     const checkoutResponse=checkoutDevice.route(u, req, json);
+     if(checkoutResponse)return checkoutResponse;
      if(checkingManual && u.pathname.startsWith("/functions/v1/ai-"))manualAiRequests.push(u.pathname);
      if(u.pathname==="/auth/v1/token"){
       signInCount++;
@@ -1082,6 +1086,14 @@ try{
        results.push({platform,role,feature:key,status:"rendered"});
       }
       await p.screenshot({path:"visual-review/platforms/"+platform+"-manager.png",animations:"disabled"});
+     }
+     if(!mobile||shell==="mobile"){
+      await p.goto(url+"?page=sell",{waitUntil:"domcontentloaded"});
+      await p.locator('#page[data-current-page="sell"]').waitFor();
+      await exerciseCheckoutImei(p, role, checkoutDevice, {
+       reload: mobile,checkLayout:mobile?()=>checkMobileLayout(p,role+"-checkout-imei-photo",true):undefined,
+      });
+      results.push({platform,role,feature:"phone IMEI reservation and private bill photo through checkout",status:"functional"});
      }
      assert.deepEqual(errors,[],"Uncaught errors for "+platform+"/"+role);
      console.log("PASS variant "+platform+" "+role+" login and route coverage; mocked cloud only");

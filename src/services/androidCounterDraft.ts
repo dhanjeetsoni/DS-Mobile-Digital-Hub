@@ -11,6 +11,7 @@ export interface AndroidCounterDraft {
   cashReceived: string;
   split: {active:boolean; cash:string; upi:string; card:string; credit:string};
   checkoutOpen: boolean;
+  billPhotoDraftId?: string;
   receiptId: string | null;
   pendingOperation: string | null;
 }

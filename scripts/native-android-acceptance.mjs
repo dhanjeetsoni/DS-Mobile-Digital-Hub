@@ -456,14 +456,21 @@ for(const role of ["staff","manager"]){
       }
       await p.screenshot({path:"visual-review/platforms/"+platform+"-manager.png",animations:"disabled"});
      }
-     {
-      await p.goto(url+"?page=sell",{waitUntil:"domcontentloaded"});
-      await p.locator('#page[data-current-page="sell"]').waitFor();
-      await exerciseCheckoutImei(p, role, checkoutDevice, {
-       reload: mobile,checkLayout:()=>checkMobileLayout(p,role+"-checkout-imei-photo",true),
-      });
-      results.push({platform,role,feature:"phone IMEI reservation and private bill photo through checkout",status:"functional"});
+     if(role==="staff"){
+      await p.getByRole("navigation",{name:"Primary navigation"}).getByRole("button",{name:"Sell",exact:true}).click();
+     }else{
+      await p.getByRole("button",{name:"Open global tool search"}).click();
+      await p.getByRole("textbox",{name:"Find a tool"}).fill("sell");
+      await p.locator('[data-command-key="sell"]').click();
      }
+     await p.locator('#page[data-current-page="sell"]').waitFor();
+     await exerciseCheckoutImei(p, role, checkoutDevice, {
+      reload:true,checkLayout:()=>checkMobileLayout(p,role+"-checkout-imei-photo",true),
+      waitForKeyboardClose:async()=>{
+       for(let attempt=0;attempt<12&&keyboardShown();attempt++)await new Promise(resolve=>setTimeout(resolve,200));
+      },
+     });
+     results.push({platform,role,feature:"phone IMEI reservation and private bill photo through checkout",status:"functional"});
      writeFileSync("visual-review/platforms/"+role+"-memory.txt",adb("shell","dumpsys","meminfo",packageName));
      assert.equal(adb("shell","pidof",packageName).split(/\s+/)[0],launchPid,"App process restarted during "+role);
      assert.deepEqual(errors,[],"Uncaught errors for "+platform+"/"+role);

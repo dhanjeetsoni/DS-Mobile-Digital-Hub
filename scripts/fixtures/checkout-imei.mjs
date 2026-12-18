@@ -79,18 +79,25 @@ export function checkoutImeiFixture(state, role, shop) {
   };
 }
 
-export async function exerciseCheckoutImei(page, role, fixture, { reload = false, checkLayout } = {}) {
+export async function exerciseCheckoutImei(page, role, fixture, { reload = false, checkLayout, waitForKeyboardClose } = {}) {
   fixture.start();
   const search=page.getByRole("textbox",{name:"Search products to sell",exact:true});
   await search.fill(phone.sku);
   const card=page.locator(".seller-product").filter({hasText:phone.name});
-  await card.getByRole("button",{name:"Add to Bill",exact:true}).click();
-  await search.fill("");
+  const add=card.getByRole("button",{name:"Add to Bill",exact:true});
+  await add.waitFor();
+  await search.blur();
+  await waitForKeyboardClose?.();
+  await add.click();
+  await page.locator(".cart-line").filter({hasText:phone.name}).waitFor();
   await page.getByRole("button",{name:/Complete Checkout & Print Bill/}).click();
   const submit=page.getByRole("button",{name:"Generate & Print Invoice",exact:true});
   const input=page.getByRole("textbox",{name:phone.name+" IMEI 1",exact:true});
   await input.waitFor();
-  await page.getByPlaceholder("Customer name",{exact:true}).fill("QA device checkout");
+  const customer = page.getByPlaceholder("Customer name",{exact:true});
+  await customer.fill("QA device checkout");
+  await customer.blur();
+  await waitForKeyboardClose?.();
   await submit.click();
   await page.getByText(/enter the 15-digit IMEI 1/).waitFor();
 

@@ -563,7 +563,7 @@ jobs:
       - name: Upgrade the signed APK and verify the rendered login screen
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
-          api-level: 34
+          api-level: 36
           arch: x86_64
           target: google_apis
           disable-animations: true

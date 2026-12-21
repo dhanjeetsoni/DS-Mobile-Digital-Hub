@@ -5,6 +5,7 @@ import type {Database} from "../types";
 import {supabase} from "../services/supabaseClient";
 import {BILL_PHOTOS_CHANGED,readPendingBillPhotos,type PendingBillPhoto} from "../services/saleBillPhotos";
 import {sqliteList} from "../services/localSqlite";
+import {hasSnapshotReview,pendingScopedQueueRows} from "../services/scopedRecovery";
 import {QUEUE_CHANGED, STATE_DIRTY} from "../services/syncWake";
 import {billModules, billNeedsReview, isDelivered, mergeCounterBills, pendingCounterBills, type CounterBill} from "../services/counterBillStatus";
 
@@ -35,13 +36,15 @@ function telegramLabel(bill: CounterBill) {
 
 type StockReview = {reference:string; total:number; paid:number; due:number; items:{name:string; quantity:string}[]};
 
+export type DeviceSyncResult = {processed:number; failed:number; status:"synced" | "pending" | "review"};
+
 type Props = {
   key?: string;
   profileId: string;
   storeId: string;
   role: string;
-  readSnapshot: () => {base: Database; local: Database} | undefined;
-  syncNow: () => Promise<{processed: number; failed: number}>;
+  readSnapshot: () => {base: Database; local: Database; verified: boolean} | undefined;
+  syncNow: () => Promise<DeviceSyncResult>;
   onClose: () => void;
 };
 
@@ -60,6 +63,7 @@ export function CounterBillStatus({profileId, storeId, role, readSnapshot, syncN
   const [online, setOnline] = useState(navigator.onLine);
   const [cloudError, setCloudError] = useState(false);
   const [localError, setLocalError] = useState(false);
+  const [localReview, setLocalReview] = useState(false);
   const [busy, setBusy] = useState<"refresh" | "sync" | "retry" | "stock" | "">("");
   const [stockReview,setStockReview]=useState<{bill:CounterBill; details:StockReview}>();
   const [feedback, setFeedback] = useState("");
@@ -93,7 +97,11 @@ export function CounterBillStatus({profileId, storeId, role, readSnapshot, syncN
             const scope={profileId,storeId};
             const [rows,attachments]=await Promise.allSettled([sqliteList(),readPendingBillPhotos(scope)]);
             if (!subscribed) return;
-            if(rows.status==="fulfilled")setLocal(pendingCounterBills(rows.value,scope,snapshotReader.current()));
+            if (rows.status === "fulfilled") {
+              const snapshot = snapshotReader.current();
+              setLocal(pendingCounterBills(rows.value, scope, snapshot));
+              setLocalReview(hasSnapshotReview(pendingScopedQueueRows(rows.value, scope, snapshot?.verified ? snapshot.base : undefined)));
+            }
             if(attachments.status==="fulfilled")setPhotos(attachments.value);
             setLocalError(rows.status==="rejected");
             setPhotoError(attachments.status==="rejected");
@@ -171,7 +179,11 @@ export function CounterBillStatus({profileId, storeId, role, readSnapshot, syncN
     try {
       if (action === "sync") {
         const result = await syncNow();
-        if (active.current) setFeedback(result.failed ? "Some operations still need sync review." : `${result.processed} device operations synced.`);
+        if (active.current) {
+          if (result.status === "review") setFeedback("Saved changes need review.");
+          else if (result.status === "pending") setFeedback("Sync is still pending. Saved bills and changes are kept on this device.");
+          else setFeedback(result.processed ? `${result.processed} device operations synced.` : "Sync verified.");
+        }
       }
       if (action === "retry") {
         const {data, error} = await supabase.rpc("retry_telegram_bill", {p_id:bill!.outboxId});
@@ -229,6 +241,7 @@ export function CounterBillStatus({profileId, storeId, role, readSnapshot, syncN
         cloudError ? "Cloud check unavailable · any displayed cloud status is from the last check" :
         cloud ? `Cloud checked ${new Date(cloud.checkedAt).toLocaleTimeString("en-IN", {timeZone:"Asia/Kolkata"})} IST` : "Checking cloud status…"}</span>
     </div>
+    {localReview && <p className="hint" role="status">This device has saved changes awaiting review. Use Export pending data in Tools to keep a copy for reconciliation.</p>}
     {localError && <p className="hint" role="status">This device’s offline queue could not be read.</p>}
     {photoError&&<p className="hint" role="status">This device’s pending bill photos could not be checked.</p>}
     {photos.length>0&&<details className="counter-bill-photos">

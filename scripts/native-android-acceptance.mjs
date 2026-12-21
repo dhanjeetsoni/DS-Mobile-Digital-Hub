@@ -483,6 +483,25 @@ for(const role of ["staff","manager"]){
       },
      });
      results.push({platform,role,feature:"phone IMEI reservation and private bill photo through checkout",status:"functional"});
+     if (role === "manager") {
+      await p.getByRole("button",{name:"Open global tool search"}).click();
+      await p.getByRole("textbox",{name:"Find a tool"}).fill("invoices");
+      await p.locator('[data-command-key="invoices"]').click();
+      const invoices = p.getByRole("table",{name:"Invoice history"});
+      const view = invoices.getByRole("button",{name:"View / Print",exact:true}).first();
+      await view.waitFor();
+      await view.scrollIntoViewIfNeeded();
+      assert(await invoices.evaluate(table => {
+       const bounds=table.getBoundingClientRect();
+       return table.scrollWidth<=table.clientWidth+1&&Array.from(table.querySelectorAll("button")).every(button=>{
+        const buttonBounds=button.getBoundingClientRect();
+        return buttonBounds.left>=bounds.left-1&&buttonBounds.right<=bounds.right+1&&buttonBounds.height>=44
+         &&button.scrollWidth<=button.clientWidth+1&&getComputedStyle(button).whiteSpace==="nowrap";
+       });
+      }),"Phone invoice rows clip or wrap their action labels");
+      await view.click();
+      await p.getByRole("button",{name:"Close invoice",exact:true}).click();
+     }
      writeFileSync("visual-review/platforms/"+role+"-memory.txt",adb("shell","dumpsys","meminfo",packageName));
      assert.equal(adb("shell","pidof",packageName).split(/\s+/)[0],launchPid,"App process restarted during "+role);
      assert.deepEqual(errors,[],"Uncaught errors for "+platform+"/"+role);

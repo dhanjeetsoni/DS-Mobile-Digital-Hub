@@ -55,6 +55,33 @@ ${webView}}
   } else throw Error("Could not find generated MainActivity lifecycle hook.");
 }
 
+// Android 15+ draws the activity behind the status and navigation bars. Fit
+// the native WebView container so older WebView providers also get a safe area.
+const insetMarker = "// jai-ambey Android window insets";
+if (!content.includes(insetMarker)) {
+  const insetRegistration = `
+    ${insetMarker}
+    if (android.os.Build.VERSION.SDK_INT >= 35) {
+      androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+      val contentRoot = findViewById<android.view.ViewGroup>(android.R.id.content)
+      contentRoot.setBackgroundResource(R.color.jai_ambey_launch_background)
+      androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(contentRoot) { view, windowInsets ->
+        val types = androidx.core.view.WindowInsetsCompat.Type.systemBars() or
+          androidx.core.view.WindowInsetsCompat.Type.displayCutout()
+        val safe = windowInsets.getInsets(types)
+        view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+        androidx.core.view.WindowInsetsCompat.Builder(windowInsets)
+          .setInsets(types, androidx.core.graphics.Insets.NONE)
+          .build()
+      }
+      androidx.core.view.ViewCompat.requestApplyInsets(contentRoot)
+    }
+`;
+  const lifecycle = "super.onCreate(savedInstanceState)";
+  if (!content.includes(lifecycle)) throw Error("Could not install Android window insets.");
+  content = content.replace(lifecycle, lifecycle + insetRegistration);
+}
+
 const manifestPath = path.join(main,"AndroidManifest.xml");
 const manifest = fs.readFileSync(manifestPath,"utf8");
 let count = 0;

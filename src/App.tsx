@@ -7,7 +7,7 @@ import {useCheckoutBillPhotos} from "./hooks/useCheckoutBillPhotos";
 import {CheckoutImeiFields} from "./components/CheckoutImeiFields";
 import {hasCheckoutImei, needsCheckoutImeiSync, prepareCheckoutImeis, isPhoneProduct, type CheckoutCartLine} from "./utils/checkoutImeis";
 import {BillPhotoPicker,SaleBillPhotos} from "./components/BillPhotos";
-import {discardStagedBillPhotos,readPendingBillPhotos,stageBillPhotos,wakeBillPhotos} from "./services/saleBillPhotos";
+import {BILL_PHOTOS_CHANGED,discardStagedBillPhotos,readPendingBillPhotos,stageBillPhotos,wakeBillPhotos} from "./services/saleBillPhotos";
 import {estimateToCart} from "./utils/estimateToCart";
 import React, { useState, useEffect, useLayoutEffect, useRef, useMemo } from "react";
 import {
@@ -147,10 +147,10 @@ import {readScopedSnapshot,writeScopedSnapshot} from "./services/scopedSnapshotC
 import { syncOutOfStockTimestamps } from "./utils/outOfStockTracker";
 import { sqliteList } from "./services/localSqlite";
 import { mergeStoreState, sameState } from "./services/syncMerge";
-import {scopedQueueRows, scopeMatches, chooseSnapshotRecovery} from "./services/scopedRecovery";
+import {scopedQueueRows, pendingScopedQueueRows, hasSnapshotReview, scopeMatches, chooseSnapshotRecovery} from "./services/scopedRecovery";
 import { saveSnapshotRecovery, readSnapshotRecovery, clearSnapshotRecovery, archiveSnapshotRecovery, persistBulkStock } from "./services/repository";
 import {EncryptedBackupPanel} from "./components/EncryptedBackupPanel";
-import {CounterBillStatus} from "./components/CounterBillStatus";
+import {CounterBillStatus,type DeviceSyncResult} from "./components/CounterBillStatus";
 import {TelegramBillMonitor} from "./components/TelegramBillMonitor";
 import {emitSyncEvent,QUEUE_CHANGED,STATE_DIRTY,createSyncWake} from "./services/syncWake";
 import {availableStock,combineStockCaps,emptyStockView,pendingSaleCaps,reconcileStockRead,readScopedStock,cacheScopedStock,skuStockKey,type StockView} from "./utils/stockConsistency";
@@ -326,6 +326,7 @@ export default function App() {
   dbRef.current = db;
   const cloudBaseRef = useRef<{state:Database;version:number;profileId:string;storeId:string}|null>(null);
   const savingCloudRef = useRef(false);
+  const syncSnapshotRef = useRef<(() => Promise<void>) | null>(null);
   const offlineBootstrapRef = useRef(false);
   const snapshotReviewRef = useRef(false);
 
@@ -1496,11 +1497,22 @@ export default function App() {
       } catch(error){console.warn("Cloud snapshot save failed; local recovery retained",error);if(active&&scopeMatches(cloudBaseRef.current,base))setCloudStatus("sync-error");}
       finally{savingCloudRef.current=false;}
     };
+    let inFlight: Promise<void> | null = null;
+    const syncSnapshot = () => {
+      if (!inFlight) inFlight = run().finally(() => { inFlight = null; });
+      return inFlight;
+    };
+    syncSnapshotRef.current = syncSnapshot;
     let dirtyTimer:number|undefined;
-    const dirty=()=>{window.clearTimeout(dirtyTimer);dirtyTimer=window.setTimeout(run,150);};
-    const timer=window.setTimeout(run,150), interval=window.setInterval(run,2000);
-    window.addEventListener(STATE_DIRTY,dirty);window.addEventListener("online",run);
-    return()=>{active=false;window.clearTimeout(timer);window.clearTimeout(dirtyTimer);window.clearInterval(interval);window.removeEventListener(STATE_DIRTY,dirty);window.removeEventListener("online",run);};
+    const dirty=()=>{window.clearTimeout(dirtyTimer);dirtyTimer=window.setTimeout(syncSnapshot,150);};
+    const timer=window.setTimeout(syncSnapshot,150), interval=window.setInterval(syncSnapshot,2000);
+    window.addEventListener(STATE_DIRTY,dirty);window.addEventListener("online",syncSnapshot);
+    return()=>{
+      active=false;
+      if (syncSnapshotRef.current === syncSnapshot) syncSnapshotRef.current = null;
+      window.clearTimeout(timer);window.clearTimeout(dirtyTimer);window.clearInterval(interval);
+      window.removeEventListener(STATE_DIRTY,dirty);window.removeEventListener("online",syncSnapshot);
+    };
   }, [cloudReady,cloudProfile?.store_id,cloudProfile?.id,gateUnlocked]);
 
   // Server-side committed-outbox wake is authoritative. The connectivity
@@ -1530,10 +1542,13 @@ export default function App() {
     const check = async () => {
       if(!scope)return;
       try {
-        const rows = scopedQueueRows(await sqliteList(),scope);
-        if (active&&scopeMatches(cloudBaseRef.current,scope)) {
-          setPendingSyncCount(rows.length);
-          if(rows.some(row=>row.operation==="snapshot_conflict")){snapshotReviewRef.current=true;setCloudStatus("sync-error");}
+        const [stored, photos] = await Promise.all([sqliteList(), readPendingBillPhotos(scope)]);
+        const base = cloudBaseRef.current;
+        if (active&&scopeMatches(base,scope)) {
+          const rows = pendingScopedQueueRows(stored, scope, offlineBootstrapRef.current ? undefined : base?.state);
+          setPendingSyncCount(rows.length + photos.length);
+          snapshotReviewRef.current = hasSnapshotReview(rows);
+          if (snapshotReviewRef.current) setCloudStatus("sync-error");
         }
       } catch {
         if(active&&scopeMatches(cloudBaseRef.current,scope))setCloudStatus("sync-error");
@@ -1541,9 +1556,67 @@ export default function App() {
     };
     check();
     window.addEventListener(QUEUE_CHANGED,check);
+    window.addEventListener(BILL_PHOTOS_CHANGED,check);
     const t = window.setInterval(check, 4000);
-    return () => { active = false; window.removeEventListener(QUEUE_CHANGED,check);window.clearInterval(t); };
+    return () => { active = false; window.removeEventListener(QUEUE_CHANGED,check);window.removeEventListener(BILL_PHOTOS_CHANGED,check);window.clearInterval(t); };
   }, [cloudProfile?.id,cloudProfile?.store_id]);
+
+  const syncThisDevice = async (): Promise<DeviceSyncResult> => {
+    const base = cloudBaseRef.current;
+    if (!navigator.onLine || !base || !scopeMatches(base, {profileId:cloudProfile?.id, storeId:cloudProfile?.store_id})) {
+      return {processed:0, failed:0, status:"pending"};
+    }
+    const {profileId, storeId} = base;
+    const scope = {profileId, storeId};
+    const current = () => scopeMatches(cloudBaseRef.current, scope);
+    let result = {processed:0, failed:0};
+    try {
+      result = await flushOfflineQueue();
+      if (!current()) return {...result, status:"pending"};
+
+      // A successful queue flush does not confirm the shop snapshot, local
+      // recovery journal or staged bill photos.
+      await syncSnapshotRef.current?.();
+      if (!current()) return {...result, status:"pending"};
+      const verifiedProfile = await getCurrentProfile();
+      if (!current() || verifiedProfile?.id !== profileId || verifiedProfile.store_id !== storeId) {
+        return {...result, status:"pending"};
+      }
+      const fresh = await loadCloudState(verifiedProfile);
+      if (!current()) return {...result, status:"pending"};
+      if (!fresh?.state || fresh.storeId !== storeId || !Number.isSafeInteger(fresh.version)) {
+        throw Error("Could not verify cloud state");
+      }
+      await acceptRemoteState(fresh.state, fresh.version, profileId, storeId);
+      if (!current()) return {...result, status:"pending"};
+      await syncSnapshotRef.current?.();
+      const confirmed = cloudBaseRef.current;
+      if (!current() || !confirmed) return {...result, status:"pending"};
+      const settled = !savingCloudRef.current && confirmed.version >= fresh.version && sameState(confirmed.state, dbRef.current);
+      const cacheSaved = settled && await cacheCloudSnapshot(confirmed, dbRef.current);
+      const [rows, photos] = await Promise.all([sqliteList(), readPendingBillPhotos(scope)]);
+      if (!current()) return {...result, status:"pending"};
+      const pending = pendingScopedQueueRows(rows, scope, confirmed.state);
+      setPendingSyncCount(pending.length + photos.length);
+      const needsReview = hasSnapshotReview(pending);
+      snapshotReviewRef.current = needsReview;
+      if (needsReview || result.failed || !cacheSaved) {
+        setCloudStatus("sync-error");
+        return {...result, status:needsReview ? "review" : "pending"};
+      }
+      if (savingCloudRef.current || !sameState(cloudBaseRef.current?.state, dbRef.current)) {
+        return {...result, status:"pending"};
+      }
+      setCloudStatus("online");
+      return {...result, status:pending.length || photos.length ? "pending" : "synced"};
+    } catch (error) {
+      console.warn("Device sync could not be confirmed", error);
+      if (current()) setCloudStatus(navigator.onLine ? "sync-error" : "offline");
+      return {...result, status:"pending"};
+    } finally {
+      if (current()) emitSyncEvent(QUEUE_CHANGED);
+    }
+  };
 
   // Phase 17.6 (DS Mobile usability suggestion §8.3): "a small persistent
   // last-synced-Xs-ago / offline indicator". Deliberately not a new sync
@@ -4718,33 +4791,33 @@ export default function App() {
             <div className="section-head">
               <h2>All Invoices ({visibleSales.length})</h2>
             </div><RetailPageNav page={invoiceSlice} onChange={setInvoicePage} label="Invoice history"/>
-            <div className="table-wrap">
+            <div className="table-wrap ds-invoice-list">
               {visibleSales.length === 0 ? (
                 <div className="empty">No invoices recorded yet.</div>
               ) : (
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Invoice #</th>
-                      <th>Date</th>
-                      <th>Customer</th>
-                      <th>Items</th>
-                      <th>Payment</th>
-                      <th>Total</th>
-                      <th>Status</th>
-                      <th>Action</th>
+                <table role="table" aria-label="Invoice history">
+                  <thead role="rowgroup">
+                    <tr role="row">
+                      <th scope="col" role="columnheader">Invoice #</th>
+                      <th scope="col" role="columnheader">Date</th>
+                      <th scope="col" role="columnheader">Customer</th>
+                      <th scope="col" role="columnheader">Items</th>
+                      <th scope="col" role="columnheader">Payment</th>
+                      <th scope="col" role="columnheader">Total</th>
+                      <th scope="col" role="columnheader">Status</th>
+                      <th scope="col" role="columnheader">Action</th>
                     </tr>
                   </thead>
-                  <tbody>
+                  <tbody role="rowgroup">
                     {invoiceSlice.rows.map((s) => (
-                      <tr key={s.id}>
-                        <td><b>{s.invoiceNo}</b></td>
-                        <td>{s.date}</td>
-                        <td>{s.customer?.name || "Walk-in"}</td>
-                        <td>{s.items.length}</td>
-                        <td>{s.payment}</td>
-                        <td><b>{inr(s.total)}</b></td>
-                        <td>
+                      <tr role="row" key={s.id}>
+                        <td className="ds-invoice-reference" role="cell"><b>{s.invoiceNo}</b></td>
+                        <td className="ds-invoice-date" role="cell">{s.date}</td>
+                        <td className="ds-invoice-customer" role="cell">{s.customer?.name || "Walk-in"}</td>
+                        <td className="ds-invoice-items" role="cell">{s.items.length}<span className="ds-invoice-mobile-label"> items</span></td>
+                        <td className="ds-invoice-payment" role="cell">{s.payment}</td>
+                        <td className="ds-invoice-total" role="cell"><b>{inr(s.total)}</b></td>
+                        <td className="ds-invoice-status" role="cell">
                           <span className={`badge ${s.status === "Cancelled" ? "red" : s.dueAmount > 0.005 ? "due" : "paid"}`}>{s.status}</span>
                           {s.status !== "Cancelled" && (
                             <div className="hint">
@@ -4752,8 +4825,8 @@ export default function App() {
                             </div>
                           )}
                         </td>
-                        <td>
-                          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                        <td className="ds-invoice-action-cell" role="cell">
+                          <div className="ds-invoice-actions">
                             <button
                               className="btn sm primary"
                               disabled={isStaffIdentity&&!readCachedStaffSession()?.allowedSections?.includes("billHistory")}
@@ -6255,7 +6328,7 @@ export default function App() {
                   const base=cloudBaseRef.current;
                   if(checkoutInFlight.current||updateCounterBusy.current||repaymentInFlight.current)return "Finish the current counter work before updating.";
                   if(!scopeMatches(base,scope)||!base||savingCloudRef.current)return "Wait until the shop has finished syncing.";
-                  if(scopedQueueRows(rows,scope).length||photos.length||snapshotReviewRef.current)
+                  if(pendingScopedQueueRows(rows,scope,offlineBootstrapRef.current ? undefined : base.state).length||photos.length)
                     return "Sync or review the pending bills and photos before updating.";
                   if(!sameState(base.state,dbRef.current))return "Wait for the latest shop changes to sync.";
                   return null;
@@ -6313,14 +6386,16 @@ export default function App() {
               pendingSyncCount={pendingSyncCount}
               simplified={cloudProfile?.role === "staff"}
               onRetry={async () => {
-                try {
-                  const r = await flushOfflineQueue();
-                  showToast(`${r.processed} sync ho gaye${r.failed ? `, ${r.failed} retry hongi` : ""}.`, r.failed ? "amber" : "green");
-                  return r;
-                } catch {
-                  showToast("Abhi sync nahi ho paaya — internet check karo.", "red");
-                  return { processed: 0, failed: 0 };
+                const r = await syncThisDevice();
+                if (r.status === "review") {
+                  setBillStatusOpen(true);
+                  showToast("This device has changes saved for review.", "amber");
+                } else if (r.status === "synced") {
+                  showToast(r.processed ? `${r.processed} entries synced.` : "Sync verified.", "green");
+                } else {
+                  showToast(navigator.onLine ? "Sync is still pending. Check Bills & Sync." : "Connect to the internet to sync.", "amber");
                 }
+                return r;
               }}
             /></div>
             {cloudProfile?.id && pendingSyncCount>0 && <button className="btn sm" title="Export this account's pending local recovery data" onClick={async()=>{
@@ -6556,9 +6631,9 @@ export default function App() {
         storeId={cloudProfile.store_id} profileId={cloudProfile.id} role={cloudProfile.role}
         readSnapshot={()=> {
           const base=cloudBaseRef.current;
-          if(scopeMatches(base,{profileId:cloudProfile.id,storeId:cloudProfile.store_id})&&base)return {base:base.state,local:dbRef.current};
+          if(scopeMatches(base,{profileId:cloudProfile.id,storeId:cloudProfile.store_id})&&base)return {base:base.state,local:dbRef.current,verified:!offlineBootstrapRef.current};
         }}
-        syncNow={()=>{emitSyncEvent(STATE_DIRTY);return flushOfflineQueue();}} onClose={()=>setBillStatusOpen(false)}
+        syncNow={syncThisDevice} onClose={()=>setBillStatusOpen(false)}
       />}
       {isPurchaseBillReviewOpen && ownerMode && !isStaffIdentity && <PurchaseBillReviewModal key={cloudProfile?.id||"local"} connected={!!cloudProfile?.store_id&&["owner","manager"].includes(cloudProfile?.role)} storeId={cloudProfile?.store_id||""} products={db.products} purchases={db.purchases} glassPrices={db.settings.glassPrices} onClose={()=>setIsPurchaseBillReviewOpen(false)} onPosted={async()=>{const scope=cloudBaseRef.current;if(!scope)return false;const fresh=await loadCloudState();if(!fresh?.state||fresh.storeId!==scope.storeId||!scopeMatches(cloudBaseRef.current,scope))return false;await acceptRemoteState(fresh.state,fresh.version,scope.profileId,scope.storeId);return (cloudBaseRef.current?.version||0)>=fresh.version;}}/>}
       {editingProduct && ownerMode && !isStaffIdentity && (

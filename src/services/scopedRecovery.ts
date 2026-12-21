@@ -13,6 +13,22 @@ export function scopedQueueRows(rows:readonly (readonly unknown[])[],scope:Scope
   }catch{return [];}
  });
 }
+export function pendingScopedQueueRows(rows:readonly (readonly unknown[])[], scope:Scope, confirmed?:Database) {
+  return scopedQueueRows(rows, scope).filter(row => {
+    if (!confirmed || (row.operation !== "snapshot_conflict" && row.operation !== "snapshot_recovery")) return true;
+    const {base,local}=row.payload as Recovery;
+    if (!base || !local || typeof base !== "object" || typeof local !== "object") return true;
+    // Keep the journal for export. An old recovery entry stops blocking sync
+    // only when replaying its delta would make no change to confirmed state.
+    const merged=mergeStoreState(base,local,confirmed);
+    return !!merged.conflicts.length || !sameState(merged.state,confirmed);
+  });
+}
+
+export function hasSnapshotReview(rows:ReturnType<typeof scopedQueueRows>) {
+  return rows.some(row => row.operation === "snapshot_conflict"
+    || row.operation === "snapshot_recovery" && Array.isArray(row.payload.conflicts) && row.payload.conflicts.length > 0);
+}
 // Reconcile the two independently durable recovery sources. The cache is
 // captured at each edit; SQLite may contain a distinct interrupted write.
 // Never silently discard the SQLite branch when both contain changes.

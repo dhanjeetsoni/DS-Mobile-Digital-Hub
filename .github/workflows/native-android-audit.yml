@@ -118,7 +118,7 @@ jobs:
       - name: Install debug APK and test native WebView
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
-          api-level: 34
+          api-level: ${{ matrix.width == 320 && 36 || 34 }}
           arch: x86_64
           target: google_apis
           disable-animations: true

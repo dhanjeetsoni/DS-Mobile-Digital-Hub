@@ -4,10 +4,14 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 
-def check(path, package, phase):
+def check(path, package, phase, min_webview_top="0"):
     nodes = [n for n in ET.parse(path).iter("node") if n.get("package") == package]
     assert nodes, "Expected application is not in foreground"
-    assert any(n.get("class") == "android.webkit.WebView" for n in nodes), "No native WebView"
+    webviews = [n for n in nodes if n.get("class") == "android.webkit.WebView"]
+    assert webviews, "No native WebView"
+    if int(min_webview_top):
+        roots = [re.match(r"\[\d+,(\d+)\]", n.get("bounds", "")) for n in webviews]
+        assert any(m and int(m[1]) >= int(min_webview_top) for m in roots), "WebView starts behind the Android status bar"
     def label(n):
         return " ".join((n.get("text", "") + " " + n.get("content-desc", "")).split()).casefold()
     def visible(n):

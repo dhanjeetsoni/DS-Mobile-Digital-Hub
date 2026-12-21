@@ -35,7 +35,7 @@ import {appendRepairStatus,REPAIR_STAGES,REPAIR_PAYMENT_METHODS,repairMoneyValid
 import {shiftCalendarMonths} from "./utils/businessPeriod";
 import {applyRepaymentDraft,type RepaymentInput,type RepaymentResult} from "./utils/repaymentDraft";
 import {supplierPaymentIssue,supplierBalanceAfterPayment} from "./utils/supplierPaymentGuard";
-import {catalogProductModels,createCatalogProductMatcher,rankCatalogSearchMatches} from "./utils/catalogIdentitySearch";
+import {catalogProductModels,createCatalogProductMatcher,normalizeCatalogSearch,rankCatalogSearchMatches} from "./utils/catalogIdentitySearch";
 import { Sidebar, PRIMARY_NAV_ITEMS, SECONDARY_NAV_ITEMS } from "./components/Sidebar";
 import { RetailCommandBar, RetailQuickRail } from "./components/RetailCommandBar";
 import {findWorkspaceRecords,type RecordHit} from "./utils/workspaceSearch";
@@ -490,6 +490,7 @@ export default function App() {
   // style photo-forward cards) or "table" (dense spreadsheet view, opt-in).
   const [productViewMode, setProductViewMode] = useState<"grid" | "table">("grid");
   const [inventoryQuery,setInventoryQuery]=useState("");
+  const inventorySearchKey = normalizeCatalogSearch(inventoryQuery);
   const [focusCustomerId,setFocusCustomerId]=useState<string|null>(null);
   const [focusImei,setFocusImei]=useState<{query:string;revision:number}|null>(null);
   const [customerFocusRevision,setCustomerFocusRevision]=useState(0);
@@ -497,7 +498,7 @@ export default function App() {
   const [inventoryStock,setInventoryStock]=useState("all");
   const [inventorySort,setInventorySort]=useState("name");
   const [inventoryPage,setInventoryPage]=useState(1),[invoicePage,setInvoicePage]=useState(1),[sellPage,setSellPage]=useState(1);
-  useEffect(()=>setInventoryPage(1),[inventoryQuery,inventoryCategory,inventoryStock,inventorySort]);
+  useEffect(()=>setInventoryPage(1),[inventorySearchKey,inventoryCategory,inventoryStock,inventorySort]);
   // Phase 7: dedicated product detail page — set to a product id to show
   // a full-page takeover (App.tsx renders ProductDetailView instead of the
   // normal page body while this is set) instead of a modal, matching how
@@ -950,6 +951,7 @@ export default function App() {
 
   // New Sale POS states
   const [sellSearchQuery, setSellSearchQuery] = useState("");
+  const sellSearchKey = normalizeCatalogSearch(sellSearchQuery);
   // Phase 8 — AI-powered search, additive on top of the instant keyword
   // filter below (never instead of it). Debounced separately so typing
   // itself never waits on a network call; ids here get UNIONED into
@@ -957,25 +959,24 @@ export default function App() {
   // instant filter already found.
   const aiScope=JSON.stringify([cloudProfile?.store_id||"local",cloudProfile?.id||"local",ownerMode]);
   const [aiSearchResult,setAiSearchResult]=useState<{query:string;scope:string;ids:string[]}|null>(null);
-  const aiSearchMatchIds=aiSearchResult?.query===sellSearchQuery.trim()&&aiSearchResult.scope===aiScope?aiSearchResult.ids:[];
+  const aiSearchMatchIds=aiSearchResult?.query===sellSearchKey&&aiSearchResult.scope===aiScope?aiSearchResult.ids:[];
   useEffect(() => {
-    const query = sellSearchQuery.trim();
-    if (!gateUnlocked||currentPage!=="sell"||query.length<2) {setAiSearchResult(null);return;}
+    if (!gateUnlocked||currentPage!=="sell"||sellSearchKey.length<2) {setAiSearchResult(null);return;}
     let cancelled = false;
     const timer = setTimeout(() => {
       const items = catalogProducts
         .filter((p) => stockOf(p) > 0)
         .slice(0, 400)
         .map((p) => ({ id: p.id, name: p.name, brand: p.brand, category: p.category, compatibleModels: catalogProductModels(p) }));
-      void findAiSearchMatches(query, items).then((ids) => {
-        if (!cancelled) setAiSearchResult({query,scope:aiScope,ids});
+      void findAiSearchMatches(sellSearchKey, items).then((ids) => {
+        if (!cancelled) setAiSearchResult({query:sellSearchKey,scope:aiScope,ids});
       }).catch(()=>{if(!cancelled)setAiSearchResult(null);});
     }, 500);
     return () => { cancelled = true; clearTimeout(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sellSearchQuery,aiScope,gateUnlocked,currentPage]);
+  }, [sellSearchKey,aiScope,gateUnlocked,currentPage]);
   const [sellCategoryFilter, setSellCategoryFilter] = useState<string>("ALL");
-  useEffect(()=>setSellPage(1),[sellSearchQuery,sellCategoryFilter]);
+  useEffect(()=>setSellPage(1),[sellSearchKey,sellCategoryFilter]);
   // Step 4.2: the old flat, unconstrained "Discount (₹)" cart field has been
   // removed entirely — there is no manual discount override anywhere in the
   // app anymore. Whatever final price staff/owner types into a cart line IS
@@ -3893,7 +3894,7 @@ export default function App() {
           { id: "Cyber & Xerox", label: "🖨️ Cyber/Xerox" },
         ];
 
-        const searchQuery = sellSearchQuery.trim();
+        const searchQuery = sellSearchKey;
         const matchesProduct = createCatalogProductMatcher(searchQuery);
         const aiIds = new Set(aiSearchMatchIds);
         const candidateProds = catalogProducts.filter(p => {
@@ -3911,8 +3912,8 @@ export default function App() {
 
         const filteredProds=rankCatalogSearchMatches<Product>(candidateProds, searchQuery);
         const sellSlice=boundedPage<Product>(filteredProds,sellPage,60);
-        const recent=!sellSearchQuery&&sellCategoryFilter==="ALL"?recentCounterProducts<Product>(visibleSales,catalogProducts.filter(p=>stockOf(p)>0),6):[];
-        const favorites=!sellSearchQuery&&sellCategoryFilter==="ALL"?favoriteRows<Product>(posFavorites.ids,candidateProds,8):[];
+        const recent=!searchQuery&&sellCategoryFilter==="ALL"?recentCounterProducts<Product>(visibleSales,catalogProducts.filter(p=>stockOf(p)>0),6):[];
+        const favorites=!searchQuery&&sellCategoryFilter==="ALL"?favoriteRows<Product>(posFavorites.ids,candidateProds,8):[];
         return (
           <>
           <div className="jam-pos-bar"><div><strong>Quick Billing</strong><span>{filteredProds.length} {searchQuery ? "matches" : "available"} · {cart.reduce((n,i)=>n+i.qty,0)} in cart</span></div><div className="jam-pos-actions"><button className="btn sm" onClick={()=>setIsCameraScannerOpen(true)}><Camera size={15}/> Scan</button><button className="btn sm" onClick={()=>setIsQuickServiceOpen(true)}>+ Service</button><button className="btn primary sm" onClick={()=>document.getElementById("pos-cart-section")?.scrollIntoView({block:"start",behavior:"smooth"})}>View bill</button></div></div>
@@ -4506,7 +4507,7 @@ export default function App() {
 
       case "products": {
         const categories=[...new Set(catalogProducts.map(p=>p.category).filter(Boolean))].sort();
-        const query=inventoryQuery.trim();
+        const query=inventorySearchKey;
         const matchInventory=createCatalogProductMatcher(query);
         const candidates=catalogProducts.filter(p=>(!inventoryCategory||p.category===inventoryCategory)&&
           (inventoryStock==="all"||(inventoryStock==="available"&&stockOf(p)>0)||(inventoryStock==="low"&&stockOf(p)>0&&stockOf(p)<=p.minStock)||(inventoryStock==="out"&&stockOf(p)<=0))&&

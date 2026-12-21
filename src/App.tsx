@@ -4814,7 +4814,7 @@ export default function App() {
                         <td className="ds-invoice-reference" role="cell"><b>{s.invoiceNo}</b></td>
                         <td className="ds-invoice-date" role="cell">{s.date}</td>
                         <td className="ds-invoice-customer" role="cell">{s.customer?.name || "Walk-in"}</td>
-                        <td className="ds-invoice-items" role="cell">{s.items.length}<span className="ds-invoice-mobile-label"> items</span></td>
+                        <td className="ds-invoice-items" role="cell">{s.items.length}<span className="ds-invoice-mobile-label">{s.items.length === 1 ? " item" : " items"}</span></td>
                         <td className="ds-invoice-payment" role="cell">{s.payment}</td>
                         <td className="ds-invoice-total" role="cell"><b>{inr(s.total)}</b></td>
                         <td className="ds-invoice-status" role="cell">

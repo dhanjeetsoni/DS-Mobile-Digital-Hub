@@ -70,6 +70,7 @@ if (!content.includes(insetMarker)) {
           androidx.core.view.WindowInsetsCompat.Type.displayCutout()
         val safe = windowInsets.getInsets(types)
         view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+        androidx.core.view.WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = false
         androidx.core.view.WindowInsetsCompat.Builder(windowInsets)
           .setInsets(types, androidx.core.graphics.Insets.NONE)
           .build()

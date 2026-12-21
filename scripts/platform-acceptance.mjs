@@ -83,6 +83,8 @@ try{
     const batchDrafts=new Map(),batchOriginals=new Map();
     const p=await ctx.newPage();p.on("pageerror",e=>errors.push(e.message));
     const scopedState=scopedCatalog(role);
+    // The empty-queue recovery fixture starts after today's photo maintenance.
+    scopedState.settings.lastPhotoCleanupAt=new Date().toISOString();
     const checkoutDevice=checkoutImeiFixture(scopedState, role, shop, { optional: process.env.CI_PHONE_WITHOUT_IMEI === "1" });
     scopedState.sales=[{
       id:"ci-warranty-receipt",invoiceNo:"QA-WARRANTY-0001",date:"2026-01-02",time:"10:34",

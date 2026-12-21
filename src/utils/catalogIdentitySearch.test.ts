@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Product } from "../types";
-import { createCatalogProductMatcher, rankCatalogSearchMatches } from "./catalogIdentitySearch";
+import { createCatalogProductMatcher, normalizeCatalogSearch, rankCatalogSearchMatches } from "./catalogIdentitySearch";
 
 const items = [
   { name: "CI Product 001", sku: "CI-1" },
@@ -26,8 +26,16 @@ describe("catalog product search", () => {
       { name: "Classic Phone", brand: "Nokia", compatibleModels: [] },
     ] as Product[];
     const search = (query: string) => products.filter(p => createCatalogProductMatcher(query)(p));
-    expect(search("Original Display")).toEqual([products[0]]);
-    expect(search("Nokia")).toEqual(products);
-    expect(search("Nokia TA-1554")).toEqual(products.slice(0, 2));
+    const examples = [
+      { queries: ["Original Display", "ORIGINAL DISPLAY", "original display"], expected: [products[0]] },
+      { queries: ["Nokia", "NOKIA", "nokia"], expected: products },
+      { queries: ["Nokia TA-1554", "NOKIA TA-1554", "nOkIa ta-1554"], expected: products.slice(0, 2) },
+    ];
+    for (const { queries, expected } of examples) {
+      for (const query of queries) {
+        expect(normalizeCatalogSearch(query)).toBe(queries[0].toLowerCase());
+        expect(rankCatalogSearchMatches(search(query), query)).toEqual(expected);
+      }
+    }
   });
 });

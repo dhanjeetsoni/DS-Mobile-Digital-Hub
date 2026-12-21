@@ -99,7 +99,14 @@ export function checkoutImeiFixture(state, role, shop, { optional = false } = {}
 export async function exerciseCheckoutImei(page, role, fixture, { reload = false, checkLayout, waitForKeyboardClose, unlockAfterReload } = {}) {
   fixture.start();
   const search=page.getByRole("textbox",{name:"Search products to sell",exact:true});
-  await search.fill(phone.name);
+  const searchFor = async query => {
+    await search.fill(query);
+    // Finish Android IME composition before replacing the text in the next query.
+    await search.blur();
+    await waitForKeyboardClose?.();
+    assert.equal(await search.inputValue(), query);
+  };
+  await searchFor(phone.name);
   const results=page.locator(".seller-search-results .seller-product");
   const card=results.filter({has:page.getByText(phone.name,{exact:true}).and(page.locator(".product-card-name"))});
   const related=results.filter({hasText:"QA Edge Guard"});
@@ -112,13 +119,11 @@ export async function exerciseCheckoutImei(page, role, fixture, { reload = false
   });
   assert(thumbnail.loaded && thumbnail.width > 0 && thumbnail.width <= 56,
     "POS search renders the saved product photo as a thumbnail: "+JSON.stringify(thumbnail));
-  await search.fill(phone.brand);
+  await searchFor(phone.brand);
   await card.waitFor();
-  await search.fill(phone.sku);
+  await searchFor(phone.sku);
   const add=card.getByRole("button",{name:"Add to Bill",exact:true});
   await add.waitFor();
-  await search.blur();
-  await waitForKeyboardClose?.();
   await add.click();
   await page.locator(".cart-line").filter({hasText:phone.name}).waitFor();
   await page.getByRole("button",{name:/Complete Checkout & Print Bill/}).click();

@@ -2,9 +2,11 @@ import type { CartItem, Database, IMEIUnit, Product } from "../types";
 import { getAvailableStock, uid } from "./fifoEngine";
 import { validateDeviceIdentifiers } from "./retailIntegrity";
 
-export function requiresPhoneImei(item: Pick<CartItem, "category" | "isMobilePhone">) {
+export function isPhoneProduct(item: Pick<CartItem, "category" | "isMobilePhone">) {
   return Boolean(item.isMobilePhone || item.category === "New Mobile" || item.category === "Second-Hand Mobile");
 }
+
+export type CheckoutCartLine = CartItem & { imeiOmitted?: true };
 
 function productUnits(db: Database, product: Product) {
   return [...(product.units || []), ...(db.imeiRegistry || []).filter(unit => unit.productId === product.id)];
@@ -19,7 +21,7 @@ export function needsCheckoutImeiSync(state: Database, items: CartItem[]) {
   let needsSync = false;
   for (const item of items) {
     const product = state.products.find(candidate => candidate.id === item.productId);
-    if (item.isService || !(requiresPhoneImei(item) || product && requiresPhoneImei(product))) continue;
+    if (item.isService || !(isPhoneProduct(item) || product && isPhoneProduct(product))) continue;
     for (const imei of item.selectedImeis ?? []) {
       const existing = product ? productUnits(state, product).filter(unit => unit.imei1 === imei) : [];
       if (existing.some(unit => unit.status !== "In Stock")) {
@@ -40,12 +42,14 @@ export function prepareCheckoutImeis(
   const additions = new Map<string, IMEIUnit[]>();
   const newRegistry: IMEIUnit[] = [];
   const claimed = new Set<string>();
-  const items = cart.map(item => {
+  const items = cart.map((item): CheckoutCartLine => {
     const product = products.get(item.productId);
-    if (item.isService || !product || !(requiresPhoneImei(item) || requiresPhoneImei(product))) return item;
-    const entered = item.imeiDraft ?? item.selectedImeis ?? [];
+    if (item.isService || !product || !(isPhoneProduct(item) || isPhoneProduct(product))) return item;
+    const { imeiDraft, ...line } = item;
+    const entered = (imeiDraft ?? item.selectedImeis ?? []).map(value => value.trim()).filter(Boolean);
+    if (!entered.length) return { ...line, selectedImeis: [], imeiOmitted: true };
     if (entered.length !== item.qty || entered.some(imei => !/^\d{15}$/.test(imei))) {
-      throw Error(`${item.name}: enter the 15-digit IMEI 1 for each phone.`);
+      throw Error(`${item.name}: enter one 15-digit IMEI 1 per phone, or clear the field to continue.`);
     }
     const units = productUnits(db, product);
     const links = additions.get(product.id) ?? [];
@@ -85,7 +89,6 @@ export function prepareCheckoutImeis(
       return imei;
     });
     if (links.length) additions.set(product.id, links);
-    const { imeiDraft, ...line } = item;
     return { ...line, selectedImeis };
   });
 

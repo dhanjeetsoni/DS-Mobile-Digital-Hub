@@ -1,6 +1,12 @@
 import type {Database,Sale} from "../types";
 import {consumeFIFO} from "./fifoEngine";
 import {round2} from "./indianCurrency";
+export function needsReturnedDeviceImei(
+ product: Pick<Database["products"][number], "isMobilePhone"> | undefined,
+ line: Pick<Sale["items"][number], "selectedImeis" | "imeiOmitted"> | undefined,
+) {
+ return Boolean(line?.selectedImeis?.length || (product?.isMobilePhone && line?.imeiOmitted !== true));
+}
 export function returnSelectionIssue(db:Database,sale:Sale,selection:Record<string,number>,replacement?:{id:string;qty:number},verifiedImeis:Record<string,string>={}):string|null{
  if(sale.status==="Cancelled")return "Cancelled invoice cannot be returned.";
  const selected=Object.entries(selection).filter(([,q])=>q!==0);
@@ -17,7 +23,7 @@ export function returnSelectionIssue(db:Database,sale:Sale,selection:Record<stri
   const returned=Math.max(recorded,previousLines.reduce((sum,i)=>sum+i.qty,0));
   if(qty+returned>line.qty)return "Return exceeds remaining billed quantity.";
   if(!product||line.isService||!Number.isSafeInteger(qty)||qty<=0||qty>line.qty||!Number.isFinite(line.price)||line.price<0||!Number.isFinite(line.purchasePrice)||line.purchasePrice<0)return "Invalid return quantity, product or original cost.";
-  if(product.isMobilePhone||line.selectedImeis?.length){
+  if (needsReturnedDeviceImei(product, line)) {
    const imei=verifiedImeis[id];
    if(replacement||qty!==1||!imei||!/^\d{15}$/.test(imei)||!line.selectedImeis?.includes(imei))return "Serialized phone return requires one physically verified billed IMEI; exchange requires separate review.";
    const units=[...(product.units||[]),...(db.imeiRegistry||[]).filter(u=>u.productId===id)].filter(u=>u.imei1===imei);

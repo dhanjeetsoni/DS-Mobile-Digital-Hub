@@ -16,7 +16,7 @@ export function estimateToCart(d:EstimateDocument,products:Product[],available:(
   const price=unitPaise/100,floor=p.confidentialPrice??p.purchasePrice;
   if(!validMoney(floor)||price<floor||price<=0||price!==p.sellingPrice)throw Error("Quoted price differs from current listed price or floor. Revise the quote, or apply an authorized price manually in POS.");
   const imeis=allocateCartImeis(p,cart,line.quantity);
-  if(!imeis||(p.isMobilePhone&&imeis.length!==line.quantity))throw Error("Verify registered device IMEI before sale.");
+  if(!imeis)throw Error("Verify registered device IMEI before sale.");
   cart.push({productId:p.id,name:p.name,category:p.category,qty:line.quantity,price,purchasePrice:p.purchasePrice,warrantyEnabled:p.warrantyEnabled,warrantyMonths:p.warrantyMonths,requireCustomerDetails:p.requireCustomerDetails,isMobilePhone:p.isMobilePhone,selectedImeis:imeis,mrp:p.mrp??null,customTerms:p.customTerms,customQuote:p.customQuote});
  }
  return cart;

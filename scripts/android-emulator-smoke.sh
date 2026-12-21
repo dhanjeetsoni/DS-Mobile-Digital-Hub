@@ -23,6 +23,11 @@ trap collect_diagnostics EXIT
 source scripts/android-device-ready.sh
 android_device_ready "$out"
 
+# Exercise the password field without the emulator's compatibility Autofill
+# service, which can return its credential value through accessibility.
+adb shell settings delete secure autofill_service
+adb shell settings put system show_password 0
+
 baseline="${4:-}"
 package_field() {
   adb shell dumpsys package "$package" | tr -d '\r' | sed -nE "s/^[[:space:]]*$1=(.*)$/\\1/p" | head -n1

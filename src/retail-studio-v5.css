@@ -327,3 +327,36 @@
  .ds-customer-print-modal .ds-customer-print-area th,.ds-customer-print-modal .ds-customer-print-area td{font-size:11px;padding:3px!important;}
  .ds-customer-print-modal .modal-actions{flex-wrap:wrap;}
 }
+
+@media screen {
+  .ds-invoice-mobile-label { display:none; }
+  .ds-invoice-actions { display:flex; flex-wrap:wrap; gap:6px; }
+  #app #page .ds-invoice-actions .btn { white-space:nowrap; overflow-wrap:normal; }
+}
+@media screen and (max-width:900px) {
+  #app #page .ds-invoice-list table, #app #page .ds-invoice-list tbody { display:block; width:100%; }
+  .ds-invoice-list thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  #app #page .ds-invoice-list tbody { display:grid; gap:10px; }
+  #app #page .ds-invoice-list tbody tr {
+    display:grid;
+    grid-template-columns:minmax(0,1fr) minmax(0,auto);
+    grid-template-areas:"ref total" "date status" "customer items" "payment payment" "actions actions";
+    align-items:center;
+    gap:5px 12px;
+    padding:12px;
+    border:1px solid var(--line);
+    border-radius:12px;
+    background:var(--card);
+  }
+  #app #page .ds-invoice-list td { padding:0; min-width:0; max-width:none; border:0; background:none; }
+  .ds-invoice-reference { grid-area:ref; overflow-wrap:anywhere; }
+  .ds-invoice-date { grid-area:date; color:var(--ink-soft); }
+  .ds-invoice-customer { grid-area:customer; overflow-wrap:anywhere; }
+  .ds-invoice-items { grid-area:items; justify-self:end; }
+  .ds-invoice-mobile-label { display:inline; }
+  .ds-invoice-payment { grid-area:payment; color:var(--ink-soft); }
+  .ds-invoice-total { grid-area:total; justify-self:end; font-variant-numeric:tabular-nums; }
+  .ds-invoice-status { grid-area:status; justify-self:end; text-align:right; }
+  #app #page .ds-invoice-list .ds-invoice-action-cell { grid-area:actions; margin-top:4px; padding-top:8px; border-top:1px solid var(--line); }
+  #app #page .ds-invoice-actions .btn { min-height:44px; }
+}

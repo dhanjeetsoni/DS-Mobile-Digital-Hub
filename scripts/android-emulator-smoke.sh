@@ -58,6 +58,12 @@ activity="$(adb shell cmd package resolve-activity --brief "$package" | tr -d '\
 if [[ "$activity" != "$package/"* ]]; then echo "Launcher activity not resolved: $activity"; exit 1; fi
 adb shell am start -W -n "$activity" | tee "$out/launch.txt"
 grep -q 'Status: ok' "$out/launch.txt"
+min_webview_top=0
+if [[ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" -ge 35 ]]; then
+  density="$(adb shell wm density | awk -F ': ' '/density:/ { last=$2 } END { print last+0 }')"
+  test "$density" -gt 0
+  min_webview_top=$((20 * density / 160))
+fi
 wait_for_contract() {
   local phase="$1" label="${2:-$1}" point
   echo "Checking native contract: $label ($phase)" >&2
@@ -66,7 +72,7 @@ wait_for_contract() {
     adb shell dumpsys power > "$out/$label-power.txt" 2>&1 || true
     rm -f "$out/$label.xml"
     if adb shell rm -f /sdcard/dsmdh-ui.xml && adb shell uiautomator dump /sdcard/dsmdh-ui.xml >/dev/null 2>&1 && adb pull /sdcard/dsmdh-ui.xml "$out/$label.xml" >/dev/null 2>&1; then
-      if point="$(python3 scripts/android-login-contract.py "$out/$label.xml" "$package" "$phase" 2>"$out/$label-check.txt")"; then
+      if point="$(python3 scripts/android-login-contract.py "$out/$label.xml" "$package" "$phase" "$min_webview_top" 2>"$out/$label-check.txt")"; then
         printf '%s\n' "$point"; return 0
       fi
     fi

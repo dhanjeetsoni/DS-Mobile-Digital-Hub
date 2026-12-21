@@ -23,12 +23,14 @@ trap collect_diagnostics EXIT
 source scripts/android-device-ready.sh
 android_device_ready "$out"
 
-# Exercise the password field without the emulator's compatibility Autofill
-# service, which can return its credential value through accessibility.
-adb shell settings delete secure autofill_service
-adb shell settings put system show_password 0
 
 baseline="${4:-}"
+contract="${5:-full}"
+case "$contract" in
+  full) ;;
+  insets) [[ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" -ge 35 ]] ;;
+  *) echo "Unknown login test contract: $contract" >&2; exit 1 ;;
+esac
 package_field() {
   adb shell dumpsys package "$package" | tr -d '\r' | sed -nE "s/^[[:space:]]*$1=(.*)$/\\1/p" | head -n1
 }
@@ -124,6 +126,16 @@ adb shell input tap $point
 point="$(wait_for_contract validation)"
 adb shell input tap $point
 wait_for_contract reset >/dev/null
+
+# Android 16's privileged accessibility dump can report the value of a
+# visually masked password. Check the real installed layout here, and keep
+# the existing password-entry/masking contract on the API 34 runner.
+if [[ "$contract" == "insets" ]]; then
+  cold_launch "insets-relaunch"
+  echo '{"installed":true,"loginScreenVerified":true,"systemBarInsetVerified":true,"emptyCredentialRejectionVerified":true,"coldRelaunchVerified":true,"scope":"Android native WebView layout"}' > "$out/boot-verification.json"
+  echo "PASS signed Android upgrade and WebView system-bar layout"
+  exit 0
+fi
 point="$(wait_for_contract focus_login)"
 adb shell input tap $point
 adb shell input text CI-NATIVE-ONLY

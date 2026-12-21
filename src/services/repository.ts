@@ -49,23 +49,24 @@ export async function resolveTransactionRefs(storeId:string,sale:{id?:string|nul
   return data as {saleId:string;productIds:Record<string,string>;customerId:string|null};
 }
 
-export async function loadCloudState(verifiedProfile?: Pick<NonNullable<Awaited<ReturnType<typeof getCurrentProfile>>>, "role" | "store_id">) {
+export async function loadCloudState(verifiedProfile?: Pick<NonNullable<Awaited<ReturnType<typeof getCurrentProfile>>>, "role" | "store_id">, signal?: AbortSignal) {
   const profile = verifiedProfile ?? await getCurrentProfile();
   if (!profile?.store_id) return null;
 
   // Read the redacted staff state and version atomically from the same row.
   if (profile.role === "staff") {
-    const {data,error}=await supabase.rpc("load_scoped_store_state");
+    const request=supabase.rpc("load_scoped_store_state");
+    const {data,error}=await (signal?request.abortSignal(signal):request);
     if(error)throw error;
     if(!data?.state||data.storeId!==profile.store_id)return null;
     return {state:data.state as Database,version:Number(data.version),storeId:profile.store_id};
   }
 
-  const { data: row, error } = await supabase
+  const request = supabase
     .from("store_state")
     .select("state,version,store_id")
-    .eq("store_id", profile.store_id)
-    .maybeSingle();
+    .eq("store_id", profile.store_id);
+  const { data: row, error } = await (signal?request.abortSignal(signal):request).maybeSingle();
   if (error || !row?.state) return null;
   return { state: row.state as Database, version: Number(row.version || 0), storeId: row.store_id };
 }
@@ -1003,9 +1004,9 @@ async function replayQueuedTransactions(profile:QueueScope){
   return { processed, failed };
 }
 
-export function startConnectivitySync(onResult?: (result: { processed: number; failed: number }) => void) {
+export function startConnectivitySync(onResult?: (result: { processed: number; failed: number }) => void|Promise<unknown>) {
   const pump=createSyncWake(async()=>{
-    try{const result=await flushOfflineQueue();onResult?.(result);}
+    try{const result=await flushOfflineQueue();await onResult?.(result);}
     catch(error){console.warn("Background sync failed",error);}
   },()=>navigator.onLine);
   const run=()=>{void pump.wake();};

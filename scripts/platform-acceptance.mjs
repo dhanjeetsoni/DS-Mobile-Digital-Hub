@@ -401,23 +401,61 @@ try{
      assert.equal(await p.locator("#staff-gate-password").count(),0);
      if(mobile&&shell==="mobile"){
       hasPin=true;
-      let resumeCatalog;
+      const shopEndpoint=role==="staff"?"**/rest/v1/rpc/load_scoped_store_state":"**/rest/v1/store_state?*";
+      await p.waitForFunction(({profileId,shop})=>new Promise(resolve=>{
+       const open=indexedDB.open("dsmdh-scoped-snapshots-v2",1);
+       open.onupgradeneeded=()=>open.transaction.abort();
+       open.onerror=()=>resolve(false);
+       open.onsuccess=()=>{
+        const db=open.result;
+        if(!db.objectStoreNames.contains("snapshots")){db.close();return resolve(false);}
+        const read=db.transaction("snapshots").objectStore("snapshots").get(profileId+":"+shop);
+        read.onsuccess=()=>{db.close();resolve(Boolean(read.result?.local));};
+        read.onerror=()=>{db.close();resolve(false);};
+       };
+      }),{profileId:ids[role],shop});
+      let resumeCatalog,resumeShop;
       const catalogHold=new Promise(resolve=>{resumeCatalog=resolve;});
+      const shopHold=new Promise(resolve=>{resumeShop=resolve;});
       const catalogEndpoint="**/rest/v1/products_staff_view?*";
+      const delayShop=async route=>{if(route.request().method()!=="OPTIONS")await shopHold;await route.fallback();};
       const delayCatalog=async route=>{
        if(!new URL(route.request().url()).searchParams.get("select")?.includes("stock_qty"))await catalogHold;
        await route.fallback();
       };
+      await p.route(shopEndpoint,delayShop);
       await p.route(catalogEndpoint,delayCatalog);
       try{
        const catalogRequest=p.waitForRequest(req=>new URL(req.url()).pathname==="/rest/v1/products_staff_view"&&!new URL(req.url()).searchParams.get("select")?.includes("stock_qty"),{timeout:15000});
-       await Promise.all([p.reload({waitUntil:"domcontentloaded"}),catalogRequest]);
-       await p.locator("#app").waitFor({timeout:15000});
+       await p.reload({waitUntil:"domcontentloaded"});
+       await p.locator("#app").waitFor({timeout:5000});
+       assert.equal(await p.getByText("Opening Jai Ambey…",{exact:true}).count(),0);
+       resumeShop();
+       await catalogRequest;
       }finally{
+       resumeShop();
        resumeCatalog();
+       await p.unroute(shopEndpoint,delayShop);
        await p.unroute(catalogEndpoint,delayCatalog);
       }
-      results.push({platform,role,feature:"session restore completes while catalog details request is held",status:"functional"});
+      const synced=p.locator(".ds-connection-status .status-dot.online");
+      await synced.waitFor();
+      results.push({platform,role,feature:"verified session opens saved shop while the snapshot and catalog requests are held",status:"functional"});
+      if(role==="manager"){
+       const failSnapshot=route=>route.request().method()==="OPTIONS"?route.fallback():route.fulfill({status:503,headers:{"access-control-allow-origin":"*","content-type":"application/json"},body:JSON.stringify({message:"Synthetic snapshot read outage"})});
+       await p.route(shopEndpoint,failSnapshot);
+       try{
+        await p.getByRole("button",{name:"Bills & Sync",exact:true}).click();
+        const dialog=p.getByRole("dialog",{name:"Bills & Sync"});
+        await dialog.getByRole("button",{name:"Sync this device",exact:true}).click();
+        await dialog.getByText("Sync is still pending.",{exact:false}).waitFor();
+        await dialog.getByRole("button",{name:"Close",exact:true}).click();
+        await p.getByText("Sync Issue",{exact:true}).waitFor();
+       }finally{await p.unroute(shopEndpoint,failSnapshot);}
+       await synced.waitFor({timeout:15000});
+       assert.equal(await p.getByText("Sync Issue",{exact:true}).count(),0);
+       results.push({platform,role,feature:"a verified empty background retry clears a stale sync issue",status:"functional"});
+      }
       await p.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
       assert.equal(await p.locator("#staff-gate-password,.gate-pass-input").count(),0);
       await p.getByRole("button",{name:"Tools",exact:true}).click();

@@ -67,7 +67,6 @@
         font-family: system-ui, "Nirmala UI", sans-serif;
         text-align: center;
       }
-      #jam-launch.is-leaving { opacity: 0; pointer-events: none; transition: opacity 160ms ease-out; }
       .jam-launch-content { margin: 0; padding: 20px; }
       .jam-launch-emblem {
         position: relative;
@@ -105,7 +104,6 @@
         to { transform: none; opacity: 1; }
       }
       @media (prefers-reduced-motion: reduce) {
-        #jam-launch.is-leaving { transition: none; }
         .jam-launch-emblem::before, .jam-launch-emblem::after, .jam-launch-emblem img { animation: none; }
       }
       /*
@@ -162,7 +160,6 @@
       // ES module bundle below fails to parse/load entirely.
       (function () {
         var errors = [];
-        var bootStartedAt = performance.now();
         var appCommitted = false;
         function record(message) {
           errors.push(message);
@@ -183,18 +180,7 @@
           var fallback = document.getElementById("boot-fallback");
           if (fallback) fallback.classList.remove("show");
           var launch = document.getElementById("jam-launch");
-          if (!launch) return;
-          var reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-          if (reduced || document.hidden) {
-            launch.remove();
-            return;
-          }
-          // Give a fast launch time to show the mark. Slow launches leave
-          // immediately after the first UI commit, with no extra dwell.
-          setTimeout(function () {
-            launch.classList.add("is-leaving");
-            setTimeout(function () { launch.remove(); }, 180);
-          }, Math.max(0, 590 - (performance.now() - bootStartedAt)));
+          if (launch) launch.remove();
         };
         // If nothing has told us the app mounted within 6s, assume it
         // crashed silently and show what we caught (may be empty if the

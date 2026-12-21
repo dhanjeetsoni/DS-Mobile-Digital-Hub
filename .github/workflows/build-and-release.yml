@@ -537,7 +537,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [mobile]
+        include:
+          - api: 34
+            contract: full
+          - api: 36
+            contract: insets
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
@@ -553,7 +557,7 @@ jobs:
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@v7
         with:
-          name: ${{ matrix.variant }}-android-apk
+          name: mobile-android-apk
           path: emulator-apk
       - name: Enable KVM for Android emulator
         run: |
@@ -563,16 +567,16 @@ jobs:
       - name: Upgrade the signed APK and verify the rendered login screen
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
-          api-level: 36
+          api-level: ${{ matrix.api }}
           arch: x86_64
           target: google_apis
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: bash scripts/android-emulator-smoke.sh emulator-apk android-runtime-review "${{ matrix.variant }}" previous-apk
+          script: bash scripts/android-emulator-smoke.sh emulator-apk android-runtime-review mobile previous-apk "${{ matrix.contract }}"
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: android-runtime-review-${{ matrix.variant }}
+          name: android-runtime-review-mobile-api${{ matrix.api }}
           path: android-runtime-review/
           if-no-files-found: warn
 

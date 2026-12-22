@@ -45,7 +45,7 @@ import {RetailPageNav} from "./components/RetailPageNav";
 import {boundedPage} from "./utils/boundedPage";
 import { PersonalizedMetrics } from "./components/PersonalizedMetrics";
 import {paymentAllocationValid,saleReceipts,suggestCompatibleAccessories} from "./utils/retailIntegrity";
-import {restoreCancelledSaleStock} from "./utils/saleCancellation";
+import {cancellationBalanceIssue,restoreCancelledSaleStock} from "./utils/saleCancellation";
 import {allocateCartImeis,cartStockQuantity,cartIdentifiersValid} from "./utils/cartIntegrity";
 import {RetailBusinessCopilot} from "./components/RetailBusinessCopilot";
 import {CustomerShareStudio} from "./components/CustomerShareStudio";
@@ -3508,6 +3508,10 @@ export default function App() {
       showToast("This invoice is outside the correction window. Open Returns & Exchanges to record the return.","amber");
       return;
     }
+    const balanceIssue=cancellationBalanceIssue(dbRef.current,sale);
+    if(balanceIssue){showToast(balanceIssue,"amber");return;}
+    try{restoreCancelledSaleStock(structuredClone(dbRef.current),sale,todayStr());}
+    catch(error){showToast(error instanceof Error?error.message:"Cannot safely restore stock.","red");return;}
     setCancelTarget(sale);
     setCancelReason("Customer returned item");
     setCancelMethod(sale.payment==="UPI"||sale.payment==="Card"||sale.payment==="Bank Transfer"?sale.payment:"Cash");
@@ -3524,7 +3528,9 @@ export default function App() {
       showToast("Open the latest invoice before cancelling.","amber");
       return;
     }
-    if(!Number.isFinite(sale.amountPaid)||sale.amountPaid<0||sale.amountPaid!==cancelTarget.amountPaid||sale.dueAmount!==cancelTarget.dueAmount){
+    const balanceIssue=cancellationBalanceIssue(before,sale);
+    if(balanceIssue){showToast(balanceIssue,"amber");return;}
+    if(sale.amountPaid!==cancelTarget.amountPaid||sale.dueAmount!==cancelTarget.dueAmount){
       showToast("Invoice payment changed. Reopen it and verify the refund amount.","amber");
       return;
     }

@@ -61,7 +61,7 @@ try{
     end $$;
   `);
   await migration("20261125065716_atomic_invoice_correction_and_cancellation.sql");
-  await migration("20261222043641_counter_returns_and_damaged_stock.sql");
+  await migration("20261222045501_counter_returns_and_damaged_stock.sql");
   await sql("insert into public.profiles values($1,$3,'owner'),($2,$3,'staff')",[owner,staff,store]);
   await sql("insert into public.products(id,store_id,client_id,model,sku,stock_qty,pending_cost,review_status) values ($1,$3,'glass','QA Glass','G1',5,false,'live'),($2,$3,'phone','QA Phone','P1',2,false,'live')",[product,phone,store]);
   await sql("insert into public.stock_batches(store_id,product_id,qty,remaining_qty,purchase_price,created_at) values ($1,$2,2,2,15.50,now()-interval '1 day'),($1,$2,3,3,20,now()),($1,$3,1,1,800,now()-interval '1 day'),($1,$3,1,1,1000,now())",[store,product,phone]);

@@ -445,8 +445,10 @@ export default function App() {
   const reportSyncProblem = (message:string, fallbackCode:string, error?:unknown) => {
     const detail=error&&typeof error==="object"?error as {name?:string;code?:string;message?:string}:null;
     const code=[detail?.code,detail?.name].find(value=>value&&/^(?:[0-9A-Z]{5,12}|[A-Za-z]{3,30}Error)$/.test(value)&&value!=="Error") || fallbackCode;
-    const displayed=detail?.message==="Offline queue engine could not load" ? "The offline queue engine could not start. Retry Sync reloads it." : message;
-    setSyncProblem(previous=>previous?.message===displayed&&previous.code===code?previous:{message:displayed,code});
+    const failedQueueEngine=detail?.message==="Offline queue engine could not load";
+    const displayed=failedQueueEngine?"The offline queue engine could not start. Open Bills & Sync to retry.":message;
+    const displayedCode=failedQueueEngine?"QUEUE_ENGINE":code;
+    setSyncProblem(previous=>previous?.message===displayed&&previous.code===displayedCode?previous:{message:displayed,code:displayedCode});
     setCloudStatus("sync-error");
   };
   const cloudStatusRef = useRef(cloudStatus);

@@ -7,6 +7,7 @@ import {damageUnits,stockDamageRecords,type StockDamageInput} from "../utils/sto
 import {ProductThumb} from "./ProductThumb";
 
 interface Props {
+  key?:string;
   db:Database;
   products:Product[];
   initialProductId?:string;

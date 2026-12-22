@@ -4,7 +4,7 @@ import {cancellationBalanceIssue,restoreCancelledSaleStock} from "./saleCancella
 const fixture=()=>{
  const unit={id:"u",productId:"p",imei1:"123456789012345",status:"Sold",soldInvoiceNo:"S1",soldDate:"2026-11-26"};
  const db={products:[{id:"p",stock:0,isMobilePhone:true,units:[{...unit}]}],imeiRegistry:[{...unit}],stockBatches:[],returns:[],exchanges:[]} as unknown as Database;
- const sale={id:"s",invoiceNo:"S1",status:"Paid",items:[{productId:"p",qty:1,purchasePrice:200,cost:200,batchConsumption:[{batchId:"b",qty:1,purchasePrice:200}],selectedImeis:[unit.imei1]}]} as unknown as Sale;
+ const sale={id:"s",invoiceNo:"S1",date:"2026-11-26",status:"Paid",items:[{productId:"p",qty:1,purchasePrice:200,cost:200,batchConsumption:[{batchId:"b",qty:1,purchasePrice:200}],selectedImeis:[unit.imei1]}]} as unknown as Sale;
  return {db,sale};
 };
 describe("sale cancellation stock integrity",()=>{

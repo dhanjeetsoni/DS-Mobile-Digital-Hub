@@ -13,7 +13,7 @@ export function cancellationBalanceIssue(db:Database,sale:Sale):string|null{
  }
  const hasRepayment=customer.payments?.some(payment=>payment.amount>0&&(
   payment.saleId===sale.id||payment.invoiceNo===sale.invoiceNo||
-  (!payment.saleId&&!payment.invoiceNo&&payment.date>=sale.date)
+  (!payment.saleId&&!payment.invoiceNo&&(!payment.date||!sale.date||payment.date>=sale.date))
  ));
  return hasRepayment?"A Khata payment may cover this bill. Review its allocation before recording a refund.":null;
 }

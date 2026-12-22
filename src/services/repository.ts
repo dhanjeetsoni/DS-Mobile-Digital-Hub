@@ -67,7 +67,8 @@ export async function loadCloudState(verifiedProfile?: Pick<NonNullable<Awaited<
     .select("state,version,store_id")
     .eq("store_id", profile.store_id);
   const { data: row, error } = await (signal?request.abortSignal(signal):request).maybeSingle();
-  if (error || !row?.state) return null;
+  if (error) throw error;
+  if (!row?.state) return null;
   return { state: row.state as Database, version: Number(row.version || 0), storeId: row.store_id };
 }
 
@@ -1004,10 +1005,10 @@ async function replayQueuedTransactions(profile:QueueScope){
   return { processed, failed };
 }
 
-export function startConnectivitySync(onResult?: (result: { processed: number; failed: number }) => void|Promise<unknown>) {
+export function startConnectivitySync(onResult?: (result: { processed: number; failed: number }) => void|Promise<unknown>, onError?: (error:unknown)=>void) {
   const pump=createSyncWake(async()=>{
     try{const result=await flushOfflineQueue();await onResult?.(result);}
-    catch(error){console.warn("Background sync failed",error);}
+    catch(error){console.warn("Background sync failed",error);onError?.(error);}
   },()=>navigator.onLine);
   const run=()=>{void pump.wake();};
   const resume=()=>{if(!document.hidden)run();};

@@ -23,18 +23,19 @@ export function buildDayBusinessReview(db:Database,date:string,periodEnd:string=
  const issues=new Set<string>(), actions:string[]=[];
  const rows:{label:string;inflow:Record<FlowChannel,number>;outflow:Record<FlowChannel,number>}[]=[];
  const flow=(label:string,method:FlowChannel,value:number)=>{if(!value)return;let row=rows.find(r=>r.label===label);if(!row){row={label,inflow:buckets(),outflow:buckets()};rows.push(row);}if(value>0)row.inflow[method]+=value;else row.outflow[method]-=value;};
- const sales=(db.sales||[]).filter(s=>includes(s.date)&&activeSale(s));
- const cancelled=(db.sales||[]).filter(s=>includes(s.date)&&!activeSale(s));
+ const originalSales=(db.sales||[]).filter(s=>includes(s.date)&&(activeSale(s)||s.cancelRefund));
+ const sales=originalSales.filter(s=>activeSale(s)||!includes(s.cancelRefund?.date));
+ const cancelled=(db.sales||[]).filter(s=>!activeSale(s)&&includes(s.cancelRefund?.date??s.date));
  const returns=(db.returns||[]).filter(r=>includes(r.date));
  const exchanges=(db.exchanges||[]).filter(r=>includes(r.date));
  const xerox=(db.xeroxEntries||[]).filter(x=>includes(x.date));
  const delivered=(db.jobs||[]).filter(j=>includes(j.deliveredDate)&&j.status==="Delivered");
  const received=(db.jobs||[]).filter(j=>includes(j.receivedDate));
- let gross=0,tax=0,cost=0,credit=0,financeFee=0,returnValue=0,exchangeChange=0,serviceRevenue=0,serviceCost=0,repairRevenue=0,repairCost=0,extra=0,expense=0,interest=0,purchases=0,purchaseCredit=0,purchasePaid=0,supplierPaid=0,customerPaid=0,drawings=0;
+ let gross=0,tax=0,cost=0,credit=0,financeFee=0,returnValue=0,cancelValue=0,exchangeChange=0,serviceRevenue=0,serviceCost=0,repairRevenue=0,repairCost=0,extra=0,expense=0,interest=0,purchases=0,purchaseCredit=0,purchasePaid=0,supplierPaid=0,customerPaid=0,drawings=0;
  let goodsSales=0,goodsTax=0,goodsCost=0,goodsInvoices=0,otherPosSales=0;
  let cyberSales=0,cyberTax=0,cyberCost=0,cyberBills=0,cyberMissingCost=0;
  const top=new Map<string,{name:string;qty:number;revenue:number;cost:number}>();
- for(const s of sales){
+ for(const s of originalSales){
   gross+=paise(s.total);tax+=paise(s.taxAmount);credit+=paise(s.dueAmount);
   const lines=s.items||[];
   const goods=lines.filter(item=>!item.isService&&!cyberLine(item));
@@ -56,7 +57,7 @@ export function buildDayBusinessReview(db:Database,date:string,periodEnd:string=
   if(cyber.length)cyberBills++;
   goodsCost+=goods.reduce((sum,item)=>sum+itemCost(item),0);
   cyberCost+=cyber.reduce((sum,item)=>sum+itemCost(item),0);
-  const receipts=saleReceipts(s);flow("POS receipts","cash",paise(receipts.cash));flow("POS receipts","online",paise(receipts.online));
+  const receipts=saleReceipts(s,Boolean(s.cancelRefund));flow("POS receipts","cash",paise(receipts.cash));flow("POS receipts","online",paise(receipts.online));
   const remaining=paise(s.amountPaid)-paise(receipts.cash)-paise(receipts.online);
   if(remaining>0)flow("POS receipts",paymentChannel(s.payment),remaining);
   if(remaining<0)issues.add("One or more POS receipts exceed recorded paid amount.");
@@ -64,6 +65,20 @@ export function buildDayBusinessReview(db:Database,date:string,periodEnd:string=
   for(const i of s.items||[]){const c=itemCost(i);cost+=c;if(!Number.isFinite(i.cost)||(!c&&!i.isGift&&!i.isService))issues.add("Some POS item costs are missing or zero; verify margins.");
    const key=i.productId||i.name;const t=top.get(key)||{name:i.name,qty:0,revenue:0,cost:0};t.qty+=i.qty;t.revenue+=paise(i.price*i.qty);t.cost+=c;top.set(key,t);
   }
+ }
+ for(const s of cancelled){
+  const refund=s.cancelRefund;
+  if(!refund)continue;
+  const lines=s.items||[],goods=lines.filter(i=>!i.isService&&!cyberLine(i)),cyber=lines.filter(cyberLine);
+  const total=paise(s.total), billed=lineValue(lines), invoiceTax=paise(s.taxAmount);
+  const goodsRevenue=allocatedValue(total,lineValue(goods),billed), goodsAndCyber=allocatedValue(total,lineValue(goods)+lineValue(cyber),billed);
+  const goodsTaxCut=allocatedValue(invoiceTax,lineValue(goods),billed), goodsAndCyberTax=allocatedValue(invoiceTax,lineValue(goods)+lineValue(cyber),billed);
+  goodsSales-=goodsRevenue;goodsTax-=goodsTaxCut;goodsCost-=goods.reduce((sum,i)=>sum+itemCost(i),0);
+  cyberSales-=goodsAndCyber-goodsRevenue;cyberTax-=goodsAndCyberTax-goodsTaxCut;cyberCost-=cyber.reduce((sum,i)=>sum+itemCost(i),0);
+  otherPosSales-=total-goodsAndCyber;
+  cancelValue+=total;tax-=invoiceTax;cost-=lines.reduce((sum,i)=>sum+itemCost(i),0);
+  financeFee-=paise(s.financeDetails?.dbdAmount);
+  flow("Sale cancellation refunds",paymentChannel(refund.method),-paise(refund.amount));
  }
  for(const r of returns){
   const refund=paise(r.subtotalRefund);
@@ -140,7 +155,8 @@ export function buildDayBusinessReview(db:Database,date:string,periodEnd:string=
  if((db.lapuWallets||[]).some(x=>includes(x.date)))issues.add("LAPU wallet activity is separate; verify transfers and commissions before closing.");
  const inflow=buckets(),outflow=buckets();for(const row of rows)for(const k of Object.keys(inflow) as FlowChannel[]){inflow[k]+=row.inflow[k];outflow[k]+=row.outflow[k];}
  if(inflow.unallocated||outflow.unallocated)issues.add("Unallocated payment modes must be checked against cash or bank records.");
- const netSales=gross-returnValue+exchangeChange,turnover=netSales+serviceRevenue+repairRevenue,grossProfit=turnover-tax-cost-serviceCost-repairCost-financeFee,netProfit=grossProfit+extra-expense-interest;
+ const damageLoss=(db.stockAdjustments||[]).filter(row=>row.kind==="damage"&&includes(row.date)).reduce((sum,row)=>sum+paise(row.costAmount),0);
+ const netSales=gross-returnValue-cancelValue+exchangeChange,turnover=netSales+serviceRevenue+repairRevenue,grossProfit=turnover-tax-cost-serviceCost-repairCost-financeFee,netProfit=grossProfit+extra-expense-interest-damageLoss;
  const customers=(db.customers||[]).filter(x=>x.totalDue>0).sort((a,b)=>b.totalDue-a.totalDue);
  const suppliers=(db.suppliers||[]).filter(x=>x.totalPayable>0).sort((a,b)=>b.totalPayable-a.totalPayable);
  const lowStock=(db.products||[]).filter(x=>x.reviewStatus!=="pending_review"&&x.stock<=x.minStock);
@@ -162,12 +178,12 @@ export function buildDayBusinessReview(db:Database,date:string,periodEnd:string=
   otherPosSales:amount(otherPosSales),
  };
  return {date,periodEnd,sales,cancelled,returns,exchanges,xerox,received,delivered,opening,closing,issues:[...issues],actions,topProducts:ranked.map(x=>({...x,revenue:amount(x.revenue),cost:amount(x.cost)})),customers,suppliers,lowStock,salesAccounts,
- gross:amount(gross),tax:amount(tax),cost:amount(cost),returnValue:amount(returnValue),exchangeChange:amount(exchangeChange),netSales:amount(netSales),serviceRevenue:amount(serviceRevenue),serviceCost:amount(serviceCost),repairRevenue:amount(repairRevenue),repairCost:amount(repairCost),financeFee:amount(financeFee),turnover:amount(turnover),grossProfit:amount(grossProfit),netProfit:amount(netProfit),extra:amount(extra),expense:amount(expense),interest:amount(interest),credit:amount(credit),purchases:amount(purchases),purchaseCredit:amount(purchaseCredit),purchasePaid:amount(purchasePaid),supplierPaid:amount(supplierPaid),customerPaid:amount(customerPaid),drawings:amount(drawings),inflow:rupees(inflow),outflow:rupees(outflow),totalIn:amount(sum(inflow)),totalOut:amount(sum(outflow)),netFlow:amount(sum(inflow)-sum(outflow)),expectedCash:amount(paise(opening)+inflow.cash-outflow.cash),customerDue:amount(customers.reduce((a,c)=>a+paise(c.totalDue),0)),supplierDue:amount(suppliers.reduce((a,s)=>a+paise(s.totalPayable),0)),financeDue:amount((db.sales||[]).filter(s=>activeSale(s)&&s.isFinance&&s.financeDetails?.payoutStatus!=="Settled in Bank").reduce((a,s)=>a+paise(s.financeDetails?.netBankReceivable),0)),flows:rows.map(r=>({...r,inflow:rupees(r.inflow),outflow:rupees(r.outflow)}))};
+ gross:amount(gross),tax:amount(tax),cost:amount(cost),returnValue:amount(returnValue),cancelValue:amount(cancelValue),damageLoss:amount(damageLoss),exchangeChange:amount(exchangeChange),netSales:amount(netSales),serviceRevenue:amount(serviceRevenue),serviceCost:amount(serviceCost),repairRevenue:amount(repairRevenue),repairCost:amount(repairCost),financeFee:amount(financeFee),turnover:amount(turnover),grossProfit:amount(grossProfit),netProfit:amount(netProfit),extra:amount(extra),expense:amount(expense),interest:amount(interest),credit:amount(credit),purchases:amount(purchases),purchaseCredit:amount(purchaseCredit),purchasePaid:amount(purchasePaid),supplierPaid:amount(supplierPaid),customerPaid:amount(customerPaid),drawings:amount(drawings),inflow:rupees(inflow),outflow:rupees(outflow),totalIn:amount(sum(inflow)),totalOut:amount(sum(outflow)),netFlow:amount(sum(inflow)-sum(outflow)),expectedCash:amount(paise(opening)+inflow.cash-outflow.cash),customerDue:amount(customers.reduce((a,c)=>a+paise(c.totalDue),0)),supplierDue:amount(suppliers.reduce((a,s)=>a+paise(s.totalPayable),0)),financeDue:amount((db.sales||[]).filter(s=>activeSale(s)&&s.isFinance&&s.financeDetails?.payoutStatus!=="Settled in Bank").reduce((a,s)=>a+paise(s.financeDetails?.netBankReceivable),0)),flows:rows.map(r=>({...r,inflow:rupees(r.inflow),outflow:rupees(r.outflow)}))};
 }
 
 export function gallaRecordedAmounts(r:ReturnType<typeof buildDayBusinessReview>){
  const sum=(labels:string[],direction:"inflow"|"outflow")=>Math.round(r.flows.filter(x=>labels.includes(x.label)).reduce((a,x)=>a+x[direction].cash,0)*100)/100;
- const cashSales=sum(["POS receipts"],"inflow"),cashKhata=sum(["Customer khata collection"],"inflow"),cashXerox=sum(["Cyber / Xerox"],"inflow"),cashRepairs=sum(["Repair advances","Repair delivery balance"],"inflow"),cashExtraIncome=sum(["Other recorded income"],"inflow"),cashExpenses=sum(["Operating expenses","Owner drawings"],"outflow"),cashSupplierPaid=sum(["Supplier repayments","Stock purchases"],"outflow"),cashRefunds=sum(["Return refunds"],"outflow");
+ const cashSales=sum(["POS receipts"],"inflow"),cashKhata=sum(["Customer khata collection"],"inflow"),cashXerox=sum(["Cyber / Xerox"],"inflow"),cashRepairs=sum(["Repair advances","Repair delivery balance"],"inflow"),cashExtraIncome=sum(["Other recorded income"],"inflow"),cashExpenses=sum(["Operating expenses","Owner drawings"],"outflow"),cashSupplierPaid=sum(["Supplier repayments","Stock purchases"],"outflow"),cashRefunds=sum(["Return refunds","Sale cancellation refunds"],"outflow");
  const cashOtherIn=Math.round((r.inflow.cash-cashSales-cashKhata-cashXerox-cashRepairs-cashExtraIncome)*100)/100,cashOtherOut=Math.round((r.outflow.cash-cashExpenses-cashSupplierPaid-cashRefunds)*100)/100;
  return {cashSales,cashKhata,cashXerox,cashRepairs,cashExtraIncome,cashExpenses,cashSupplierPaid,cashRefunds,cashOtherIn,cashOtherOut,totalCashIn:r.inflow.cash,totalCashOut:r.outflow.cash,expectedOnline:r.inflow.online,unallocatedIn:r.inflow.unallocated,unallocatedOut:r.outflow.unallocated,chequeIn:r.inflow.cheque,chequeOut:r.outflow.cheque};
 }

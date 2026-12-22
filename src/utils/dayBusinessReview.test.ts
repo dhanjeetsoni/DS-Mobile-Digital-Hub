@@ -11,6 +11,19 @@ describe("daily business review",()=>{
  it("counts delivered repair revenue not ticket estimate, keeps advance payment unallocated",()=>{const r=buildDayBusinessReview(make({jobs:[{receivedDate:date,status:"Received",estCost:500,advance:50},{receivedDate:"2026-12-08",deliveredDate:date,status:"Delivered",advance:100,finalCharge:300,partsCostTotal:80,deliveryPaymentMethod:"UPI"},{receivedDate:date,status:"Cancelled / Returned",estCost:900,advance:0}] as any}),date);expect(r.repairRevenue).toBe(300);expect(r.netProfit).toBe(220);expect(r.inflow.unallocated).toBe(50);expect(r.inflow.online).toBe(200);});
  it("keeps khata recoveries and loan principal out of profit",()=>{const r=buildDayBusinessReview(make({customers:[{id:"c",name:"C",totalDue:120,payments:[{date,amount:50,method:"Cash"}]}] as any,supplierPayments:[{date,amount:60,method:"UPI"}] as any,lenderTransactions:[{date,type:"Additional Principal Taken",amount:500,method:"Cash"},{date,type:"Interest Paid",amount:15,method:"Cash"}] as any}),date);expect(r.netProfit).toBe(-15);expect(r.totalIn).toBe(550);expect(r.totalOut).toBe(75);expect(r.customerDue).toBe(120);});
  it("classifies actual cash refund label",()=>{expect(paymentChannel("Cash (From Counter Galla)")).toBe("cash");expect(paymentChannel("Paid Online")).toBe("online");expect(paymentChannel("Credit")).toBe("unallocated");});
+ it("reverses profit and records the actual refund on cancellation day while keeping the original day's receipts",()=>{
+  const next="2026-12-10";
+  const db=make({sales:[{...sale,status:"Cancelled",cancelRefund:{date:next,amount:700,method:"Cash"}}] as any});
+  expect(buildDayBusinessReview(db,date)).toMatchObject({turnover:1000,netProfit:500,inflow:{cash:200,online:500}});
+  const reversal=buildDayBusinessReview(db,next);
+  expect(reversal).toMatchObject({cancelValue:1000,turnover:-1000,netProfit:-500,outflow:{cash:700,online:0}});
+  expect(gallaRecordedAmounts(reversal).cashRefunds).toBe(700);
+  expect(buildDayBusinessReview(db,date,next)).toMatchObject({turnover:0,netProfit:0,sales:[]});
+ });
+ it("deducts original lot cost of damaged stock once without recording a cash payment",()=>{
+  const db=make({sales:[sale] as any,stockAdjustments:[{kind:"damage",date,costAmount:31},{date,costAmount:100},{kind:"damage",date:"2026-12-08",costAmount:900}]});
+  expect(buildDayBusinessReview(db,date)).toMatchObject({damageLoss:31,netProfit:469,totalOut:0});
+ });
 });
 
 it("reconciles cash repair advance, online delivery and loan movements using the same engine",()=>{const r=buildDayBusinessReview(make({jobs:[{receivedDate:date,status:"Delivered",advance:50,advancePaymentMethod:"Cash",deliveredDate:date,finalCharge:300,partsCostTotal:80,deliveryPaymentMethod:"UPI"}] as any,lenderTransactions:[{date,type:"Additional Principal Taken",amount:500,method:"Cash"},{date,type:"Principal Repayment",amount:40,method:"Cash"}] as any}),date);const g=gallaRecordedAmounts(r);expect(g.cashRepairs).toBe(50);expect(g.cashOtherIn).toBe(500);expect(g.cashOtherOut).toBe(40);expect(g.expectedOnline).toBe(250);expect(g.totalCashIn).toBe(550);expect(r.expectedCash).toBe(610);});

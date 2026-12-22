@@ -76,7 +76,11 @@ async function readLegacyLocalStorage(): Promise<Uint8Array | undefined> {
 
 async function withDb<T>(work:(db:Database)=>Promise<T>):Promise<T>{
  return serialized(async()=>{
-  sqlPromise??=initSqlJs({locateFile:()=>wasmUrl});
+  // A transient WebView asset load error must not poison every later retry.
+  sqlPromise??=initSqlJs({locateFile:()=>wasmUrl}).catch(error=>{
+   sqlPromise=null;
+   throw new Error("Offline queue engine could not load",{cause:error});
+  });
   const SQL=await sqlPromise;
   const bytes=(await readIndexedDb())||(await readLegacyLocalStorage());
   const db=new SQL.Database(bytes);

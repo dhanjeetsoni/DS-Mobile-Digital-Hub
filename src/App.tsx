@@ -93,6 +93,9 @@ import { BarcodeTagStudio } from "./components/BarcodeTagStudio";
 import { ImeiAuditView } from "./components/ImeiAuditView";
 import { PhotoStockFinderView } from "./components/PhotoStockFinderView";
 import { ReturnsExchangesView } from "./components/ReturnsExchangesView";
+import { DamagedStockView } from "./components/DamagedStockView";
+import { writeOffLocalDamage, type StockDamageInput } from "./utils/stockDamage";
+import type { StockDamage } from "./types";
 import { StockAdjustView } from "./components/StockAdjustView";
 import { PurchasesView } from "./components/PurchasesView";
 import { SalesHistoryView } from "./components/SalesHistoryView";
@@ -438,6 +441,14 @@ export default function App() {
   const catalogDb = useMemo(() => ({ ...db, products: catalogProducts }), [db, catalogProducts]);
   const [cloudReady, setCloudReady] = useState(false);
   const [cloudStatus, setCloudStatus] = useState("offline");
+  const [syncProblem, setSyncProblem] = useState<{message:string;code:string} | null>(null);
+  const reportSyncProblem = (message:string, fallbackCode:string, error?:unknown) => {
+    const detail=error&&typeof error==="object"?error as {name?:string;code?:string;message?:string}:null;
+    const code=[detail?.code,detail?.name].find(value=>value&&/^(?:[0-9A-Z]{5,12}|[A-Za-z]{3,30}Error)$/.test(value)&&value!=="Error") || fallbackCode;
+    const displayed=detail?.message==="Offline queue engine could not load" ? "The offline queue engine could not start. Retry Sync reloads it." : message;
+    setSyncProblem(previous=>previous?.message===displayed&&previous.code===code?previous:{message:displayed,code});
+    setCloudStatus("sync-error");
+  };
   const cloudStatusRef = useRef(cloudStatus);
   cloudStatusRef.current = cloudStatus;
   const [showCloudAuth, setShowCloudAuth] = useState(false);
@@ -510,6 +521,7 @@ export default function App() {
   // e-commerce apps open a full product page on tap rather than a popup.
   const [viewingProductId, setViewingProductId] = useState<string | null>(null);
   const [stockAdjustmentProductId, setStockAdjustmentProductId] = useState("");
+  const [damageProductId,setDamageProductId]=useState("");
   // Phase 6: shop logo upload (Settings -> receipt branding). Kept as a
   // small compressed data URL directly in db.settings.logo (already read
   // by InvoiceViewerModal everywhere it prints a receipt/invoice — the
@@ -837,7 +849,6 @@ export default function App() {
         // generic "Owner access unlocked" message.
         persistOwnerMobileMode("pro");
         setOwnerLoginPurpose("ownerMode");
-        showToast("Pro Mode unlocked.", "green");
       } else {
         showToast(cloudProfile ? `Welcome back, ${cloudProfile.staff_name || cloudProfile.full_name || "back"}!` : "Owner access unlocked.", "green");
       }
@@ -911,7 +922,6 @@ export default function App() {
       setIsOwnerLoginOpen(false);
       if (challenge.scope.endsWith(":proMode")) {
         persistOwnerMobileMode("pro");
-        showToast("Pro Mode unlocked.","green");
       }
       setOwnerLoginPurpose("ownerMode");
     } catch {
@@ -1104,7 +1114,7 @@ export default function App() {
     try{localStorage.setItem("dsmdh_cloud_identity_seen","1");localStorage.setItem(profileCacheKey(profile.id),JSON.stringify(profile));}catch(error){console.warn("Profile cache unavailable",error);}
   };
   const cacheCloudSnapshot=async(base:{state:Database;version:number;profileId:string;storeId:string},local:Database)=>{
-    try{await writeScopedSnapshot(base,local);return true;}catch(error){console.warn("Scoped cache unavailable",error);if(scopeMatches(cloudBaseRef.current,base))setCloudStatus("sync-error");return false;}
+    try{await writeScopedSnapshot(base,local);return true;}catch(error){console.warn("Scoped cache unavailable",error);if(scopeMatches(cloudBaseRef.current,base))reportSyncProblem("Device could not save its offline shop cache.","CACHE_WRITE",error);return false;}
   };
   const discardCloudView=()=>{
     if (mobileLogin) rememberAndroidUnlock("");
@@ -1168,7 +1178,7 @@ export default function App() {
     const merged=mergeStoreState(base.state,local,remote);
     if(merged.conflicts.length){
       try{await saveSnapshotRecovery({scope:{profileId,storeId},base:base.state,local,version:base.version,conflicts:merged.conflicts});}catch(error){console.warn("Recovery write failed",error);}
-      setCloudStatus("sync-error");return;
+      reportSyncProblem("Cloud and device have different edits to the same records. Your edits are saved for review.","SNAPSHOT_CONFLICT");return;
     }
     cloudBaseRef.current={...base,state:structuredClone(remote),version};
     dbRef.current=merged.state;setDb(merged.state);setCloudVersion(version);
@@ -1418,7 +1428,8 @@ export default function App() {
         if (!reconnecting&&!usedCache) resolvePinGate(profile.id, needsPin, session?.access_token);
         if (!active) return;
         offlineBootstrapRef.current=false;
-        setCloudStatus(snapshotReviewRef.current?"sync-error":"online");
+        if(snapshotReviewRef.current)reportSyncProblem("Recovered shop edits need review before they can sync.","SNAPSHOT_CONFLICT");
+        else setCloudStatus("online");
         setCloudReady(true);
         cacheFrame = requestAnimationFrame(() => {
           cacheTimer = window.setTimeout(() => {
@@ -1538,7 +1549,7 @@ export default function App() {
           const merged=mergeStoreState(base.state,local,normalizeCloudState(remote.state));
           if(merged.conflicts.length){
             await saveSnapshotRecovery({scope:{profileId:base.profileId,storeId:base.storeId},base:base.state,local,version:base.version,conflicts:merged.conflicts});
-            setCloudStatus("sync-error");return;
+            reportSyncProblem("Another device changed the same shop records. Your edits are saved for review.","SNAPSHOT_CONFLICT");return;
           }
           savedState=merged.state;expectedVersion=remote.version;
           version=await saveCloudState(savedState,expectedVersion,base);
@@ -1548,7 +1559,7 @@ export default function App() {
         const after=mergeStoreState(local,latest,savedState);
         if(after.conflicts.length){
           await saveSnapshotRecovery({scope:{profileId:base.profileId,storeId:base.storeId},base:base.state,local:latest,version:base.version,conflicts:after.conflicts});
-          setCloudStatus("sync-error");return;
+          reportSyncProblem("New device edits need review after the cloud save.","SNAPSHOT_CONFLICT");return;
         }
         cloudBaseRef.current={...base,state:structuredClone(savedState),version};
         // Publish the reconciled view before awaiting persistence. A later
@@ -1561,8 +1572,8 @@ export default function App() {
         const currentLocal=structuredClone(dbRef.current);
         if(cacheSaved&&sameState(currentLocal,savedState)) await clearSnapshotRecovery(base.profileId,base.storeId);
         else await saveSnapshotRecovery({scope:{profileId:base.profileId,storeId:base.storeId},base:savedState,local:currentLocal,version,conflicts:[]});
-        if(active&&scopeMatches(cloudBaseRef.current,base))setCloudStatus(cacheSaved&&!snapshotReviewRef.current?"online":"sync-error");
-      } catch(error){console.warn("Cloud snapshot save failed; local recovery retained",error);if(active&&scopeMatches(cloudBaseRef.current,base))setCloudStatus("sync-error");}
+        if(active&&scopeMatches(cloudBaseRef.current,base)&&cacheSaved&&!snapshotReviewRef.current)setCloudStatus("online");
+      } catch(error){console.warn("Cloud snapshot save failed; local recovery retained",error);if(active&&scopeMatches(cloudBaseRef.current,base))reportSyncProblem("Could not save the shop changes. The recovery copy is kept on this device.","SNAPSHOT_WRITE",error);}
       finally{savingCloudRef.current=false;}
     };
     let inFlight: Promise<void> | null = null;
@@ -1601,6 +1612,7 @@ export default function App() {
     setViewingSale(null);
     setViewingCreditNote(null);
     setViewingExchange(null);
+    setCancelTarget(null);
   },[cloudProfile?.id,cloudProfile?.store_id,cloudProfile?.role,gateUnlocked]);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   useEffect(() => {
@@ -1616,10 +1628,10 @@ export default function App() {
           const rows = pendingScopedQueueRows(stored, scope, offlineBootstrapRef.current ? undefined : base?.state);
           setPendingSyncCount(rows.length + photos.length);
           snapshotReviewRef.current = hasSnapshotReview(rows);
-          if (snapshotReviewRef.current) setCloudStatus("sync-error");
+          if (snapshotReviewRef.current) reportSyncProblem("Saved shop changes conflict with the cloud copy and need review.","SNAPSHOT_CONFLICT");
         }
-      } catch {
-        if(active&&scopeMatches(cloudBaseRef.current,scope))setCloudStatus("sync-error");
+      } catch (error) {
+        if(active&&scopeMatches(cloudBaseRef.current,scope))reportSyncProblem("Could not read this device’s offline queue or pending bill photos.","QUEUE_READ",error);
       }
     };
     check();
@@ -1641,6 +1653,7 @@ export default function App() {
     const current = () => !offlineBootstrapRef.current&&scopeMatches(cloudBaseRef.current, scope);
     const verify = async (): Promise<DeviceSyncResult> => {
       let result = {processed:0, failed:0};
+      let stage: {message:string;code:string} = {message:"Could not verify the transaction queue.",code:"QUEUE_CHECK"};
       try {
         result = flushed??await flushOfflineQueue();
         if (!current()) return {...result, status:"pending"};
@@ -1649,10 +1662,11 @@ export default function App() {
         // recovery journal or staged bill photos.
         await syncSnapshotRef.current?.();
         if (!current()) return {...result, status:"pending"};
+        stage = {message:"Could not verify the signed-in shop account.",code:"ACCOUNT_CHECK"};
         const verifiedProfile = await getCurrentProfile();
-        if (!current() || verifiedProfile?.id !== profileId || verifiedProfile.store_id !== storeId || verifiedProfile.role !== cloudProfile.role) {
-          return {...result, status:"pending"};
-        }
+        if (!current()) return {...result, status:"pending"};
+        if (verifiedProfile?.id !== profileId || verifiedProfile.store_id !== storeId || verifiedProfile.role !== cloudProfile.role) throw Error("Account check failed");
+        stage = {message:"Could not retrieve the cloud shop snapshot.",code:"SNAPSHOT_READ"};
         const fresh = await loadCloudState(verifiedProfile);
         if (!current()) return {...result, status:"pending"};
         if (!fresh?.state || fresh.storeId !== storeId || !Number.isSafeInteger(fresh.version)) {
@@ -1662,6 +1676,7 @@ export default function App() {
         if (!current()) return {...result, status:"pending"};
         await syncSnapshotRef.current?.();
         if (!current()) return {...result, status:"pending"};
+        stage = {message:"Could not read the offline queue or bill photos on this device.",code:"QUEUE_READ"};
         const [rows, photos] = await Promise.all([sqliteList(), readPendingBillPhotos(scope)]);
         if (!current()) return {...result, status:"pending"};
         const latest=cloudBaseRef.current!;
@@ -1670,7 +1685,8 @@ export default function App() {
         const needsReview = hasSnapshotReview(pending);
         snapshotReviewRef.current = needsReview;
         if (needsReview || result.failed) {
-          setCloudStatus("sync-error");
+          if(needsReview)reportSyncProblem("Saved shop changes conflict with the cloud copy and need review.","SNAPSHOT_CONFLICT");
+          else reportSyncProblem(`${result.failed} queued operation(s) could not be posted. Open the affected bill in Bills & Sync.`,"QUEUE_POST");
           return {...result, status:needsReview ? "review" : "pending"};
         }
         if (savingCloudRef.current || latest.version < fresh.version || !sameState(latest.state, dbRef.current)) {
@@ -1684,7 +1700,10 @@ export default function App() {
         return {...result, status:pending.length || photos.length ? "pending" : "synced"};
       } catch (error) {
         console.warn("Device sync could not be confirmed", error);
-        if (current()) setCloudStatus(navigator.onLine ? "sync-error" : "offline");
+        if (current()) {
+          if(navigator.onLine)reportSyncProblem(stage.message,stage.code,error);
+          else setCloudStatus("offline");
+        }
         return {...result, status:"pending"};
       } finally {
         if (current()) emitSyncEvent(QUEUE_CHANGED);
@@ -1948,6 +1967,8 @@ export default function App() {
       // An empty successful retry can clear an earlier transient error only
       // after verifying the cloud snapshot and the device's durable records.
       if (result.processed || result.failed || cloudStatusRef.current!=="online") await syncThisDevice(result);
+    },error=>{
+      if(scopeMatches(cloudBaseRef.current,scope)&&!offlineBootstrapRef.current&&navigator.onLine)reportSyncProblem("Could not check the transaction queue.","QUEUE_CHECK",error);
     });
   }, [cloudReady,gateUnlocked,cloudUser?.id,cloudProfile?.store_id,cloudProfile?.role]);
 
@@ -2016,7 +2037,10 @@ export default function App() {
     const scopeKey=scope.profileId+":"+scope.storeId;
     if(photoCleanupCheckedRef.current===scopeKey)return;
     const sameScope=()=>cloudBaseRef.current?.profileId===scope.profileId&&cloudBaseRef.current?.storeId===scope.storeId;
-    const lastMs = db.settings.lastPhotoCleanupAt ? new Date(db.settings.lastPhotoCleanupAt).getTime() : 0;
+    const cleanupKey="dsmdh_photo_scan_"+scopeKey;
+    let localScan=0;
+    try{localScan=Number(localStorage.getItem(cleanupKey))||0;}catch{}
+    const lastMs=Math.max(localScan,Date.parse(db.settings.lastPhotoCleanupAt||"")||0);
     if (Date.now() - lastMs < 24 * 60 * 60 * 1000) return;
     photoCleanupCheckedRef.current=scopeKey;
     (async()=>{
@@ -2028,8 +2052,11 @@ export default function App() {
         });
         if(!sameScope())return;
         const updated=clearConfirmedDeletedPhotos(dbRef.current,result.deleted);
-        if(!result.incomplete)updated.settings={...updated.settings,lastPhotoCleanupAt:new Date().toISOString()};
-        if(result.deleted.length||!result.incomplete)saveState(updated);
+        if(!result.incomplete){try{localStorage.setItem(cleanupKey,String(Date.now()));}catch{}}
+        if(result.deleted.length){
+          if(!result.incomplete)updated.settings={...updated.settings,lastPhotoCleanupAt:new Date().toISOString()};
+          saveState(updated);
+        }
         if(result.deleted.length)showToast(result.deleted.length+" stale photo deletion(s) acknowledged.", "green");
       }catch{ /* failed media checks do not mark cleanup complete */ }
     })();
@@ -2069,6 +2096,41 @@ export default function App() {
     } catch (e) {
       console.error("Local cache save error", e);
     }
+  };
+
+  const recordDamage=async(input:StockDamageInput):Promise<StockDamage>=>{
+    if(!ownerMode||cloudProfile?.role==="staff")throw Error("Owner access required.");
+    if(!cloudProfile?.store_id){
+      if(localStorage.getItem("dsmdh_cloud_identity_seen"))throw Error("Connect to your shop before recording a write-off.");
+      const result=writeOffLocalDamage(dbRef.current,input);
+      saveState(result.state);
+      return result.entry;
+    }
+    const scope={profileId:cloudProfile.id,storeId:cloudProfile.store_id};
+    const current=()=>scopeMatches(cloudBaseRef.current,scope);
+    if(!navigator.onLine||offlineBootstrapRef.current||!current())throw Error("Connect to your shop to verify quantities and original cost.");
+    await syncSnapshotRef.current?.();
+    if(!current()||savingCloudRef.current||bulkGlassSaving.current)throw Error("Wait for the current stock change to finish.");
+    savingCloudRef.current=true;
+    let entry:StockDamage;
+    try{
+      const {data,error}=await supabase.rpc("record_stock_damage",{
+        p_store_id:scope.storeId,p_product_id:input.productId,p_expected_stock:input.expectedStock,
+        p_quantity:input.quantity,p_imei:input.imei||null,p_reason:input.reason,p_notes:input.notes,p_operation_id:input.operationId,
+      });
+      if(error)throw Error(error.message);
+      if(!current()||data?.entry?.id!==input.operationId||!Number.isFinite(data.entry.costAmount))throw Error("Write-off not confirmed. Use the same details to retry.");
+      entry=data.entry;
+    }finally{savingCloudRef.current=false;}
+    try{
+      const fresh=await loadCloudState();
+      if(!fresh?.state||!current()||fresh.storeId!==scope.storeId)throw Error("Stock update could not be read");
+      await acceptRemoteState(fresh.state,fresh.version,scope.profileId,scope.storeId);
+    }catch(error){
+      if(current())reportSyncProblem("Damage was recorded. The latest inventory view could not be loaded.","SNAPSHOT_READ",error);
+    }
+    if(current())emitSyncEvent(STATE_DIRTY);
+    return entry;
   };
 
   const saveBulkGlass = async (rows: GlassStockRow[]) => {
@@ -3395,7 +3457,7 @@ export default function App() {
   const commitInvoiceChange=async(before:Database,updated:Database,sale:Sale,action:"cancel"|"payment",note:string)=>{
     if(!cloudProfile?.store_id){saveState(updated);return true;}
     const base=cloudBaseRef.current;
-    if(!navigator.onLine||!base||base.profileId!==cloudProfile.id||base.storeId!==cloudProfile.store_id||savingCloudRef.current){
+    if(!navigator.onLine||offlineBootstrapRef.current||!base||base.profileId!==cloudProfile.id||base.storeId!==cloudProfile.store_id||savingCloudRef.current){
       showToast("Connect to cloud and finish pending sync before correcting an invoice.","amber");return false;
     }
     savingCloudRef.current=true;
@@ -3407,56 +3469,89 @@ export default function App() {
       if(cloudBaseRef.current?.profileId!==base.profileId||cloudBaseRef.current?.storeId!==base.storeId)return false;
       const latest=structuredClone(dbRef.current);
       const merged=mergeStoreState(before,latest,updated);
-      cloudBaseRef.current={...base,state:structuredClone(updated),version};
+      const committed={...base,state:structuredClone(updated),version};
+      cloudBaseRef.current=committed;
       const next=merged.conflicts.length?updated:merged.state;
-      if(merged.conflicts.length)await archiveSnapshotRecovery({scope:{profileId:base.profileId,storeId:base.storeId},base:before,local:latest,version:base.version,conflicts:merged.conflicts});
-      dbRef.current=next;setDb(next);setCloudVersion(version);const cacheSaved=await cacheCloudSnapshot(cloudBaseRef.current,next);
-      if(sameState(next,updated))await clearSnapshotRecovery(base.profileId,base.storeId);
-      else await saveSnapshotRecovery({scope:{profileId:base.profileId,storeId:base.storeId},base:updated,local:next,version,conflicts:[]});
-      if(merged.conflicts.length)snapshotReviewRef.current=true;
-      if(scopeMatches(cloudBaseRef.current,base))setCloudStatus(snapshotReviewRef.current||!cacheSaved?"sync-error":"online");
+      dbRef.current=next;setDb(next);setCloudVersion(version);
+      try{
+        if(merged.conflicts.length){
+          snapshotReviewRef.current=true;
+          await archiveSnapshotRecovery({scope:{profileId:base.profileId,storeId:base.storeId},base:before,local:latest,version:base.version,conflicts:merged.conflicts});
+        }
+        const cacheSaved=await cacheCloudSnapshot(committed,next);
+        if(!scopeMatches(cloudBaseRef.current,base))return false;
+        if(cacheSaved&&sameState(next,updated))await clearSnapshotRecovery(base.profileId,base.storeId);
+        else if(!sameState(next,updated))await saveSnapshotRecovery({scope:{profileId:base.profileId,storeId:base.storeId},base:updated,local:next,version,conflicts:[]});
+        if(snapshotReviewRef.current)reportSyncProblem("The invoice updated. Other saved edits need review.","SNAPSHOT_CONFLICT");
+        else if(cacheSaved)setCloudStatus("online");
+      }catch(error){
+        if(scopeMatches(cloudBaseRef.current,base))reportSyncProblem("The invoice updated in the cloud. The device recovery copy needs attention.","CACHE_WRITE",error);
+      }
+      if(scopeMatches(cloudBaseRef.current,base))emitSyncEvent(STATE_DIRTY);
       return true;
     }catch(error:any){showToast(error?.message||"Correction was not confirmed. Refresh invoice before retrying.","red");return false;}
     finally{savingCloudRef.current=false;}
   };
 
-  const handleCancelSale = async (s: Sale) => {
-    if (!ownerMode) return;
-    if (s.status === "Cancelled") return;
-    if (!isSaleWithinCorrectionWindow(s)) {
-      showToast("Correction window khatam ho chuka hai — ye sale ab permanently locked hai.", "red");
+  const [cancelTarget,setCancelTarget]=useState<Sale|null>(null);
+  const [cancelReason,setCancelReason]=useState("Customer returned item");
+  const [cancelMethod,setCancelMethod]=useState<NonNullable<Sale["cancelRefund"]>["method"]>("Cash");
+  const [refundConfirmed,setRefundConfirmed]=useState(false);
+  const [cancelBusy,setCancelBusy]=useState(false);
+  const cancelFlight=useRef(false);
+
+  const openCancellation=(sale:Sale)=>{
+    if(!ownerMode||cloudProfile?.role==="staff"||sale.status==="Cancelled")return;
+    if(!isSaleWithinCorrectionWindow(sale)){
+      showToast("This invoice is outside the correction window. Open Returns & Exchanges to record the return.","amber");
       return;
     }
-    const reason = window.prompt(`Invoice ${s.invoiceNo} cancel karne ki wajah likho (galat item, galat rate, duplicate, etc.):`);
-    if (reason === null || !reason.trim()) return;
-    const before:Database=structuredClone(dbRef.current);
-    const updated: Database = structuredClone(before);
-    const sale = updated.sales.find((x) => x.id === s.id);
-    if (!sale) return;
+    setCancelTarget(sale);
+    setCancelReason("Customer returned item");
+    setCancelMethod(sale.payment==="UPI"||sale.payment==="Card"||sale.payment==="Bank Transfer"?sale.payment:"Cash");
+    setRefundConfirmed(false);
+  };
 
-    try{restoreCancelledSaleStock(updated,sale,todayStr());}catch(error){showToast(error instanceof Error?error.message:"Cannot safely restore stock.","red");return;}
-
-    // Reverse the customer's outstanding due, if this sale had added any.
-    if (sale.customerId && sale.dueAmount > 0) {
-      const cust = updated.customers.find((c) => c.id === sale.customerId);
-      if (cust) cust.totalDue = round2(Math.max(0, (cust.totalDue || 0) - sale.dueAmount));
+  const handleCancelSale=async(e:React.FormEvent)=>{
+    e.preventDefault();
+    if(!cancelTarget||cancelFlight.current||!ownerMode||cloudProfile?.role==="staff"||!cancelReason.trim())return;
+    const before=structuredClone(dbRef.current);
+    const updated=structuredClone(before);
+    const sale=updated.sales.find(x=>x.id===cancelTarget.id);
+    if(!sale||sale.status==="Cancelled"||!isSaleWithinCorrectionWindow(sale)){
+      showToast("Open the latest invoice before cancelling.","amber");
+      return;
     }
-    // Reverse loyalty points this sale had earned.
-    if (sale.customerId) {
-      const cust = updated.customers.find((c) => c.id === sale.customerId);
-      const earned = (cust?.loyaltyHistory || []).find((h: any) => h.invoiceNo === sale.invoiceNo && h.reason === "Sale");
-      if (cust && earned) {
-        cust.loyaltyPoints = Math.max(0, (cust.loyaltyPoints || 0) - earned.points);
-        cust.loyaltyHistory = (cust.loyaltyHistory || []).filter((h: any) => !(h.invoiceNo === sale.invoiceNo && h.reason === "Sale"));
+    if(!Number.isFinite(sale.amountPaid)||sale.amountPaid<0||sale.amountPaid!==cancelTarget.amountPaid||sale.dueAmount!==cancelTarget.dueAmount){
+      showToast("Invoice payment changed. Reopen it and verify the refund amount.","amber");
+      return;
+    }
+    if(sale.amountPaid>0&&!refundConfirmed)return;
+    const date=todayStr();
+    try{restoreCancelledSaleStock(updated,sale,date);}
+    catch(error){showToast(error instanceof Error?error.message:"Cannot safely restore stock.","red");return;}
+
+    const customer=updated.customers.find(c=>c.id===sale.customerId);
+    if(customer){
+      customer.totalDue=round2(Math.max(0,(customer.totalDue||0)-sale.dueAmount));
+      const earned=customer.loyaltyHistory?.find(h=>h.invoiceNo===sale.invoiceNo&&h.reason==="Sale");
+      if(earned){
+        customer.loyaltyPoints=Math.max(0,(customer.loyaltyPoints||0)-earned.points);
+        customer.loyaltyHistory=customer.loyaltyHistory?.filter(h=>h!==earned);
       }
     }
-
-    sale.status = "Cancelled";
-    sale.cancelledAt = new Date().toISOString();
-    sale.cancelledBy = cloudProfile?.full_name || cloudProfile?.staff_name || "Owner";
-    sale.cancelReason = reason;
-    if(!await commitInvoiceChange(before,updated,sale,"cancel",reason))return;
-    showToast(`Invoice ${s.invoiceNo} cancel kar diya — stock wapas add ho gaya.`, "amber");
+    sale.status="Cancelled";
+    sale.cancelledAt=new Date().toISOString();
+    sale.cancelledBy=cloudProfile?.full_name||cloudProfile?.staff_name||"Owner";
+    sale.cancelReason=cancelReason.trim();
+    sale.cancelRefund={date,amount:round2(sale.amountPaid),method:sale.amountPaid>0?cancelMethod:"None"};
+    cancelFlight.current=true;setCancelBusy(true);
+    try{
+      if(!await commitInvoiceChange(before,updated,sale,"cancel",sale.cancelReason))return;
+      setCancelTarget(null);
+      setViewingSale(current=>current?.id===sale.id?sale:current);
+      showToast(`Invoice ${sale.invoiceNo} cancelled. Stock and profit updated.`,"green");
+    }finally{cancelFlight.current=false;setCancelBusy(false);}
   };
 
   const [correctionTarget, setCorrectionTarget] = useState<Sale | null>(null);
@@ -4055,15 +4150,29 @@ export default function App() {
         const favorites=!searchQuery&&sellCategoryFilter==="ALL"?favoriteRows<Product>(posFavorites.ids,candidateProds,8):[];
         return (
           <>
-          <div className="jam-pos-bar"><div><strong>Quick Billing</strong><span>{filteredProds.length} {searchQuery ? "matches" : "available"} · {cart.reduce((n,i)=>n+i.qty,0)} in cart</span></div><div className="jam-pos-actions"><button className="btn sm" onClick={()=>setIsCameraScannerOpen(true)}><Camera size={15}/> Scan</button><button className="btn sm" onClick={()=>setIsQuickServiceOpen(true)}>+ Service</button><button className="btn primary sm" onClick={()=>document.getElementById("pos-cart-section")?.scrollIntoView({block:"start",behavior:"smooth"})}>View bill</button></div></div>
+          <div className="jam-pos-bar">
+            <div className="ds-pos-overview"><strong>Quick Billing</strong><span>{filteredProds.length} {searchQuery?"matches":"available"}</span></div>
+            <div className="jam-pos-actions">
+              <button type="button" className="btn sm" onClick={()=>setIsCameraScannerOpen(true)}><Camera size={15}/> Scan</button>
+              <button type="button" className="btn sm" onClick={()=>setIsQuickServiceOpen(true)}>+ Service</button>
+              <button type="button" className="btn primary sm" onClick={()=>document.getElementById("pos-cart-section")?.scrollIntoView({block:"start",behavior:"smooth"})}>View bill ({cart.reduce((n,i)=>n+i.qty,0)})</button>
+            </div>
+          </div>
           <div className="grid cols-2 seller-marketplace" style={{ alignItems: "flex-start", gap: "16px" }}>
             {/* Catalog Selection */}
             <div className="section seller-catalog">
-              <div className="section-head">
-                <h2>Product Catalog</h2>
-                <button className="btn sm" onClick={() => setIsCameraScannerOpen(true)}>
-                  <Camera size={14} /> Scan Barcode / IMEI
-                </button>
+              <div className="section-head ds-pos-catalog-head"><h2>Product Catalog</h2></div>
+              <div className="ds-pos-search-row">
+                <label className="searchbar seller-search">
+                  <Search size={18} aria-hidden="true"/>
+                  <input aria-label="Search products to sell" placeholder="Search products"
+                    value={sellSearchQuery} onChange={e=>setSellSearchQuery(e.target.value)} autoFocus={!mobileLogin}/>
+                  {sellSearchQuery&&<button className="btn sm" type="button" aria-label="Clear product search" onClick={()=>setSellSearchQuery("")}>×</button>}
+                </label>
+                <select className="ds-pos-category-select" aria-label="Filter by product category"
+                  value={searchQuery?"ALL":sellCategoryFilter} disabled={Boolean(searchQuery)} onChange={e=>setSellCategoryFilter(e.target.value)}>
+                  {CATEGORY_TABS.map(cat=><option value={cat.id} key={cat.id}>{cat.label}</option>)}
+                </select>
               </div>
 
               {/* 1-Tap Category Filter Chips */}
@@ -4099,19 +4208,12 @@ export default function App() {
                 })}
               </div>
 
-              <div className="searchbar seller-search">
-                <Search size={20} aria-hidden="true"/>
-                <input aria-label="Search products to sell"
-                  placeholder="Search products, brand, model, SKU or IMEI"
-                  value={sellSearchQuery}
-                  onChange={(e) => setSellSearchQuery(e.target.value)}
-                  autoFocus
-                />
-              </div>
-
-              {favorites.length>0&&<div className="ds-recent-products" aria-label="Favorite products"><strong>Favorites</strong>{favorites.map(p=><button key={p.id} type="button" className="btn sm" onClick={()=>addToCart(p)}>{p.name} · {inr(p.sellingPrice)}</button>)}</div>}
-              {recent.length>0&&<div className="ds-recent-products" aria-label="Recently sold products"><strong>Recent</strong>{recent.map(p=><button key={p.id} type="button" className="btn sm" aria-label={"Quick add "+p.name} onClick={()=>addToCart(p)}>{p.name} · {inr(p.sellingPrice)}</button>)}</div>}
-              <RetailPageNav page={sellSlice} onChange={setSellPage} label="POS catalog"/>
+              {(favorites.length>0||recent.length>0)&&<details className="ds-pos-shortcuts">
+                <summary>Recent &amp; favorite products</summary>
+                {favorites.length>0&&<div className="ds-recent-products" aria-label="Favorite products"><strong>Favorites</strong>{favorites.map(p=><button key={p.id} type="button" className="btn sm" onClick={()=>addToCart(p)}>{p.name} · {inr(p.sellingPrice)}</button>)}</div>}
+                {recent.length>0&&<div className="ds-recent-products" aria-label="Recently sold products"><strong>Recent</strong>{recent.map(p=><button key={p.id} type="button" className="btn sm" aria-label={"Quick add "+p.name} onClick={()=>addToCart(p)}>{p.name} · {inr(p.sellingPrice)}</button>)}</div>}
+              </details>}
+              <RetailPageNav page={sellSlice} onChange={setSellPage} label="POS catalog" compact/>
               <div className={`seller-product-grid${searchQuery ? " seller-search-results" : ""}`}>
                 {filteredProds.length === 0 ? (
                   <div className="empty">{searchQuery ? "No matching products." : "No in-stock products."}</div>
@@ -4659,7 +4761,8 @@ export default function App() {
             <RetailHero kind="products" title="Inventory" subtitle="Products, prices and stock." detail={`${catalogProducts.length} products`} onPrimary={ownerMode?()=>setIsAddProductOpen(true):undefined} primaryLabel="Add product"/>
             <div className="section">
               <div className="section-head">
-                <h2>Product Catalog &amp; Inventory ({catalogProducts.length})</h2>
+                <h2>Inventory ({catalogProducts.length})</h2>
+                {ownerMode&&cloudProfile?.role!=="staff"&&<button type="button" className="btn sm" onClick={()=>{setDamageProductId("");setCurrentPage("damagedStock");}}>Damaged Stock</button>}
                 <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
                   <div className="view-toggle">
                     <button
@@ -4917,7 +5020,7 @@ export default function App() {
                             {ownerMode && s.status !== "Cancelled" && isSaleWithinCorrectionWindow(s) && (
                               <>
                                 <button className="btn sm" onClick={() => openCorrectionModal(s)}>Correct Amount</button>
-                                <button className="btn sm danger" onClick={() => handleCancelSale(s)}>Cancel Sale</button>
+                                <button className="btn sm danger" onClick={() => openCancellation(s)}>Cancel Sale</button>
                               </>
                             )}
                           </div>
@@ -5246,6 +5349,9 @@ export default function App() {
           />
         );
 
+      case "damagedStock":
+        return ownerMode&&cloudProfile?.role!=="staff"?<DamagedStockView key={damageProductId} db={db} products={catalogProducts.map(p=>({...p,stock:stockOf(p)}))} initialProductId={damageProductId} onRecord={recordDamage}/>:null;
+
       case "stockadjust":
         return (
           <StockAdjustView
@@ -5253,6 +5359,7 @@ export default function App() {
             db={db}
             catalogProducts={catalogProducts}
             initialProductId={stockAdjustmentProductId}
+            onOpenDamage={productId=>{setDamageProductId(productId);setCurrentPage("damagedStock");}}
             storeId={cloudProfile?.store_id}
             onUpdate={() => saveState({ ...db })}
             toast={showToast}
@@ -6246,7 +6353,7 @@ export default function App() {
     setCurrentPage(key);setIsMobileNavOpen(false);setMobileToolsOpen(false);
   };
   return (
-    <div id="app" className={privacyMode ? "privacy-shield-active" : ""}>
+    <div id="app" data-app-variant={APP_VARIANT} className={privacyMode ? "privacy-shield-active" : ""}>
       <MoneyAnimation />
       <Sidebar
         db={catalogDb}
@@ -6438,6 +6545,7 @@ export default function App() {
               cloudStatus={cloudStatus as any}
               cloudConnected={Boolean(cloudProfile?.store_id&&cloudUser)}
               pendingSyncCount={pendingSyncCount}
+              onDetails={()=>setBillStatusOpen(true)}
               simplified={cloudProfile?.role === "staff"}
               onRetry={async () => {
                 const r = await syncThisDevice();
@@ -6675,7 +6783,7 @@ export default function App() {
 
       {billRegisterOpen&&canOpenBills&&<BillRegister
         key={workspaceScope} db={db} sales={visibleSales} creditNotes={visibleReturns} xeroxEntries={visibleXeroxEntries}
-        shopView={privateSearch} hidden={isInvoiceViewerOpen} onClose={()=>setBillRegisterOpen(false)}
+        shopView={privateSearch} hidden={isInvoiceViewerOpen||Boolean(cancelTarget)} onClose={()=>setBillRegisterOpen(false)}
         onInvoice={({sale,credit,exchange})=>{
           setViewingSale(sale??null);setViewingCreditNote(credit??null);setViewingExchange(exchange??null);setIsInvoiceViewerOpen(true);
         }}
@@ -6687,7 +6795,7 @@ export default function App() {
           const base=cloudBaseRef.current;
           if(scopeMatches(base,{profileId:cloudProfile.id,storeId:cloudProfile.store_id})&&base)return {base:base.state,local:dbRef.current,verified:!offlineBootstrapRef.current};
         }}
-        syncNow={syncThisDevice} onClose={()=>setBillStatusOpen(false)}
+        problem={cloudStatus==="sync-error"?syncProblem:null} syncNow={syncThisDevice} onClose={()=>setBillStatusOpen(false)}
       />}
       {isPurchaseBillReviewOpen && ownerMode && !isStaffIdentity && <PurchaseBillReviewModal key={cloudProfile?.id||"local"} connected={!!cloudProfile?.store_id&&["owner","manager"].includes(cloudProfile?.role)} storeId={cloudProfile?.store_id||""} products={db.products} purchases={db.purchases} glassPrices={db.settings.glassPrices} onClose={()=>setIsPurchaseBillReviewOpen(false)} onPosted={async()=>{const scope=cloudBaseRef.current;if(!scope)return false;const fresh=await loadCloudState();if(!fresh?.state||fresh.storeId!==scope.storeId||!scopeMatches(cloudBaseRef.current,scope))return false;await acceptRemoteState(fresh.state,fresh.version,scope.profileId,scope.storeId);return (cloudBaseRef.current?.version||0)>=fresh.version;}}/>}
       {editingProduct && ownerMode && !isStaffIdentity && (
@@ -6749,11 +6857,12 @@ export default function App() {
         toast={showToast}
       />
 
-      {isInvoiceViewerOpen && canViewReceipt && (
+      {isInvoiceViewerOpen && !cancelTarget && canViewReceipt && (
         <InvoiceViewerModal
           db={db}
           storeId={cloudProfile?.store_id}
-          sale={viewingSale}
+          sale={viewingSale&&db.sales.find(sale=>sale.id===viewingSale.id)||viewingSale}
+          onOpenCancel={privateSearch&&viewingSale&&viewingSale.status!=="Cancelled"&&isSaleWithinCorrectionWindow(viewingSale)?openCancellation:undefined}
           billPhotos={viewingSale&&(!isStaffIdentity||billPhotoScope)?<SaleBillPhotos key={workspaceScope+":"+viewingSale.id} scope={billPhotoScope} sale={viewingSale}/>:undefined}
           creditNote={viewingCreditNote}
           exchange={viewingExchange}
@@ -6765,6 +6874,31 @@ export default function App() {
           }}
         />
       )}
+
+      {cancelTarget && privateSearch && <div className="overlay show">
+        <section className="modal ds-cancel-sale" role="dialog" aria-modal="true" aria-labelledby="cancel-sale-title">
+          <div className="modal-head"><h3 id="cancel-sale-title">Cancel {cancelTarget.invoiceNo}</h3>
+            <button type="button" className="btn sm" disabled={cancelBusy} onClick={()=>setCancelTarget(null)}>Close</button>
+          </div>
+          <form onSubmit={handleCancelSale}>
+            <p>Use this for a full return with all items in sellable condition.</p>
+            <dl className="ds-counter-totals">
+              <dt>Refund to customer</dt><dd>{inr(cancelTarget.amountPaid)}</dd>
+              <dt>Khata to reverse</dt><dd>{inr(cancelTarget.dueAmount)}</dd>
+            </dl>
+            <label className="field">Reason<input required maxLength={300} value={cancelReason} onChange={e=>setCancelReason(e.target.value)} disabled={cancelBusy}/></label>
+            {cancelTarget.amountPaid>0&&<>
+              <label className="field">Refund method<select value={cancelMethod} disabled={cancelBusy} onChange={e=>setCancelMethod(e.target.value as typeof cancelMethod)}>
+                <option>Cash</option><option>UPI</option><option>Card</option><option>Bank Transfer</option>
+              </select></label>
+              <label className="ds-confirm-check"><input type="checkbox" required checked={refundConfirmed} disabled={cancelBusy} onChange={e=>setRefundConfirmed(e.target.checked)}/> I have refunded {inr(cancelTarget.amountPaid)} to the customer.</label>
+            </>}
+            <div className="modal-actions"><button type="submit" className="btn danger" disabled={cancelBusy||!cancelReason.trim()||cancelTarget.amountPaid>0&&!refundConfirmed}>
+              {cancelBusy?"Cancelling…":"Cancel sale and restore stock"}
+            </button></div>
+          </form>
+        </section>
+      </div>}
 
       {/* Part 3: owner-only "Correct Amount" modal — payment mode / amount paid / due, inside the correction window only. */}
       {correctionTarget && (

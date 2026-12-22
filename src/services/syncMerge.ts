@@ -5,7 +5,8 @@ export function sameState(a: unknown,b: unknown): boolean {
   if (Object.is(a,b)) return true;
   if (Array.isArray(a) && Array.isArray(b)) return a.length===b.length && a.every((v,i)=>sameState(v,b[i]));
   if (object(a) && object(b)) {
-    const keys=Object.keys(a), other=Object.keys(b);
+    // Snapshots cross JSON and IndexedDB. JSON omits undefined object fields.
+    const keys=Object.keys(a).filter(k=>a[k]!==undefined), other=Object.keys(b).filter(k=>b[k]!==undefined);
     return keys.length===other.length && keys.every(k=>Object.prototype.hasOwnProperty.call(b,k) && sameState(a[k],b[k]));
   }
   return false;
@@ -19,6 +20,12 @@ export function mergeStoreState<T>(base:T,local:T,remote:T): {state:T;conflicts:
     if(sameState(l,r)) return l;
     if(sameState(l,b)) return r;
     if(sameState(r,b)) return l;
+    // Photo cleanup only advances this checkpoint. Two owner devices can
+    // finish the same housekeeping scan without conflicting business edits.
+    if(path==="settings.lastPhotoCleanupAt"&&typeof l==="string"&&typeof r==="string"){
+      const localStamp=Date.parse(l),remoteStamp=Date.parse(r);
+      if(Number.isFinite(localStamp)&&Number.isFinite(remoteStamp))return localStamp>remoteStamp?l:r;
+    }
     if(identified(b)&&identified(l)&&identified(r)){
       const bm=new Map(b.map(x=>[x.id,x])),lm=new Map(l.map(x=>[x.id,x])),rm=new Map(r.map(x=>[x.id,x]));
       const ids=new Set([...rm.keys(),...lm.keys(),...bm.keys()]);

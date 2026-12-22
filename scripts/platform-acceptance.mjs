@@ -1,4 +1,4 @@
-import {checkoutImeiFixture,exerciseCheckoutImei} from "./fixtures/checkout-imei.mjs";
+import {checkoutImeiFixture,exerciseCheckoutImei,exerciseCounterMaintenance} from "./fixtures/checkout-imei.mjs";
 import {checkBulkGlassStock, createBulkGlassQueueFixture} from "./fixtures/bulk-glass-stock.mjs";
 import {counterBillFixture, checkCounterBillStatus} from "./fixtures/counter-bill-status.mjs";
 import {chromium} from "playwright";
@@ -451,6 +451,7 @@ try{
         const dialog=p.getByRole("dialog",{name:"Bills & Sync"});
         await dialog.getByRole("button",{name:"Sync this device",exact:true}).click();
         await dialog.getByText("Sync is still pending.",{exact:false}).waitFor();
+        await dialog.getByText("SNAPSHOT_READ",{exact:true}).waitFor();
         await dialog.getByRole("button",{name:"Close",exact:true}).click();
         await p.getByText("Sync Issue",{exact:true}).waitFor();
        }finally{await p.unroute(shopEndpoint,failSnapshot);}
@@ -1134,6 +1135,13 @@ try{
        reload: mobile,checkLayout:mobile?()=>checkMobileLayout(p,role+"-checkout-imei-photo",true):undefined,
       });
       results.push({platform,role,feature:"phone IMEI reservation and private bill photo through checkout",status:"functional"});
+      if(role==="manager"){
+       await exerciseCounterMaintenance(p,checkoutDevice,
+         mobile?()=>checkMobileLayout(p,"cancel-sale",true):undefined,
+         mobile?()=>checkMobileLayout(p,"damaged-stock"):undefined);
+       results.push({platform,role,feature:"customer return cancellation and original-cost damage write-off",status:"functional"});
+      }
+
      }
      assert.deepEqual(errors,[],"Uncaught errors for "+platform+"/"+role);
      console.log("PASS variant "+platform+" "+role+" login and route coverage; mocked cloud only");

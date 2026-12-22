@@ -107,7 +107,7 @@ export const MonthlyReviewView: React.FC<MonthlyReviewViewProps> = ({ db }) => {
             <div className="big purple" style={{ color: netOwnerProfit >= 0 ? "var(--green)" : "var(--red)" }}>
               {inr(netOwnerProfit)}
             </div>
-            <div className="foot">After recorded operating expenses, interest and other income</div>
+            <div className="foot">Includes recorded expenses, interest, other income and {inr(review.damageLoss)} stock damage loss</div>
           </div>
         </div>
 

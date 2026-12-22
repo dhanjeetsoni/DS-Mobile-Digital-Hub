@@ -3,6 +3,12 @@ import type {ScopedSnapshot} from "./scopedSnapshotCache";
 import {mergeStoreState,sameState} from "./syncMerge";
 type Scope={profileId:string;storeId:string};
 type Recovery={scope:Scope;base:Database;local:Database;version:number;conflicts:string[]};
+function sameShopChanges(a:Database,b:Database){
+ if(!a.settings||!b.settings)return sameState(a,b);
+ const {lastPhotoCleanupAt:_a,...aSettings}=a.settings;
+ const {lastPhotoCleanupAt:_b,...bSettings}=b.settings;
+ return sameState({...a,settings:aSettings},{...b,settings:bSettings});
+}
 export function scopeMatches(actual:Scope|null|undefined,expected:Scope|null|undefined):boolean{
  return !!actual&&!!expected&&!!expected.profileId&&!!expected.storeId&&actual.profileId===expected.profileId&&actual.storeId===expected.storeId;
 }
@@ -18,6 +24,7 @@ export function pendingScopedQueueRows(rows:readonly (readonly unknown[])[], sco
     if (!confirmed || (row.operation !== "snapshot_conflict" && row.operation !== "snapshot_recovery")) return true;
     const {base,local}=row.payload as Recovery;
     if (!base || !local || typeof base !== "object" || typeof local !== "object") return true;
+    if(sameShopChanges(base,local))return false;
     // Keep the journal for export. An old recovery entry stops blocking sync
     // only when replaying its delta would make no change to confirmed state.
     const merged=mergeStoreState(base,local,confirmed);
@@ -33,8 +40,8 @@ export function hasSnapshotReview(rows:ReturnType<typeof scopedQueueRows>) {
 // captured at each edit; SQLite may contain a distinct interrupted write.
 // Never silently discard the SQLite branch when both contain changes.
 export function chooseSnapshotRecovery(pending:Recovery|null,cached:ScopedSnapshot|null,scope:Scope):{active:Recovery|null;review:Recovery[]}{
- const prior=pending&&scopeMatches(pending.scope,scope)&&!sameState(pending.base,pending.local)?pending:null;
- const cache=cached&&scopeMatches(cached,scope)&&!sameState(cached.base,cached.local)?{scope,base:cached.base,local:cached.local,version:cached.version,conflicts:[]}:null;
+ const prior=pending&&scopeMatches(pending.scope,scope)&&!sameShopChanges(pending.base,pending.local)?pending:null;
+ const cache=cached&&scopeMatches(cached,scope)&&!sameShopChanges(cached.base,cached.local)?{scope,base:cached.base,local:cached.local,version:cached.version,conflicts:[]}:null;
  if(!cache)return {active:prior,review:[]};
  if(!prior)return {active:cache,review:[]};
  if(sameState(prior.base,cache.base)){

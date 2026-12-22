@@ -4210,7 +4210,7 @@ export default function App() {
                 })}
               </div>
 
-              {(favorites.length>0||recent.length>0)&&<details className="ds-pos-shortcuts">
+              {(favorites.length>0||recent.length>0)&&<details className="ds-pos-shortcuts" open={!mobileLogin} data-collapsible={mobileLogin}>
                 <summary>Recent &amp; favorite products</summary>
                 {favorites.length>0&&<div className="ds-recent-products" aria-label="Favorite products"><strong>Favorites</strong>{favorites.map(p=><button key={p.id} type="button" className="btn sm" onClick={()=>addToCart(p)}>{p.name} · {inr(p.sellingPrice)}</button>)}</div>}
                 {recent.length>0&&<div className="ds-recent-products" aria-label="Recently sold products"><strong>Recent</strong>{recent.map(p=><button key={p.id} type="button" className="btn sm" aria-label={"Quick add "+p.name} onClick={()=>addToCart(p)}>{p.name} · {inr(p.sellingPrice)}</button>)}</div>}

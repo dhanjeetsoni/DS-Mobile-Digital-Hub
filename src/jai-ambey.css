@@ -329,6 +329,7 @@ html[data-retail-motion=quiet] .jam-login-medallion::before { animation:none; }
 .ds-pos-category-select { display: none; }
 .ds-pos-shortcuts { margin-block: 4px; }
 .ds-pos-shortcuts summary { min-height: 36px; padding: 8px 2px; color: var(--ink-soft); cursor: pointer; font-weight: 650; }
+.ds-pos-shortcuts[data-collapsible="false"] > summary { display: none; }
 
 @media screen and (max-width: 600px) {
   #app:is([data-app-variant="mobile"],[data-app-variant="staff"]) #topbar {

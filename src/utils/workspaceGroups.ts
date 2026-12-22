@@ -25,6 +25,7 @@ export const WORKSPACE_GROUPS = [
     "keys": [
       "products",
       "stockadjust",
+      "damagedStock",
       "lowstock",
       "labels",
       "stockAudit",

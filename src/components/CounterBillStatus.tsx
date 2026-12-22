@@ -43,12 +43,13 @@ type Props = {
   profileId: string;
   storeId: string;
   role: string;
+  problem?: {message:string;code:string} | null;
   readSnapshot: () => {base: Database; local: Database; verified: boolean} | undefined;
   syncNow: () => Promise<DeviceSyncResult>;
   onClose: () => void;
 };
 
-export function CounterBillStatus({profileId, storeId, role, readSnapshot, syncNow, onClose}: Props) {
+export function CounterBillStatus({profileId, storeId, role, problem, readSnapshot, syncNow, onClose}: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const snapshotReader = useRef(readSnapshot);
   snapshotReader.current = readSnapshot;
@@ -241,7 +242,8 @@ export function CounterBillStatus({profileId, storeId, role, readSnapshot, syncN
         cloudError ? "Cloud check unavailable · any displayed cloud status is from the last check" :
         cloud ? `Cloud checked ${new Date(cloud.checkedAt).toLocaleTimeString("en-IN", {timeZone:"Asia/Kolkata"})} IST` : "Checking cloud status…"}</span>
     </div>
-    {localReview && <p className="hint" role="status">This device has saved changes awaiting review. Use Export pending data in Tools to keep a copy for reconciliation.</p>}
+    {problem && <p className="ds-sync-problem" role="status"><strong>{problem.message}</strong> <code>{problem.code}</code></p>}
+    {localReview && <p className="hint" role="status">Use Export pending data in Tools to keep a copy of the saved changes for reconciliation.</p>}
     {localError && <p className="hint" role="status">This device’s offline queue could not be read.</p>}
     {photoError&&<p className="hint" role="status">This device’s pending bill photos could not be checked.</p>}
     {photos.length>0&&<details className="counter-bill-photos">

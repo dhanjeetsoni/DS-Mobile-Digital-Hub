@@ -3,8 +3,8 @@ import type {Database,Sale,Product,CartItem} from "../types";
 import {round2} from "./indianCurrency";
 export const activeSale=(s:Sale)=>s.status!=="Cancelled";
 export const isOnlinePayment=(method?:string)=>["UPI","Card","Bank Transfer"].includes(method||"");
-export function saleReceipts(s:Sale){
- if(!activeSale(s))return {cash:0,online:0};
+export function saleReceipts(s:Sale,includeCancelled=false){
+ if(!includeCancelled&&!activeSale(s))return {cash:0,online:0};
  if(s.isFinance)return {cash:round2(s.financeDetails?.downPayment||0),online:0}; // existing checkout records finance down payment as cash
  if(s.splitPayments)return {cash:round2(s.splitPayments.cash),online:round2(s.splitPayments.upi+s.splitPayments.card)};
  const paid=round2(s.amountPaid??0);

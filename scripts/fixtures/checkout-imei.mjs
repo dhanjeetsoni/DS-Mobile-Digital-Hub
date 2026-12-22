@@ -20,10 +20,11 @@ export function checkoutImeiFixture(state, role, shop, { optional = false } = {}
   let active=false, version=1, canonical=role==="staff", operation="", posts=0, uploads=0;
   const aiRequests=[];
   const files=new Map();
-  let latest=state;
+  let latest=state,cancelled=false,damaged=false;
   return {
     optional,
     start() { active=true; },
+    assertMaintenance() { assert(cancelled&&damaged); },
     assertFinished() { assert.equal(posts,1); assert.equal(uploads,1); assert.deepEqual(aiRequests,[], "Bill attachments do not call an AI service"); },
     route(url, request, json) {
       if(!active)return;
@@ -32,6 +33,38 @@ export function checkoutImeiFixture(state, role, shop, { optional = false } = {}
       if(pathname.startsWith("/functions/v1/ai")&&pathname!=="/functions/v1/ai-search-match")aiRequests.push(pathname);
       if(pathname==="/rest/v1/rpc/load_scoped_store_state")return json({state:latest,version,storeId:shop});
       if(pathname==="/rest/v1/store_state")return json([{state:latest,version,store_id:shop}]);
+      if(pathname==="/rest/v1/rpc/commit_invoice_correction"){
+        const body=request.postDataJSON();
+        assert.equal(role,"manager");
+        assert.equal(body.p_action,"cancel");
+        assert.equal(body.p_invoice_no,receipt);
+        assert.equal(body.p_expected_version,version);
+        const invoice=body.p_state.sales.find(s=>s.invoiceNo===receipt);
+        assert.equal(invoice.status,"Cancelled");
+        assert.equal(invoice.cancelRefund.amount,1450);
+        assert.equal(invoice.cancelRefund.method,"Cash");
+        const returned=body.p_state.products.find(p=>p.id===phone.id);
+        assert.equal(returned.stock,1);
+        if(!optional)assert.equal(returned.units.find(u=>u.imei1===imei).status,"In Stock");
+        assert.equal(body.p_state.stockBatches.filter(lot=>lot.productId===phone.id&&lot.remainingQty>0).reduce((amount,lot)=>amount+lot.remainingQty*lot.purchasePrice,0),900);
+        latest=body.p_state;cancelled=true;
+        return json(++version);
+      }
+      if(pathname==="/rest/v1/rpc/record_stock_damage"){
+        const body=request.postDataJSON();
+        assert.equal(role,"manager");
+        assert.equal(body.p_store_id,shop);
+        assert.equal(body.p_product_id,glass.id);
+        assert.equal(body.p_expected_stock,1);
+        assert.equal(body.p_quantity,1);
+        const entry={id:body.p_operation_id,kind:"damage",productId:glass.id,productName:glass.name,sku:glass.sku,
+          previousStock:1,newStock:0,delta:-1,costAmount:50,batchConsumption:[{batchId:"qa-glass-lot",qty:1,purchasePrice:50}],
+          reason:body.p_reason,notes:body.p_notes,date:new Date(Date.now()+19800000).toISOString().slice(0,10),time:"10:30",createdAt:new Date().toISOString()};
+        latest={...latest,products:latest.products.map(p=>p.id===glass.id?{...p,stock:0}:p),
+          stockAdjustments:[...(latest.stockAdjustments||[]),entry],stockBatches:latest.stockBatches.map(lot=>lot.productId===glass.id?{...lot,remainingQty:0}:lot)};
+        damaged=true;
+        return json({entry,version:++version});
+      }
       if(pathname==="/rest/v1/rpc/save_store_state_scoped"){
         const body=request.postDataJSON();
         if(body.p_expected_version!==version)return json({message:"VERSION_CONFLICT"},409);
@@ -44,8 +77,8 @@ export function checkoutImeiFixture(state, role, shop, { optional = false } = {}
           canonical=true;
         }
         if(posts){
-          assert.equal(product.stock,0);
-          if(role==="manager" && !optional)assert.equal(product.units.find(unit=>unit.imei1===imei).status,"Sold");
+          assert.equal(product.stock,cancelled?1:0);
+          if(role==="manager" && !optional)assert.equal(product.units.find(unit=>unit.imei1===imei).status,cancelled?"In Stock":"Sold");
         }
         latest=body.p_state;
         return json(++version);
@@ -184,4 +217,34 @@ export async function exerciseCheckoutImei(page, role, fixture, { reload = false
   await page.getByText("Cloud saved",{exact:true}).waitFor({timeout:35000});
   fixture.assertFinished();
   await close.click();
+}
+
+export async function exerciseCounterMaintenance(page,fixture,checkDialog,checkPage){
+  await page.getByRole("button",{name:"Bills",exact:true}).click();
+  const bills=page.getByRole("dialog",{name:"Bills",exact:true});
+  await bills.getByLabel("Search bills").fill(receipt);
+  await bills.getByRole("button",{name:new RegExp(receipt)}).click();
+  await page.locator(".ds-sale-actions").getByRole("button",{name:"Cancel Sale",exact:true}).click();
+  const cancel=page.getByRole("dialog",{name:"Cancel "+receipt});
+  const submit=cancel.getByRole("button",{name:"Cancel sale and restore stock"});
+  assert.equal(await submit.isDisabled(),true);
+  if(checkDialog)await checkDialog();
+  await cancel.getByRole("checkbox",{name:/I have refunded/}).check();
+  await submit.click();
+  await cancel.waitFor({state:"detached"});
+  await page.getByRole("button",{name:"Close invoice",exact:true}).click();
+  await bills.getByRole("button",{name:/QA-IMEI-0001.*Cancelled/}).waitFor();
+  await bills.getByRole("button",{name:"Close bills",exact:true}).click();
+
+  await page.getByRole("button",{name:"Open global tool search"}).click();
+  await page.getByRole("textbox",{name:"Find a tool"}).fill("Damaged Stock");
+  await page.locator('[data-command-key="damagedStock"]').click();
+  await page.getByRole("heading",{name:"Damaged Stock",exact:true}).waitFor();
+  await page.getByLabel("Find product", {exact:true}).fill("qa edge guard");
+  await page.getByRole("button",{name:/QA Edge Guard/}).click();
+  if(checkPage)await checkPage();
+  await page.getByRole("button",{name:"Mark as damaged",exact:true}).click();
+  await page.getByText(/QA Edge Guard · 1 removed · .* loss recorded/).waitFor();
+  await page.getByText("1 removed",{exact:true}).waitFor();
+  fixture.assertMaintenance();
 }

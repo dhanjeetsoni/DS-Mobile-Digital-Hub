@@ -53,6 +53,7 @@ interface InvoiceViewerModalProps {
   exchange?: ExchangeRecord | null;
   onClose: () => void;
   onOpenReturn?: (sale: Sale) => void;
+  onOpenCancel?: (sale: Sale) => void;
   onOpenExchange?: (sale: Sale) => void;
 }
 
@@ -65,6 +66,7 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
   exchange,
   onClose,
   onOpenReturn,
+  onOpenCancel,
   onOpenExchange,
 }) => {
   const { closing, requestClose } = useAnimatedClose(onClose);
@@ -263,6 +265,8 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
           <button aria-label="Close invoice" onClick={requestClose}>&times;</button>
         </div>
 
+        {sale&&sale.status!=="Cancelled"&&onOpenCancel&&<div className="ds-sale-actions"><button type="button" className="btn sm danger" onClick={()=>onOpenCancel(original||sale)}>Cancel Sale</button></div>}
+        {sale?.status==="Cancelled"&&<p className="ds-sync-problem"><strong>Cancelled</strong>{sale.cancelReason}</p>}
         {billPhotos}
         {sale?.items.some(item=>item.warrantyEnabled)&&<details className="jam-bill-attachments">
           <summary>Warranty details</summary>

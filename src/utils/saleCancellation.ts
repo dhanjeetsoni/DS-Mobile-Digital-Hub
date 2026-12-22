@@ -1,6 +1,23 @@
 import type {Database,Sale,IMEIUnit} from "../types";
 import {addStockBatch,fifoCostTotal} from "./fifoEngine";
 import {round2} from "./indianCurrency";
+
+export function cancellationBalanceIssue(db:Database,sale:Sale):string|null{
+ if(!Number.isFinite(sale.amountPaid)||!Number.isFinite(sale.dueAmount)||sale.amountPaid<0||sale.dueAmount<0){
+  return "Verify the original payment before cancelling this bill.";
+ }
+ if(sale.dueAmount===0)return null;
+ const customer=db.customers.find(row=>row.id===sale.customerId);
+ if(!customer||!Number.isFinite(customer.totalDue)||round2(customer.totalDue)<round2(sale.dueAmount)){
+  return "Review the customer’s Khata balance before cancelling this bill.";
+ }
+ const hasRepayment=customer.payments?.some(payment=>payment.amount>0&&(
+  payment.saleId===sale.id||payment.invoiceNo===sale.invoiceNo||
+  (!payment.saleId&&!payment.invoiceNo&&(!payment.date||!sale.date||payment.date>=sale.date))
+ ));
+ return hasRepayment?"A Khata payment may cover this bill. Review its allocation before recording a refund.":null;
+}
+
 export function restoreCancelledSaleStock(db:Database,sale:Sale,date:string):void{
  if(sale.status==="Cancelled")throw Error("Invoice is already cancelled.");
  if((db.returns||[]).some(r=>r.saleId===sale.id||r.invoiceNo===sale.invoiceNo)||(db.exchanges||[]).some(r=>r.saleId===sale.id||r.invoiceNo===sale.invoiceNo)||sale.items.some(i=>(i.returnedQty||0)>0))throw Error("Invoice has returns or exchanges. Review those before cancelling.");

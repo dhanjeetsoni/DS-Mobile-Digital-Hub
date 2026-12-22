@@ -25,6 +25,7 @@ interface ConnectionStatusBadgeProps {
   cloudConnected?: boolean;
   pendingSyncCount: number;
   onRetry: () => Promise<{ processed: number; failed: number }>;
+  onDetails?: () => void;
   /** 2026-09-08: staff area wants just the dot — no "Syncing (n)" text, no
    * manual Retry Sync button. Automatic background retry (startConnectivitySync
    * in repository.ts, unchanged) keeps handling reconnection either way; this
@@ -32,7 +33,7 @@ interface ConnectionStatusBadgeProps {
   simplified?: boolean;
 }
 
-export function ConnectionStatusBadge({ cloudStatus, pendingSyncCount, onRetry, simplified = false, cloudConnected = true }: ConnectionStatusBadgeProps) {
+export function ConnectionStatusBadge({ cloudStatus, pendingSyncCount, onRetry, onDetails, simplified = false, cloudConnected = true }: ConnectionStatusBadgeProps) {
   const [isOnline, setIsOnline] = useState(() => (typeof navigator === "undefined" ? true : navigator.onLine));
   const [retrying, setRetrying] = useState(false);
 
@@ -74,6 +75,7 @@ export function ConnectionStatusBadge({ cloudStatus, pendingSyncCount, onRetry, 
   const hasRealIssue = !isOnline || hasSyncIssue || pendingSyncCount > 0;
   if(cloudConnected && isOnline && cloudStatus==="offline" && pendingSyncCount===0){dotClass="offline";label="Not synced";hint="Cloud sync abhi confirm nahi hua hai." ;}
   const showRetry = cloudConnected && !simplified && (hasRealIssue||cloudStatus==="offline");
+  const StatusElement = hasSyncIssue&&onDetails ? "button" : "span";
 
   const handleRetry = async () => {
     if (retrying) return;
@@ -102,7 +104,7 @@ export function ConnectionStatusBadge({ cloudStatus, pendingSyncCount, onRetry, 
     return (
       <button
         className="btn sm"
-        onClick={handleRetry}
+        onClick={hasSyncIssue&&onDetails ? onDetails : handleRetry}
         disabled={retrying}
         title={`${hint} Dobara try karne ke liye tap karo.`}
         style={{
@@ -119,22 +121,24 @@ export function ConnectionStatusBadge({ cloudStatus, pendingSyncCount, onRetry, 
       >
         <span className={`status-dot ${dotClass}`}></span>
         <RefreshCw size={12} className={retrying ? "spin" : ""} />
-        {pendingSyncCount > 0 ? `${pendingSyncCount} pending` : hasSyncIssue ? "Retry" : "Offline"}
+        {pendingSyncCount > 0 ? `${pendingSyncCount} pending` : hasSyncIssue ? "Sync details" : "Offline"}
       </button>
     );
   }
 
   return (
     <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-      <span
+      <StatusElement
         className="btn sm"
         title={hint}
-        style={{ display: "flex", alignItems: "center", gap: "6px", cursor: "default" }}
+        type={StatusElement === "button" ? "button" : undefined}
+        onClick={StatusElement === "button" ? onDetails : undefined}
+        style={{ display: "flex", alignItems: "center", gap: "6px", cursor: StatusElement === "button" ? "pointer" : "default" }}
       >
         <span className={`status-dot ${dotClass}`}></span>
         {isOnline ? <Wifi size={13} /> : <WifiOff size={13} />}
         {label}
-      </span>
+      </StatusElement>
       {showRetry && (
         <button
           className="btn sm"

@@ -18,6 +18,17 @@ describe("account-scoped local recovery",()=>{
   expect(hasSnapshotReview(pendingScopedQueueRows([applied,pendingSale],scope,confirmed))).toBe(false);
  });
  it("merges independent SQLite and cache changes",()=>{const r=chooseSnapshotRecovery(prior(db(2,1)),cache(db(1,3)),scope);expect(r.review).toEqual([]);expect(r.active?.local).toEqual(db(2,3));});
+ it("retires old photo housekeeping conflicts even when their timestamp is newer than the confirmed cloud checkpoint",()=>{
+  const base=db(1,1), local=db(1,1), cloud=db(1,1);
+  local.settings.lastPhotoCleanupAt="2026-12-22T04:20:00Z";
+  cloud.settings.lastPhotoCleanupAt="2026-12-22T04:19:00Z";
+  const row=["queue","snapshot_conflict","store_state",JSON.stringify({...prior(local,base),conflicts:["settings.lastPhotoCleanupAt"]})];
+  expect(pendingScopedQueueRows([row],scope,cloud)).toHaveLength(0);
+  expect(chooseSnapshotRecovery(prior(local,base),null,scope).active).toBeNull();
+  local.products[0].name="New product label";
+  row[3]=JSON.stringify(prior(local,base));
+  expect(pendingScopedQueueRows([row],scope,cloud)).toHaveLength(1);
+ });
  it("archives both conflicting branches instead of selecting silently",()=>{const r=chooseSnapshotRecovery(prior(db(2,1)),cache(db(3,1)),scope);expect(r.active).toBeNull();expect(r.review.map(x=>x.local)).toEqual([db(2,1),db(3,1)]);expect(r.review[0].conflicts).toEqual(["products[a].n"]);});
  it("accepts a confirmed causal successor and preserves unrelated bases for review",()=>{expect(chooseSnapshotRecovery(prior(db(2,1)),cache(db(2,3),db(2,1)),scope).active?.local).toEqual(db(2,3));expect(chooseSnapshotRecovery(prior(db(2,1)),cache(db(8,9),db(7,7)),scope).review).toHaveLength(2);});
 });

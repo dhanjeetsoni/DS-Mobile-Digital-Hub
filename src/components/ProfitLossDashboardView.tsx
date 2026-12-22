@@ -23,7 +23,7 @@ export const ProfitLossDashboardView: React.FC<ProfitLossDashboardViewProps> = (
     const sales=review.sales, revenue=review.netSales, cogs=review.cost, grossProfit=round2(revenue-cogs-review.tax-review.financeFee);
     const refunds=review.returnValue,xeroxEntries=review.xerox,xeroxRevenue=review.serviceRevenue,xeroxCostTotal=review.serviceCost,xeroxProfitTotal=round2(xeroxRevenue-xeroxCostTotal);
     const jobs=review.delivered,jobRevenue=review.repairRevenue,jobCostTotal=review.repairCost,jobProfitTotal=round2(jobRevenue-jobCostTotal);
-    const shopExpenses=review.expense,netRevenue=review.turnover,combinedGrossProfit=review.grossProfit,netProfit=review.netProfit;
+    const damageLoss=review.damageLoss,shopExpenses=review.expense,netRevenue=review.turnover,combinedGrossProfit=review.grossProfit,netProfit=review.netProfit;
     const margin=netRevenue>0?round2(netProfit/netRevenue*100):0;
     const byCategory: { [cat: string]: { revenue: number; cost: number } } = {};
     sales.forEach((s) => {
@@ -51,7 +51,7 @@ export const ProfitLossDashboardView: React.FC<ProfitLossDashboardViewProps> = (
       cogs,
       grossProfit,
       refunds,
-      shopExpenses,
+      shopExpenses,damageLoss,
       netProfit,
       margin,
       categoryRows,
@@ -116,8 +116,8 @@ export const ProfitLossDashboardView: React.FC<ProfitLossDashboardViewProps> = (
         </div>
         <div className="card">
           <h3>Returns &amp; expenses (reference)</h3>
-          <div className="big red">{inr(round2(stats.refunds + stats.shopExpenses))}</div>
-          <div className="foot">Returns {inr(stats.refunds)} already deducted from net turnover; expenses {inr(stats.shopExpenses)}</div>
+          <div className="big red">{inr(round2(stats.refunds + stats.shopExpenses + stats.damageLoss))}</div>
+          <div className="foot">Returns {inr(stats.refunds)} already deducted from net turnover; expenses {inr(stats.shopExpenses)} · damage loss {inr(stats.damageLoss)}</div>
         </div>
         <div className="card">
           <h3>Net profit — sab milaake (Owner)</h3>

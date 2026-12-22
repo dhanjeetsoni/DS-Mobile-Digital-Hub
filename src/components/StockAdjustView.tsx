@@ -15,6 +15,7 @@ interface StockAdjustViewProps {
   initialProductId?: string;
   storeId?: string;
   onUpdate: () => void;
+  onOpenDamage: (productId: string) => void;
   toast: (msg: string, type?: "green" | "red" | "amber") => void;
 }
 
@@ -31,6 +32,7 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
   initialProductId = "",
   storeId,
   onUpdate,
+  onOpenDamage,
   toast,
 }) => {
   const selectableProducts = catalogProducts ?? db.products;
@@ -285,9 +287,10 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
           <div>
             <h2>⚙️ Stock Adjustment &amp; Physical Audit</h2>
             <span style={{ fontSize: "12px", color: "var(--ink-soft)" }}>
-              Manually correct physical inventory counts, write off damaged/broken goods, or reconcile stock discrepancies
+              Correct physical inventory counts or reconcile stock discrepancies
             </span>
           </div>
+          <button type="button" className="btn sm" onClick={()=>onOpenDamage(selectedProductId)}>Record damaged stock</button>
         </div>
 
         {/* Step 4.1 — Stock Health Check: surfaces every product where the
@@ -411,7 +414,7 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
                   }}>
                     <option value="SET_EXACT">Set Exact Physical Count</option>
                     <option value="ADD">+ Add Stock / Found Extra</option>
-                    <option value="SUBTRACT">- Subtract Stock / Damage / Loss (/)</option>
+                    <option value="SUBTRACT">Subtract stock</option>
                   </select>
                 </div>
 
@@ -433,7 +436,6 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
                   <label>Reason for Adjustment</label>
                   <select value={reason} onChange={(e) => setReason(e.target.value)}>
                     <option>Physical Inventory Audit Count</option>
-                    <option>Damaged / Broken in Shop Display</option>
                     <option>Defective / Vendor Warranty Return</option>
                     <option>Theft / Shrinkage Loss</option>
                     <option>Given as Free Sample / Promo</option>

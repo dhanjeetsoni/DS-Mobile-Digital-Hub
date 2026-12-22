@@ -15,6 +15,20 @@ function idbAvailable() {
   return typeof indexedDB !== "undefined";
 }
 
+async function loadQueueEngine(){
+  // sql.js caches its first initialization promise, including a rejection.
+  // Validate the asset before handing it to that one-time initializer.
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),10000);
+  try{
+    const response=await fetch(wasmUrl,{signal:controller.signal});
+    if(!response.ok)throw Error("Offline queue asset HTTP "+response.status);
+    const wasmBinary=new Uint8Array(await response.arrayBuffer());
+    if(!WebAssembly.validate(wasmBinary))throw Error("Offline queue asset is invalid");
+    return await initSqlJs({wasmBinary});
+  }finally{clearTimeout(timeout);}
+}
+
 function readIndexedDb(): Promise<Uint8Array | undefined> {
   if (!idbAvailable()) return Promise.resolve(undefined);
   return new Promise((resolve,reject) => {
@@ -76,7 +90,11 @@ async function readLegacyLocalStorage(): Promise<Uint8Array | undefined> {
 
 async function withDb<T>(work:(db:Database)=>Promise<T>):Promise<T>{
  return serialized(async()=>{
-  sqlPromise??=initSqlJs({locateFile:()=>wasmUrl});
+  // A transient WebView asset load error must not poison every later retry.
+  sqlPromise??=loadQueueEngine().catch(error=>{
+   sqlPromise=null;
+   throw new Error("Offline queue engine could not load",{cause:error});
+  });
   const SQL=await sqlPromise;
   const bytes=(await readIndexedDb())||(await readLegacyLocalStorage());
   const db=new SQL.Database(bytes);

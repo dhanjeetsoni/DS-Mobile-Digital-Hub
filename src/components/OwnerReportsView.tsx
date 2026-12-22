@@ -187,7 +187,7 @@ export const OwnerReportsView: React.FC<OwnerReportsViewProps> = ({ db, toast })
               <b>{inr(lifetimeCombinedProfit)}</b>
             </div>
             <div className="kv"><span>Recorded operating expenses</span><b>-{inr(lifetimeShopExpenses)}</b></div>
-            <div className="kv"><span>Other recorded income</span><b>{inr(review.extra)}</b></div><div className="kv"><span>Loan interest</span><b>{inr(review.interest)}</b></div><div className="kv"><span>Estimated operating profit before drawings</span><b>{inr(review.netProfit)}</b></div>
+            <div className="kv"><span>Other recorded income</span><b>{inr(review.extra)}</b></div><div className="kv"><span>Loan interest</span><b>{inr(review.interest)}</b></div><div className="kv"><span>Damaged stock loss</span><b>{inr(review.damageLoss)}</b></div><div className="kv"><span>Estimated operating profit before drawings</span><b>{inr(review.netProfit)}</b></div>
             <div className="kv"><span>Owner Personal Drawings Taken</span><b>-{inr(lifetimePersonalDrawings)}</b></div>
             <div className="kv" style={{ fontWeight: 800, fontSize: "15px", color: "var(--green)", borderTop: "2px solid var(--line)", paddingTop: "8px", marginTop: "8px" }}>
               <span>Estimated result after owner drawings:</span>

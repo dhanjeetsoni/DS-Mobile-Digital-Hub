@@ -127,7 +127,7 @@ interface SidebarProps {
 // §4.2 "explicitly left out" paragraph calls desktop-only (bulk tools, deep
 // multi-tab reporting, etc.) -- kept as its own named list, not inlined,
 // so a future change to the Pro set is a one-line edit here.
-const MOBILE_PRO_SECONDARY_KEYS = ["products", "stockReview", "purchases", "supplierKhata", "dailyreview", "ownerreports", "saleshistory", "plDashboard", "staffAccess", "settings"];
+const MOBILE_PRO_SECONDARY_KEYS = ["products", "damagedStock", "stockReview", "purchases", "supplierKhata", "dailyreview", "ownerreports", "saleshistory", "plDashboard", "staffAccess", "settings"];
 // Phase 17.4 §4.1/§4.2 — Pro's PRIMARY_NAV_ITEMS subset. "sell" is always
 // included (Lite's own baseline); "gallaClosing" (Daily Galla closing) is
 // the one primary item Pro adds on top of Lite.
@@ -163,6 +163,7 @@ export const SECONDARY_NAV_ITEMS = [
   { key: "exportClear", label: "Export & Archive Old Invoices", icon: Archive, ownerOnly: true },
   { key: "returns", label: "Returns & Exchanges", icon: RotateCcw, ownerOnly: false },
   { key: "stockadjust", label: "Stock Adjustment", icon: Wrench, ownerOnly: true },
+  { key: "damagedStock", label: "Damaged Stock", icon: Wrench, ownerOnly: true },
   { key: "purchases", label: "Purchase History", icon: Receipt, ownerOnly: true },
   { key: "loanTracker", label: "Loan / Byaj Khata", icon: Percent, ownerOnly: true },
   { key: "saleshistory", label: "Sales Breakdown & P&L", icon: TrendingUp, ownerOnly: true },
@@ -231,7 +232,7 @@ export const SECONDARY_NAV_GROUPS: NavGroup[] = [
     id: "inventory",
     label: "📦 Inventory",
     icon: Package,
-    itemKeys: ["products", "stockadjust", "purchases", "lowstock", "labels", "secondHandKyc", "downloadArea", "offlineSync", "smartRestock", "deadStock", "stockAudit", "warrantyLookup", "stockReview"],
+    itemKeys: ["products", "stockadjust", "damagedStock", "purchases", "lowstock", "labels", "secondHandKyc", "downloadArea", "offlineSync", "smartRestock", "deadStock", "stockAudit", "warrantyLookup", "stockReview"],
   },
   {
     id: "people",

@@ -108,7 +108,7 @@ export interface IMEIUnit {
   ramStorage?: string;
   batteryHealth?: string;
   condition?: "Brand New" | "Flawless" | "Good" | "Fair" | "Needs Repair";
-  status: "In Stock" | "Sold" | "Returned" | "Under Repair" | "Installed in repair";
+  status: "In Stock" | "Sold" | "Returned" | "Under Repair" | "Installed in repair" | "Damaged";
   soldInvoiceNo?: string;
   soldDate?: string;
   costPrice?: number;
@@ -350,6 +350,26 @@ export interface Sale {
   cancelledAt?: string;
   cancelledBy?: string;
   cancelReason?: string;
+  cancelRefund?: {date:string;amount:number;method:"Cash"|"UPI"|"Card"|"Bank Transfer"|"None"};
+}
+
+export interface StockDamage {
+  id:string;
+  kind:"damage";
+  productId:string;
+  productName:string;
+  sku:string;
+  previousStock:number;
+  newStock:number;
+  delta:number;
+  costAmount:number;
+  batchConsumption:{batchId:string;qty:number;purchasePrice:number}[];
+  reason:string;
+  notes:string;
+  imei?:string;
+  date:string;
+  time:string;
+  createdAt:string;
 }
 
 export type ReturnDisposition = "sellable" | "open_box" | "damaged";

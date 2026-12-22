@@ -25,6 +25,8 @@ jobs:
       - run: npm test
       - name: Verify purchase posting and discard in isolated PostgreSQL
         run: node scripts/purchase-review-db-smoke.mjs
+      - name: Verify counter cancellations and damaged stock in PostgreSQL
+        run: node scripts/counter-maintenance-db-smoke.mjs
       - run: npm run test:static
       - run: python3 scripts/test-verify-native-apk.py
       - run: node scripts/test-verify-windows-updater.mjs

@@ -30,7 +30,7 @@ export function catalogRows(params,serverStock,lastStock){
  }));
 }
 export async function addLateCatalogItem(page){
- const search=page.getByPlaceholder("Search products, brand, model, SKU or IMEI");
+ const search=page.getByRole("textbox",{name:"Search products to sell"});
  await search.fill(lastProduct.sku);
  const card=page.locator(".seller-product").filter({hasText:lastProduct.name});
  await card.getByText("9",{exact:true}).waitFor({timeout:15000});

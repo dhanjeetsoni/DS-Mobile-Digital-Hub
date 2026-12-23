@@ -21,7 +21,8 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
   const [archiveFilter,setArchiveFilter]=useState("active");
 
   const filteredSales = db.sales.filter((s) => {
-    if(archiveFilter==="active"&&s.archivedAt)return false;
+    if(archiveFilter==="active"&&(s.archivedAt||s.status==="Cancelled"))return false;
+    if(archiveFilter==="cancelled"&&s.status!=="Cancelled")return false;
     if(archiveFilter==="archived"&&!s.archivedAt)return false;
     // Date filter
     if (dateRange === "TODAY" && s.date !== todayStr()) return false;
@@ -99,7 +100,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
         <div className="card accent">
           <h3>Total Sales Revenue</h3>
           <div className="big blue">{inr(totalRevenue)}</div>
-          <div className="foot">{filteredSales.length} Invoices Generated</div>
+          <div className="foot">{filteredSales.length} invoices in view</div>
         </div>
         <div className="card">
           <h3>Cost of Goods Sold (COGS)</h3>
@@ -186,7 +187,12 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
             </select>
           </div>
 
-          <label>Invoices: <select value={archiveFilter} onChange={e=>setArchiveFilter(e.target.value)}><option value="active">Active</option><option value="archived">Archived</option><option value="all">All</option></select></label>
+          <label>Invoices <select aria-label="Invoices" value={archiveFilter} onChange={e=>setArchiveFilter(e.target.value)}>
+            <option value="active">Active</option>
+            <option value="cancelled">Cancelled</option>
+            <option value="archived">Archived</option>
+            <option value="all">All</option>
+          </select></label>
           <div style={{ flex: 1, minWidth: "200px" }}>
             <input
               placeholder="Search invoice #, customer name, phone, item..."
@@ -245,7 +251,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                       </td>
                       <td>
                         <button
-                          className="btn sm primary"
+                          className="btn sm primary sales-view-bill"
                           onClick={() => onViewInvoice(s)}
                         >
                           <Eye size={12} /> View Bill
@@ -268,7 +274,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
           {filteredSales.length === 0 ? (
             <div className="empty">No sales records matching selected filters.</div>
           ) : (
-            reportRows.slice().reverse().map(({sale:s, cancelled, revenue, profit}) => {
+            reportRows.slice().reverse().map(({sale:s, cancelled, revenue, cost, profit}) => {
               return (
                 <button
                   key={s.id}
@@ -285,6 +291,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                   </div>
                   <div className="dash-mobile-row-side">
                     <b>{inr(revenue)}</b>
+                    {!cancelled && <span className="hint">Cost {inr(cost)}</span>}
                     <span className="hint" style={{ color: profit >= 0 ? "var(--green)" : "var(--red)" }}>
                       {inr(profit)} profit
                     </span>

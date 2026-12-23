@@ -252,7 +252,13 @@ export async function exerciseCounterMaintenance(page,fixture,checkDialog,checkP
   await page.getByRole("textbox",{name:"Find a tool"}).fill("saleshistory");
   await page.locator('[data-command-key="saleshistory"]').click();
   await page.getByPlaceholder(/Search invoice #/).fill(receipt);
-  await page.locator("#page").getByText("Cancelled",{exact:true}).first().waitFor({state:"attached"});
+  await page.getByText("No sales records matching selected filters.",{exact:true}).filter({visible:true}).waitFor();
+  await page.getByLabel("Invoices",{exact:true}).selectOption("cancelled");
+  await page.locator("#page .badge").filter({hasText:/^Cancelled$/}).filter({visible:true}).waitFor();
+  if (checkPage) {
+    assert.equal(await page.locator(".sales-desktop-table:visible").count(),0,"Sales Report uses cards on Android");
+    assert.equal(await page.locator(".sales-mobile-list:visible").count(),1);
+  }
   const download=page.waitForEvent("download");
   await page.getByRole("button",{name:"Export CSV"}).click();
   assert.match(await readFile(await (await download).path(),"utf8"),/QA-IMEI-0001,[^\n]*,0,0,0,0,0,Cancelled/);

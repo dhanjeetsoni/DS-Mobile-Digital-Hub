@@ -72,7 +72,7 @@ export function ConnectionStatusBadge({ cloudStatus, pendingSyncCount, onRetry, 
       : "Cloud se connect ho raha hai...";
   }
 
-  const hasRealIssue = !isOnline || hasSyncIssue || pendingSyncCount > 0;
+  const hasRealIssue = !isOnline || hasSyncIssue || pendingSyncCount > 0 || cloudConnected && cloudStatus==="offline";
   if(cloudConnected && isOnline && cloudStatus==="offline" && pendingSyncCount===0){dotClass="offline";label="Not synced";hint="Cloud sync abhi confirm nahi hua hai." ;}
   const showRetry = cloudConnected && !simplified && (hasRealIssue||cloudStatus==="offline");
   const StatusElement = hasSyncIssue&&onDetails ? "button" : "span";

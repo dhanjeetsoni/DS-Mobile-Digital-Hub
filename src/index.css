@@ -1427,9 +1427,13 @@ html[data-font-style="mono"] {
   display: none;
 }
 
+#app .sales-view-bill {
+  white-space: nowrap;
+}
+
 @media (max-width: 900px) {
-  .sales-desktop-table {
-    display: none;
+  #app .sales-desktop-table {
+    display: none !important;
   }
   .sales-mobile-list {
     display: flex;

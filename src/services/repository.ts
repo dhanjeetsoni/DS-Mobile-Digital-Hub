@@ -1005,11 +1005,11 @@ async function replayQueuedTransactions(profile:QueueScope){
   return { processed, failed };
 }
 
-export function startConnectivitySync(onResult?: (result: { processed: number; failed: number }) => void|Promise<unknown>, onError?: (error:unknown)=>void) {
+export function startConnectivitySync(onResult?: (result: { processed: number; failed: number }) => void|Promise<unknown>, onError?: (error:unknown)=>void, hasVerifiedShop = () => true) {
   const pump=createSyncWake(async()=>{
     try{const result=await flushOfflineQueue();await onResult?.(result);}
     catch(error){console.warn("Background sync failed",error);onError?.(error);}
-  },()=>navigator.onLine);
+  },()=>navigator.onLine && hasVerifiedShop());
   const run=()=>{void pump.wake();};
   const resume=()=>{if(!document.hidden)run();};
   window.addEventListener("online",run);

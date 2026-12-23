@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { androidUnlockScope } from "./androidUnlockSession";
 const env = (import.meta as any).env || {};
 export const SUPABASE_URL = String(env.VITE_SUPABASE_URL || "").trim();
 export const SUPABASE_PUBLISHABLE_KEY = String(env.VITE_SUPABASE_PUBLISHABLE_KEY || "").trim();
@@ -6,6 +7,22 @@ export const SUPABASE_PUBLISHABLE_KEY = String(env.VITE_SUPABASE_PUBLISHABLE_KEY
 // True whenever a real Supabase project is configured via .env. When false, the app
 // runs in local-only/offline mode instead of crashing — see makeOfflineClient() below.
 export const isCloudConfigured = Boolean(SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY);
+// Keep the SDK's existing project-specific key so installation upgrades keep
+// their session. This read is only for local unlock and never authorizes a request.
+const authStorageKey = isCloudConfigured ? `sb-${new URL(SUPABASE_URL).hostname.split(".")[0]}-auth-token` : "";
+
+export function readStoredAuthIdentity() {
+  if (!authStorageKey) return null;
+  try {
+    const session = JSON.parse(localStorage.getItem(authStorageKey) || "null");
+    if (typeof session?.user?.id !== "string" || typeof session?.access_token !== "string" ||
+        typeof session?.refresh_token !== "string" || !session.refresh_token) return null;
+    const scope = androidUnlockScope(session.user.id, session.access_token);
+    return scope ? { user: { id: session.user.id, email: session.user.email }, scope } : null;
+  } catch {
+    return null;
+  }
+}
 
 function offlineError(action: string) {
   return { name: "OfflineError", message: `Cloud not configured — ${action} needs VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY set in .env, then a restart.` };
@@ -69,7 +86,7 @@ function makeOfflineClient(): SupabaseClient {
 }
 
 export const supabase: SupabaseClient = isCloudConfigured
-  ? createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } })
+  ? createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, { auth: { storageKey: authStorageKey, persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } })
   : makeOfflineClient();
 
 if (!isCloudConfigured && typeof console !== "undefined") {
@@ -77,4 +94,12 @@ if (!isCloudConfigured && typeof console !== "undefined") {
 }
 
 export async function getCurrentUser(){ const {data}=await supabase.auth.getUser(); return data.user ?? null; }
-export async function getCurrentProfile(verifiedUserId?:string){ const userId=verifiedUserId ?? (await getCurrentUser())?.id; if(!userId)return null; const {data}=await supabase.from('profiles').select('id,email,full_name,store_id,role,staff_login_id,staff_name,access_enabled,access_mode,access_expires_at,access_granted_at,visibility_from,force_logout_at').eq('id',userId).maybeSingle(); return data ?? null; }
+export async function getCurrentProfile(verifiedUserId?:string, reportError = false) {
+  const userId = verifiedUserId ?? (await getCurrentUser())?.id;
+  if (!userId) return null;
+  const { data, error, status } = await supabase.from("profiles")
+    .select("id,email,full_name,store_id,role,staff_login_id,staff_name,access_enabled,access_mode,access_expires_at,access_granted_at,visibility_from,force_logout_at")
+    .eq("id",userId).maybeSingle();
+  if (error && reportError) throw { ...error, status };
+  return data ?? null;
+}

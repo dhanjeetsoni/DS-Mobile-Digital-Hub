@@ -1,13 +1,12 @@
 import type {Database,Product,Sale} from "../types";
-import {catalogProductModels,createCatalogProductMatcher,rankCatalogSearchMatches} from "./catalogIdentitySearch";
+import {catalogProductModels,searchCatalogProducts} from "./catalogIdentitySearch";
 export type RecordHit={kind:"product"|"customer"|"invoice"|"imei";id:string;label:string;detail:string;route:string;photo?:string};
 export function findWorkspaceRecords(query:string, data:{products:Product[];customers:Database["customers"];sales:Sale[];imei:Database["imeiRegistry"]}, allowed:ReadonlySet<string>, privateAccess:boolean):RecordHit[]{
  const q=query.trim().toLowerCase();if(q.length<2)return [];
  const match=(...values:(string|null|undefined)[])=>values.some(v=>typeof v==="string"&&v.toLowerCase().includes(q));
  const result:RecordHit[]=[];const add=(hit:RecordHit)=>{if(result.length<30)result.push(hit)};
  if (allowed.has("products") || allowed.has("sell")) {
-  const matchesProduct = createCatalogProductMatcher(q);
-  const matches = rankCatalogSearchMatches(data.products.filter(p => matchesProduct(p, privateAccess)), q, privateAccess);
+  const matches = searchCatalogProducts<Product>(data.products, q, privateAccess);
   for (const product of matches.slice(0, 10)) {
    add({kind:"product",id:product.id,label:product.name,
     detail:[product.brand,...catalogProductModels(product),product.sku].filter(Boolean).join(" · "),

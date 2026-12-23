@@ -158,6 +158,9 @@ export async function exerciseCheckoutImei(page, role, fixture, { reload = false
     "POS search renders the saved product photo as a thumbnail: "+JSON.stringify(thumbnail));
   await searchFor(phone.brand);
   await card.waitFor();
+  await searchFor("qA nkOia clasisC");
+  await card.waitFor();
+  await related.waitFor();
   await searchFor(phone.sku);
   const add=card.getByRole("button",{name:"Add to Bill",exact:true});
   await add.waitFor();
@@ -265,7 +268,7 @@ export async function exerciseCounterMaintenance(page,fixture,checkDialog,checkP
   const matchingStock=page.getByLabel("Matching stock",{exact:true});
   await matchingStock.getByRole("button",{name:/QA Edge Guard/}).waitFor();
   assert.equal(await matchingStock.getByRole("button",{name:/QA Nokia Classic/}).count(),0);
-  await damageSearch.fill("QA NOKIA CLASSIC");
+  await damageSearch.fill("qA nkoia clasisc");
   await matchingStock.getByRole("button",{name:/QA Edge Guard/}).click();
   if(checkPage)await checkPage();
   await page.getByRole("button",{name:"Mark as damaged",exact:true}).click();

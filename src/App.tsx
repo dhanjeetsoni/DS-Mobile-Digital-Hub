@@ -35,7 +35,7 @@ import {appendRepairStatus,REPAIR_STAGES,REPAIR_PAYMENT_METHODS,repairMoneyValid
 import {shiftCalendarMonths} from "./utils/businessPeriod";
 import {applyRepaymentDraft,type RepaymentInput,type RepaymentResult} from "./utils/repaymentDraft";
 import {supplierPaymentIssue,supplierBalanceAfterPayment} from "./utils/supplierPaymentGuard";
-import {catalogProductModels,createCatalogProductMatcher,normalizeCatalogSearch,rankCatalogSearchMatches} from "./utils/catalogIdentitySearch";
+import {catalogProductModels,normalizeCatalogSearch,searchCatalogProducts} from "./utils/catalogIdentitySearch";
 import { Sidebar, PRIMARY_NAV_ITEMS, SECONDARY_NAV_ITEMS } from "./components/Sidebar";
 import { RetailCommandBar, RetailQuickRail } from "./components/RetailCommandBar";
 import {findWorkspaceRecords,type RecordHit} from "./utils/workspaceSearch";
@@ -969,16 +969,17 @@ export default function App() {
   // New Sale POS states
   const [sellSearchQuery, setSellSearchQuery] = useState("");
   const sellSearchKey = normalizeCatalogSearch(sellSearchQuery);
-  // Phase 8 — AI-powered search, additive on top of the instant keyword
-  // filter below (never instead of it). Debounced separately so typing
-  // itself never waits on a network call; ids here get UNIONED into
-  // filteredProds once they arrive, they never narrow/replace anything the
-  // instant filter already found.
+  const sellMatches = useMemo(() => currentPage === "sell" && sellSearchKey
+    ? searchCatalogProducts<Product>(catalogProducts, sellSearchKey)
+    : [], [catalogProducts, currentPage, sellSearchKey]);
+  // Search matching is local. Offer cloud suggestions for text with no
+  // catalog match, while model numbers and scanned codes stay deterministic.
+  const canSuggestSellProducts = sellMatches.length === 0 && sellSearchKey.length >= 2 && !/\d/.test(sellSearchKey);
   const aiScope=JSON.stringify([cloudProfile?.store_id||"local",cloudProfile?.id||"local",ownerMode]);
   const [aiSearchResult,setAiSearchResult]=useState<{query:string;scope:string;ids:string[]}|null>(null);
   const aiSearchMatchIds=aiSearchResult?.query===sellSearchKey&&aiSearchResult.scope===aiScope?aiSearchResult.ids:[];
   useEffect(() => {
-    if (!gateUnlocked||currentPage!=="sell"||sellSearchKey.length<2) {setAiSearchResult(null);return;}
+    if (!gateUnlocked||currentPage!=="sell"||!canSuggestSellProducts) {setAiSearchResult(null);return;}
     let cancelled = false;
     const timer = setTimeout(() => {
       const items = catalogProducts
@@ -991,7 +992,7 @@ export default function App() {
     }, 500);
     return () => { cancelled = true; clearTimeout(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sellSearchKey,aiScope,gateUnlocked,currentPage]);
+  }, [sellSearchKey,aiScope,gateUnlocked,currentPage,canSuggestSellProducts]);
   const [sellCategoryFilter, setSellCategoryFilter] = useState<string>("ALL");
   useEffect(()=>setSellPage(1),[sellSearchKey,sellCategoryFilter]);
   // Step 4.2: the old flat, unconstrained "Discount (₹)" cart field has been
@@ -4151,10 +4152,9 @@ export default function App() {
         ];
 
         const searchQuery = sellSearchKey;
-        const matchesProduct = createCatalogProductMatcher(searchQuery);
-        const aiIds = new Set(aiSearchMatchIds);
-        const candidateProds = catalogProducts.filter(p => {
-          if (searchQuery) return matchesProduct(p) || aiIds.has(p.id);
+        const aiIds = new Set(canSuggestSellProducts ? aiSearchMatchIds : []);
+        const filteredProds = searchQuery && sellMatches.length ? sellMatches : catalogProducts.filter(p => {
+          if (searchQuery) return aiIds.has(p.id);
           if (stockOf(p) <= 0) return false;
           if (sellCategoryFilter !== "ALL") {
             if (sellCategoryFilter === "Cyber & Xerox") {
@@ -4166,10 +4166,9 @@ export default function App() {
           return true;
         });
 
-        const filteredProds=rankCatalogSearchMatches<Product>(candidateProds, searchQuery);
         const sellSlice=boundedPage<Product>(filteredProds,sellPage,60);
         const recent=!searchQuery&&sellCategoryFilter==="ALL"?recentCounterProducts<Product>(visibleSales,catalogProducts.filter(p=>stockOf(p)>0),6):[];
-        const favorites=!searchQuery&&sellCategoryFilter==="ALL"?favoriteRows<Product>(posFavorites.ids,candidateProds,8):[];
+        const favorites=!searchQuery&&sellCategoryFilter==="ALL"?favoriteRows<Product>(posFavorites.ids,filteredProds,8):[];
         return (
           <>
           <div className="jam-pos-bar">
@@ -4241,7 +4240,7 @@ export default function App() {
                   <div className="empty">{searchQuery ? "No matching products." : "No in-stock products."}</div>
                 ) : (
                   sellSlice.rows.map((p) => {
-                    const isAiOnlyMatch = !!searchQuery && aiIds.has(p.id) && !matchesProduct(p);
+                    const isAiOnlyMatch = !!searchQuery && aiIds.has(p.id);
                     const models = searchQuery ? catalogProductModels(p).join(", ") : "";
                     const available = stockOf(p);
                     return (
@@ -4771,12 +4770,10 @@ export default function App() {
       case "products": {
         const categories=[...new Set(catalogProducts.map(p=>p.category).filter(Boolean))].sort();
         const query=inventorySearchKey;
-        const matchInventory=createCatalogProductMatcher(query);
         const candidates=catalogProducts.filter(p=>(!inventoryCategory||p.category===inventoryCategory)&&
-          (inventoryStock==="all"||(inventoryStock==="available"&&stockOf(p)>0)||(inventoryStock==="low"&&stockOf(p)>0&&stockOf(p)<=p.minStock)||(inventoryStock==="out"&&stockOf(p)<=0))&&
-          (!query||matchInventory(p)))
+          (inventoryStock==="all"||(inventoryStock==="available"&&stockOf(p)>0)||(inventoryStock==="low"&&stockOf(p)>0&&stockOf(p)<=p.minStock)||(inventoryStock==="out"&&stockOf(p)<=0)))
           .sort((x,y)=>inventorySort==="priceLow"?x.sellingPrice-y.sellingPrice:inventorySort==="priceHigh"?y.sellingPrice-x.sellingPrice:inventorySort==="stock"?stockOf(y)-stockOf(x):x.name.localeCompare(y.name));
-        const shown=rankCatalogSearchMatches<Product>(candidates,query);
+        const shown=searchCatalogProducts<Product>(candidates,query);
         const inventorySlice=boundedPage<Product>(shown,inventoryPage,48);
         return (
           <div>

@@ -1,7 +1,7 @@
 import {useMemo,useRef,useState,type FormEvent} from "react";
 import {PackageX,Search} from "lucide-react";
 import type {Database,Product,StockDamage} from "../types";
-import {createCatalogProductMatcher,rankCatalogSearchMatches} from "../utils/catalogIdentitySearch";
+import {searchCatalogProducts} from "../utils/catalogIdentitySearch";
 import {inr,round2} from "../utils/indianCurrency";
 import {damageUnits,stockDamageRecords,type StockDamageInput} from "../utils/stockDamage";
 import {ProductThumb} from "./ProductThumb";
@@ -34,8 +34,7 @@ export function DamagedStockView({db,products,initialProductId,onRecord}:Props){
   const amount=Number(quantity);
   const matches=useMemo(()=>{
     if(!query.trim())return [];
-    const matchesProduct=createCatalogProductMatcher(query);
-    return rankCatalogSearchMatches(products.filter(item=>item.stock>0&&matchesProduct(item)),query).slice(0,15);
+    return searchCatalogProducts<Product>(products.filter(item=>item.stock>0),query).slice(0,15);
   },[products,query]);
   const rows=stockDamageRecords(db).sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
   const q=filter.trim().toLocaleLowerCase();

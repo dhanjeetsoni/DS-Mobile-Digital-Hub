@@ -4,7 +4,12 @@ import { Database, Product } from "../types";
 import { inr } from "../utils/indianCurrency";
 import { identifyProductPhoto, ProductPhotoResult } from "../utils/aiOcr";
 import { compressImageToDataUrl, compressImageForScan } from "../utils/imageCompress";
-import { naturalMatch } from "../utils/naturalSearch";
+import { createNaturalScorer } from "../utils/naturalSearch";
+import { searchCatalogProducts } from "../utils/catalogIdentitySearch";
+
+function photoSearchQuery(result: ProductPhotoResult) {
+  return [result.brand, result.productName].filter(Boolean).join(" ") || result.searchKeywords.join(" ");
+}
 
 interface PhotoStockFinderViewProps {
   db: Database;
@@ -38,7 +43,7 @@ export const PhotoStockFinderView: React.FC<PhotoStockFinderViewProps> = ({
     try {
       const res = await identifyProductPhoto(imgData);
       setResult(res);
-      setManualQuery([res.brand, res.productName].filter(Boolean).join(" ") || res.searchKeywords.join(" "));
+      setManualQuery(photoSearchQuery(res));
     } catch (err: any) {
       setErrorMsg(err.message || "AI photo search failed. Try typing the item name below instead.");
     } finally {
@@ -81,43 +86,25 @@ export const PhotoStockFinderView: React.FC<PhotoStockFinderViewProps> = ({
     })();
   };
 
-  // Phase 6 (matching improve) — bug fix: this used to prefer
-  // result.searchKeywords whenever a scan had ever happened, even after
-  // the person went on to edit the (fully editable) search box by hand —
-  // so typing a different query after a photo scan silently kept
-  // searching by the old, stale AI keywords instead of what was actually
-  // typed. manualQuery is the single always-current source of truth (a
-  // scan's keywords only ever *seed* it, right when runIdentify sets it);
-  // tokenizing manualQuery itself here is always correct, scan or no scan.
-  const searchTerms = manualQuery
-    .toLowerCase()
-    .split(/\s+/)
-    .map((t) => t.trim())
-    .filter(Boolean);
+  const query = manualQuery.trim();
+  const catalogMatches = query ? searchCatalogProducts<Product>(db.products, query, false) : [];
+  const matchNotes = createNaturalScorer(query);
+  const matchedIds = new Set(catalogMatches.map(product => product.id));
+  const notesMatches = query ? db.products.filter(p => !matchedIds.has(p.id) && matchNotes(p.notes || "") > 0) : [];
 
-  // Phase 6 (matching improve) — relevance ranking: previously this was an
-  // unordered filter (any single keyword substring anywhere = a match),
-  // so a broad AI guess like "cover" could surface every cover in stock in
-  // arbitrary catalog order with no way to tell which one the photo
-  // actually was. Score each candidate by how many distinct search terms
-  // it actually contains (plus a small bonus for the natural-language
-  // color-synonym match already used elsewhere in the app) and sort
-  // best-first — a product matching 3 of 3 keywords now always outranks
-  // one matching only 1 of 3, instead of both being tied for "some" match.
-  const matches: Product[] = manualQuery.trim()
-    ? db.products
-        .map((p) => {
-          const haystack = [p.name, p.brand, p.category, p.sku, p.notes, ...(p.compatibleModels || [])]
-            .join(" ")
-            .toLowerCase();
-          const matchedTermCount = searchTerms.filter((t) => haystack.includes(t)).length;
-          const naturalBonus = naturalMatch(haystack, manualQuery) ? 0.5 : 0;
-          return { product: p, score: matchedTermCount + naturalBonus };
-        })
-        .filter((r) => r.score > 0)
-        .sort((a, b) => b.score - a.score)
-        .map((r) => r.product)
-    : [];
+  // Photo recognition can supply extra adjectives. When that suggestion has
+  // no full match, use its keywords to show candidates for manual review.
+  // An edited search still requires all typed terms, including model digits.
+  const photoFallback = result && query === photoSearchQuery(result).trim() && !catalogMatches.length && !notesMatches.length;
+  const terms = photoFallback ? query.toLowerCase().split(/\s+/) : [];
+  const matches: Product[] = photoFallback
+    ? db.products.flatMap(product => {
+        const text = [product.name, product.brand, product.category, product.sku, product.notes, ...(product.compatibleModels ?? [])]
+          .filter(Boolean).join(" ").toLowerCase();
+        const score = terms.filter(term => text.includes(term)).length;
+        return score ? [{product, score}] : [];
+      }).sort((a, b) => b.score - a.score).map(match => match.product)
+    : [...catalogMatches, ...notesMatches];
 
   return (
     <div className="section">

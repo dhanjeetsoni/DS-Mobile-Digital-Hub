@@ -1,20 +1,4 @@
-// Step 6.3 — Micro-AI Helpers: "natural-language-ish" search matching.
-//
-// Deliberately NOT a Gemini/network call. Search boxes need this on every
-// keystroke, and the plan itself is explicit that these small helpers must
-// feel invisible/seamless — "AI processing ho raha hai" jaisa clunky wait
-// nahi lagna chahiye. A network round-trip per character would be the exact
-// opposite of that. Instead this expands whatever the staff/customer typed
-// into every catalog-language word it could plausibly mean, so a common
-// Hindi/Hinglish colour word still matches an English product name already
-// in the catalog — this is the plan's own worked example: typing "wo laal
-// wala glass" should still find a "Red Tempered Glass" listing.
-//
-// Scope kept honest and narrow: only well-known, unambiguous everyday
-// colour words that customers actually use to describe a phone case/glass
-// at the counter. Not a translation engine, and deliberately does not guess
-// at product-type slang (a wrong guess there would return bad matches,
-// which is worse than no help at all).
+// Instant local search for product names, models and common Hinglish terms.
 
 const COLOR_SYNONYMS: Record<string, string[]> = {
   laal: ["red"], lal: ["red"], red: ["laal", "lal"],
@@ -53,30 +37,9 @@ const COMMON_TYPOS: Record<string, string[]> = {
   hedfone: ["earphone", "headphone"],
   betri: ["battery"], bettery: ["battery"],
   desplay: ["display", "folder"], disply: ["display"],
+  display: ["folder"], folder: ["display"],
+  adaptor: ["adapter"], adapter: ["adaptor"],
 };
-
-function editDistance(a: string, b: string): number {
-  if (a === b) return 0;
-  if (Math.abs(a.length - b.length) > 2) return 99;
-  const m = a.length;
-  const n = b.length;
-  const dp: number[] = Array(n + 1).fill(0).map((_, i) => i);
-
-  for (let i = 1; i <= m; i++) {
-    let prev = dp[0];
-    dp[0] = i;
-    for (let j = 1; j <= n; j++) {
-      const temp = dp[j];
-      if (a[i - 1] === b[j - 1]) {
-        dp[j] = prev;
-      } else {
-        dp[j] = 1 + Math.min(prev, dp[j], dp[j - 1]);
-      }
-      prev = temp;
-    }
-  }
-  return dp[n];
-}
 
 // Expands one typed query into every term worth checking against a
 // catalog string — the original words, colour-synonyms, typo expansions, and full phrase.
@@ -94,25 +57,118 @@ export function expandSearchTerms(query: string): string[] {
   return Array.from(terms);
 }
 
-// Require all meaningful terms; do not fuzzy-match model numbers.
-const FILLER=new Set(["wo","woh","ye","yeh","wala","wali","wale","ka","ki","ke","the","a","an","for","please","mujhe","chahiye"]);
-const tokenize=(s:string)=>s.toLowerCase().trim().split(/[\s,()\-_/]+/).filter(Boolean);
-export function createNaturalMatcher(query:string):(haystack:string)=>boolean {
- const q=query.toLowerCase().trim();if(!q)return ()=>true;
- const raw=tokenize(q), meaningful=raw.filter(t=>!FILLER.has(t));
- const terms=(meaningful.length?meaningful:raw).map(t=>({t,aliases:expandSearchTerms(t)}));
- return (haystack:string)=>{
-  const hay=(haystack||"").toLowerCase(),words=tokenize(hay);
-  return terms.every(({t,aliases})=>{
-   if(/\d/.test(t))return aliases.some(a=>a!==t&&words.includes(a))||words.some(w=>w===t||(!/\d/.test(t[0])&&w.startsWith(t)&&!/^\d/.test(w.slice(t.length))));
-   if(aliases.some(a=>hay.includes(a)))return true;
-   return /^[a-z]{4,}$/.test(t)&&words.some(w=>/^[a-z]+$/.test(w)&&Math.abs(w.length-t.length)<=1&&editDistance(t,w)<=1);
+// All meaningful words must match. Preserve model digits and allow the
+// spelling of names and brands to vary in the typed query.
+const FILLER = new Set(["wo", "woh", "ye", "yeh", "wala", "wali", "wale", "ka", "ki", "ke", "the", "a", "an", "for", "please", "mujhe", "chahiye"]);
+const ALPHA = /^[a-z]+$/;
+const HAS_DIGIT = /\d/;
+
+function tokenize(value: string): string[] {
+  const words = value.normalize("NFKC").toLowerCase()
+    .replace(/\b(?:1|one)\s*\+/g, "oneplus")
+    .match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+  return words.flatMap((word, i) => {
+    // S 24, A-55 and TA 1554 refer to the same model codes as S24, A55 and TA1554.
+    if (/^[a-z]{1,2}$/.test(word) && /^\d/.test(words[i + 1] ?? "")) return [word + words[i + 1]];
+    if (/^\d/.test(word) && /^[a-z]{1,2}$/.test(words[i - 1] ?? "")) return [];
+    return [word];
   });
- };
 }
-let lastQuery:string|undefined;
-let lastMatcher:(haystack:string)=>boolean=()=>true;
-export function naturalMatch(haystack:string,query:string):boolean {
- if(lastQuery!==query){lastQuery=query;lastMatcher=createNaturalMatcher(query);}
- return lastMatcher(haystack);
+
+// Optimal string alignment with a bounded number of edits. Swapping adjacent
+// letters counts as one edit, as with a dropped, added or wrong letter.
+function editDistance(a: string, b: string, limit: number): number {
+  if (Math.abs(a.length - b.length) > limit) return limit + 1;
+  let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
+  let beforePrevious = previous.slice();
+  let current = previous.slice();
+  for (let i = 1; i <= a.length; i++) {
+    current[0] = i;
+    let minimum = i;
+    for (let j = 1; j <= b.length; j++) {
+      current[j] = Math.min(current[j - 1] + 1, previous[j] + 1, previous[j - 1] + Number(a[i - 1] !== b[j - 1]));
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        current[j] = Math.min(current[j], beforePrevious[j - 2] + 1);
+      }
+      minimum = Math.min(minimum, current[j]);
+    }
+    if (minimum > limit) return limit + 1;
+    [beforePrevious, previous, current] = [previous, current, beforePrevious];
+  }
+  return previous[b.length];
+}
+
+function wordScore(term: string, aliases: readonly string[], word: string): number {
+  if (word === term) return 100;
+  if (aliases.includes(word)) return 86;
+  if (HAS_DIGIT.test(term)) {
+    if (/^\d+$/.test(term)) return word.match(/\d+/g)?.includes(term) ? 88 : 0;
+    return word.startsWith(term) && !HAS_DIGIT.test(word[term.length] ?? "") ? 90 : 0;
+  }
+  if (word.startsWith(term)) return 92;
+  if (term.length >= 4 && word.includes(term)) return 76;
+  if (term.length < 4 || term.length > 24 || !ALPHA.test(term) || !ALPHA.test(word)) return 0;
+  const limit = term.length >= 6 && term[0] === word[0] ? 2 : 1;
+  const distance = editDistance(term, word, limit);
+  if (distance <= limit) return distance === 1 ? 68 : 57;
+  // Keep a useful result while the customer is still typing the word.
+  if (term.length >= 5 && term[0] === word[0] && word.length > term.length &&
+      editDistance(term, word.slice(0, term.length), 1) <= 1) return 62;
+  return 0;
+}
+
+export function createNaturalScorer(query: string): (haystack: string) => number {
+  const tokens = tokenize(query);
+  const meaningful = tokens.filter(term => !FILLER.has(term));
+  const queryWords = meaningful.length ? meaningful : tokens;
+  const terms = queryWords.map(term => ({
+    term, aliases: expandSearchTerms(term).filter(alias => alias !== term), scores: new Map<string, number>(),
+  }));
+  if (!terms.length) return () => query.trim() ? 0 : 1;
+
+  return (haystack: string) => {
+    const words = tokenize(haystack || "");
+    if (!words.length) return 0;
+    const combined = words.flatMap((word, i) => {
+      const next = words[i + 1];
+      return next && !(HAS_DIGIT.test(word) && HAS_DIGIT.test(next)) ? [word + next] : [];
+    });
+    let weakest = 100;
+    let total = 0;
+    for (const [i, {term, aliases, scores}] of terms.entries()) {
+      let best = 0;
+      for (const word of words) {
+        let score = scores.get(word);
+        if (score === undefined) {
+          score = wordScore(term, aliases, word);
+          if (scores.size < 4096) scores.set(word, score);
+        }
+        best = Math.max(best, score);
+        if (best === 100) break;
+      }
+      if (best < 95 && (combined.includes(term) ||
+          (i > 0 && words.includes(queryWords[i - 1] + term)) ||
+          (i + 1 < queryWords.length && words.includes(term + queryWords[i + 1])))) best = 95;
+      if (!best) return 0;
+      weakest = Math.min(weakest, best);
+      total += best;
+    }
+    // A fully literal match outranks any match which requires a typo.
+    return weakest * 1000 + Math.round(total / terms.length);
+  };
+}
+
+export function createNaturalMatcher(query: string): (haystack: string) => boolean {
+  const score = createNaturalScorer(query);
+  return haystack => score(haystack) > 0;
+}
+
+let lastQuery: string | undefined;
+let lastMatcher = createNaturalMatcher("");
+export function naturalMatch(haystack: string, query: string): boolean {
+  if (lastQuery !== query) {
+    lastQuery = query;
+    lastMatcher = createNaturalMatcher(query);
+  }
+  return lastMatcher(haystack);
 }

@@ -360,6 +360,10 @@ try{
  await large.waitForFunction(()=>document.querySelectorAll(".product-card-grid .product-card").length===1&&document.querySelector(".product-card-grid .product-card-name")?.textContent==="CI Product 09999");
  assert.equal(await foundName.innerText(),"CI Product 09999");
  largeTimings.exactSkuSearchMs=Math.round(performance.now()-skuStart);
+ const typoStart=performance.now();
+ await large.getByRole("textbox",{name:"Search inventory"}).fill("cI prdouct 09999");
+ await large.waitForFunction(()=>document.querySelectorAll(".product-card-grid .product-card").length===1&&document.querySelector(".product-card-grid .product-card-name")?.textContent==="CI Product 09999");
+ largeTimings.typoSearchMs=Math.round(performance.now()-typoStart);
  await large.getByRole("button",{name:"Reset filters"}).click();
  await nav.waitFor();
  assert.equal(await large.locator(".product-card-grid .product-card").count(),48);

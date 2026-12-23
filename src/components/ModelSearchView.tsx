@@ -3,7 +3,8 @@ import { Search, Shield, Smartphone, Plus, Layers, CheckCircle2, Box, Sparkles }
 import { Database, Product } from "../types";
 import { inr } from "../utils/indianCurrency";
 import { lookupScreenSize } from "../utils/aiOcr";
-import { naturalMatch } from "../utils/naturalSearch";
+import { createNaturalMatcher } from "../utils/naturalSearch";
+import { searchCatalogProducts } from "../utils/catalogIdentitySearch";
 import { useCompatibleModelsDisplay } from "../hooks/useCompatibleModelsDisplay";
 import { ModelAutoSuggestInput } from "./ModelAutoSuggestInput";
 
@@ -46,7 +47,7 @@ export const ModelSearchView: React.FC<ModelSearchViewProps> = ({
       p.name.toLowerCase().includes("cover")
   );
 
-  const filteredItems = glassAndCoverProducts.filter((p) => {
+  const eligibleProducts = glassAndCoverProducts.filter((p) => {
     if (
       selectedCategoryTab === "GLASS" &&
       p.category !== "Tempered Glass" &&
@@ -65,17 +66,14 @@ export const ModelSearchView: React.FC<ModelSearchViewProps> = ({
         (p.compatibleModels || []).some((m) => m.toLowerCase().includes(b.split(" ")[0].toLowerCase()));
       if (!matchBrand) return false;
     }
-    if (searchQuery) {
-      const q = searchQuery.toLowerCase().trim();
-      const matchName = naturalMatch(p.name, searchQuery);
-      const matchBrand = naturalMatch(p.brand, searchQuery);
-      const matchSku = p.sku.toLowerCase().includes(q);
-      const matchCompat = (p.compatibleModels || []).some((m) => naturalMatch(m, searchQuery));
-      const matchNotes = naturalMatch(p.notes || "", searchQuery);
-      return matchName || matchBrand || matchSku || matchCompat || matchNotes;
-    }
     return true;
   });
+  const catalogMatches = searchCatalogProducts<Product>(eligibleProducts, searchQuery, false);
+  const matchedIds = new Set(catalogMatches.map(product => product.id));
+  const matchNotes = createNaturalMatcher(searchQuery);
+  const filteredItems = searchQuery.trim()
+    ? [...catalogMatches, ...eligibleProducts.filter(product => !matchedIds.has(product.id) && matchNotes(product.notes || ""))]
+    : catalogMatches;
 
   // If the exact model name isn't in anyone's compatibleModels list, fall
   // back to AI: ask what screen size that phone has, then show accessories

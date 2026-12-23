@@ -112,7 +112,8 @@ function wordScore(term: string, aliases: readonly string[], word: string): numb
   const distance = editDistance(term, word, limit);
   if (distance <= limit) return distance === 1 ? 68 : 57;
   // Keep a useful result while the customer is still typing the word.
-  if (term.length >= 5 && word.length > term.length && editDistance(term, word.slice(0, term.length), 1) <= 1) return 62;
+  if (term.length >= 5 && term[0] === word[0] && word.length > term.length &&
+      editDistance(term, word.slice(0, term.length), 1) <= 1) return 62;
   return 0;
 }
 

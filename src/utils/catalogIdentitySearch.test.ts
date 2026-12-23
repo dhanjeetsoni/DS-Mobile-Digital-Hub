@@ -57,6 +57,13 @@ describe("catalog product search", () => {
     expect(searchCatalogProducts([literal],"chargre")).toEqual([literal]);
   });
 
+  it("keeps incomplete typos relevant without matching glass to a Classic phone", () => {
+    const phone = {name:"QA Nokia Classic", brand:"QA Nokia"};
+    const glass = {name:"QA Edge Guard", brand:"QA Glass", compatibleModels:["QA Nokia Classic"]};
+    expect(searchCatalogProducts([phone,glass],"qA gLaSs")).toEqual([glass]);
+    expect(searchCatalogProducts([{name:"Samsung Galaxy S24"}],"smasu s24")).toEqual([{name:"Samsung Galaxy S24"}]);
+  });
+
   it("matches model spacing and SKU separators while preserving variant digits", () => {
     const a55 = {name:"Tempered Glass", sku:"AB-0042", compatibleModels:["Samsung A-55", "Oppo Reno 12"]};
     const a550 = {...a55, sku:"AB-0043", compatibleModels:["Samsung A550"]};

@@ -16,6 +16,9 @@ export function readCachedPin(profileId: string): CachedPin | null {
 function readStatus(profileId: string): PinStatus | null {
   try { const raw = localStorage.getItem(STATUS_PREFIX + profileId); return raw ? JSON.parse(raw) as PinStatus : null; } catch { return null; }
 }
+export function cachedPinRequired(profileId: string): boolean {
+  return readStatus(profileId)?.hasPin !== false;
+}
 function writeStatus(profileId: string, status: PinStatus) {
   try {
     const cached = readCachedPin(profileId);
@@ -56,7 +59,7 @@ async function isCurrentProfile(profileId: string): Promise<boolean> {
 export async function syncPinFromServer(profileId: string): Promise<boolean> {
   try {
     if (!await isCurrentProfile(profileId)) return true;
-    if (!navigator.onLine) return readStatus(profileId)?.hasPin !== false;
+    if (!navigator.onLine) return cachedPinRequired(profileId);
     const { data, error } = await supabase.rpc("get_own_pin_status");
     if (error || typeof data?.hasPin !== "boolean" || !data.revision) return true;
     writeStatus(profileId,{hasPin:data.hasPin,revision:String(data.revision),lockedUntil:data.lockedUntil ?? null});
@@ -64,11 +67,11 @@ export async function syncPinFromServer(profileId: string): Promise<boolean> {
   } catch { return true; }
 }
 
-export async function verifyPin(profileId: string, enteredPin: string): Promise<boolean> {
+export async function verifyPin(profileId: string, enteredPin: string, offlineAccountMatches = false): Promise<boolean> {
   if (!/^\d{4}$/.test(enteredPin)) return false;
   try {
-    if (!await isCurrentProfile(profileId)) return false;
-    if (navigator.onLine) {
+    if (!offlineAccountMatches && !await isCurrentProfile(profileId)) return false;
+    if (navigator.onLine && !offlineAccountMatches) {
       const {data,error} = await supabase.rpc("verify_own_pin",{p_pin:enteredPin});
       if (error || data?.ok !== true) return false;
       await cacheVerifiedPin(profileId,enteredPin,String(data.revision || ""));

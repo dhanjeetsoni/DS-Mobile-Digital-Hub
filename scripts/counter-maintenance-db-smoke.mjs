@@ -21,10 +21,10 @@ try{
     create function auth.uid() returns uuid language sql stable as $$select current_setting('test.actor')::uuid$$;
     create function public.current_account_allowed() returns boolean language sql stable as $$select true$$;
     create table public.profiles(id uuid,store_id uuid,role text);
-    create table public.store_state(store_id uuid primary key,state jsonb,version bigint);
+    create table public.store_state(store_id uuid primary key,state jsonb,version bigint,updated_at timestamptz,updated_by uuid);
     grant select on public.store_state to authenticated;
     create table public.products(id uuid primary key,store_id uuid,client_id text,model text,sku text,brand text,category text,
-      photo text,cost_price numeric,selling_price numeric,min_stock numeric,is_mobile_phone boolean,review_status text,
+      photo text,cost_price numeric,selling_price numeric,confidential_price numeric,min_stock numeric,is_mobile_phone boolean,review_status text,
       stock_qty numeric check(stock_qty>=0),pending_cost boolean,created_at timestamptz default now(),updated_at timestamptz default now());
     create table public.stock_batches(id uuid primary key default gen_random_uuid(),store_id uuid,product_id uuid,qty numeric,
       remaining_qty numeric check(remaining_qty>=0 and remaining_qty<=qty),purchase_price numeric,source text,ref text,created_at timestamptz default now());
@@ -72,13 +72,14 @@ try{
   await migration("20261125065716_atomic_invoice_correction_and_cancellation.sql");
   await migration("20261222045501_counter_returns_and_damaged_stock.sql");
   await migration("20261223025535_correct_counter_fifo.sql");
+  await migration("20261223080543_correct_on_hand_stock_cost.sql");
   await sql("insert into public.profiles values($1,$3,'owner'),($2,$3,'staff')",[owner,staff,store]);
   await sql("insert into public.products(id,store_id,client_id,model,sku,stock_qty,pending_cost,review_status) values ($1,$3,'glass','QA Glass','G1',5,false,'live'),($2,$3,'phone','QA Phone','P1',2,false,'live')",[product,phone,store]);
   await sql("insert into public.stock_batches(store_id,product_id,qty,remaining_qty,purchase_price,created_at) values ($1,$2,2,2,15.50,now()-interval '1 day'),($1,$2,3,3,20,now()),($1,$3,1,1,800,now()-interval '1 day'),($1,$3,1,1,1000,now())",[store,product,phone]);
   const imei="490154203237518",other="490154203237526";
   const imeis=[{imei1:imei,status:"In Stock",productId:"phone",costPrice:1000},{imei1:other,status:"In Stock",productId:"phone",costPrice:800}];
   const initial={products:[{id:"glass",stock:5},{id:"phone",stock:2,units:imeis}],imeiRegistry:imeis,stockBatches:[],stockAdjustments:[],sales:[{invoiceNo:"QA-1",status:"Paid"}]};
-  await sql("insert into public.store_state values($1,$2,1)",[store,JSON.stringify(initial)]);
+  await sql("insert into public.store_state(store_id,state,version) values($1,$2,1)",[store,JSON.stringify(initial)]);
   await sql("insert into public.sales(id,store_id,invoice_no,status,total,amount_paid,due_amount,payment_method) values($1,$2,'QA-1','Paid',100,100,0,'Cash')",[sale,store]);
   await sql("insert into public.sale_items(sale_id,product_id,quantity,cost_price) values($1,$2,1,15.5),($1,null,1,0)",[sale,product]);
   await sql("update public.sale_items set service_name='Data transfer' where product_id is null");
@@ -184,6 +185,48 @@ try{
   assert.equal(tracked.entry.costAmount,800);
   await assertStock(phone,0);
   console.log("PASS cancellation and refunds, original FIFO for legacy and staff sales, mixed IMEI damage, privacy, and repeat safety.");
+  const mixer = "00000000-0000-4000-8000-000000000012";
+  await sql("insert into public.products(id,store_id,client_id,model,sku,stock_qty,cost_price,selling_price,pending_cost,review_status) values($1,$2,'mixer','QA Mixer','M1',2,1850,2100,false,'live')",[mixer,store]);
+  await sql("insert into public.stock_batches(store_id,product_id,qty,remaining_qty,purchase_price,source,created_at) values($1,$2,1,1,1850,'opening_catalog',now()-interval '1 day'),($1,$2,1,1,1950,'purchase',now())",[store,mixer]);
+  const sellMixer = invoice => scalar("select public.atomic_complete_sale($1,$2,'CI','', 'Cash',0,0,$2,$3) result",
+    [store,invoice,JSON.stringify([{product_id:mixer,quantity:1,unit_price:2100}])]);
+  const originalSale = await sellMixer("QA-MIXER-OLD");
+  await sql("update public.sales set amount_paid=2100,due_amount=0 where id=$1",[originalSale]);
+  const mixerBase = await scalar("select state result from public.store_state");
+  const originalReceipt = {invoiceNo:"QA-MIXER-OLD",status:"Paid",total:2100,items:[{productId:"mixer",qty:1,cost:1850}]};
+  const originalSnapshot = {...mixerBase,products:[...mixerBase.products,{id:"mixer",stock:1,purchasePrice:1850}],sales:[...mixerBase.sales,originalReceipt]};
+  const originalVersion = await scalar("update public.store_state set state=$1,version=version+1 where store_id=$2 returning version result",[JSON.stringify(originalSnapshot),store]);
+  const cancelledReceipt = {...originalReceipt,status:"Cancelled",cancelRefund:{date,amount:2100,method:"Cash"}};
+  const next = {...originalSnapshot,sales:originalSnapshot.sales.map(s=>s.invoiceNo===originalReceipt.invoiceNo?cancelledReceipt:s)};
+  await actor(owner);
+  const returned = await scalar("select public.commit_invoice_correction_result($1,'QA-MIXER-OLD',null,'cancel','Customer returned mixer',$2,$3,null,null,null) result",[store,JSON.stringify(next),originalVersion]);
+  await assertStock(mixer,2);
+
+  const correct = (version,expectedQty=1) => scalar(
+    "select public.correct_on_hand_stock_cost($1,'mixer',$2,2,$3,1850,1850,1650,2100,null) result",
+    [store,version,expectedQty]);
+  await actor(staff);
+  await assert.rejects(()=>correct(returned.version),/Owner access required/);
+  await actor(owner);
+  await assert.rejects(()=>correct(returned.version-1),/VERSION_CONFLICT/);
+  await assert.rejects(()=>correct(returned.version,2),/STOCK_CHANGED/);
+  const corrected = await correct(returned.version);
+  assert.equal(corrected.state.products.find(p=>p.id==="mixer").purchasePrice,1650);
+  assert.deepEqual(corrected.state.stockBatches.filter(b=>b.productId==="mixer").map(b=>b.purchasePrice).sort(),[1650,1950]);
+  assert.equal(corrected.state.sales.find(s=>s.invoiceNo==="QA-MIXER-OLD").items[0].cost,1850);
+  await assertStock(mixer,2);
+  const oldCost = await scalar("select cost_price result from public.sale_items where sale_id=$1",[originalSale]);
+  assert.equal(Number(oldCost),1850);
+  assert.equal(await scalar("select jsonb_array_length(details->'lots') result from public.audit_logs where action='stock_cost_correction'"),1);
+  // The unrelated older FIFO layer remains at its actual price. Selling it
+  // first and then the corrected unit must use each layer's recorded cost.
+  const earlier = await sellMixer("QA-MIXER-OTHER");
+  const freshSale = await sellMixer("QA-MIXER-NEW");
+  assert.equal(Number(await scalar("select cost_price result from public.sale_items where sale_id=$1",[earlier])),1950);
+  assert.equal(Number(await scalar("select 2100-cost_price result from public.sale_items where sale_id=$1",[freshSale])),450);
+  await assertStock(mixer,0);
+  assert.equal(await scalar("select status result from public.sales where id=$1",[originalSale]),"Cancelled");
+  console.log("PASS corrected returned stock at ₹1,650 yields ₹450 on a new ₹2,100 sale and preserves cancelled history and other cost lots.");
 }catch(error){
   console.error(error.message, error.detail||"",error.where||"",error.position||"");
   process.exitCode=1;

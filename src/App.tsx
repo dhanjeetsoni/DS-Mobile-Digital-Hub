@@ -60,6 +60,7 @@ import { BulkGlassStockModal } from "./components/BulkGlassStockModal";
 import { prepareBulkGlassStock, type GlassStockRow } from "./utils/bulkGlassStock";
 import { StockReviewQueueView } from "./components/StockReviewQueueView";
 import { EditProductModal } from "./components/EditProductModal";
+import {correctLocalStockCost,type StockCostCorrection} from "./utils/stockCostCorrection";
 import { ProductThumb } from "./components/ProductThumb";
 import { SecondHandKycModal } from "./components/SecondHandKycModal";
 import { XeroxGrid, DEFAULT_CYBERCAFE_SERVICES } from "./components/XeroxGrid";
@@ -137,10 +138,10 @@ import { PettyCashExpenseModal } from "./components/PettyCashExpenseModal";
 import { roleAllowedInAndroidShell } from "./services/androidShellRole";
 import { staffSignIn, isAccessWindowExpired, isOutsideDailyWindow, cacheStaffSession, readCachedStaffSession, clearCachedStaffSession, type VerifiedStaffLogin } from "./services/staffAuth";
 import { androidUnlockScope, androidSessionUnlocked, rememberAndroidUnlock } from "./services/androidUnlockSession";
-import { syncPinFromServer, verifyPin, setMyPin, isBiometricEnabled } from "./services/pinAuth";
+import { cachedPinRequired, syncPinFromServer, verifyPin, setMyPin, isBiometricEnabled } from "./services/pinAuth";
 import { biometricCheck, authenticateBiometric, getMyStaffAccessPolicy } from "./services/phase6";
 import { MOBILE_LOCK_SERVICES } from "./utils/mobileLockServices";
-import { supabase, getCurrentProfile, isCloudConfigured } from "./services/supabaseClient";
+import { supabase, getCurrentProfile, isCloudConfigured, readStoredAuthIdentity } from "./services/supabaseClient";
 import {checkoutAcknowledgement,checkoutNeedsReplay} from "./utils/saleConfirmation";
 import {cashChange,validMoney} from "./utils/counterValidation";
 import { resolveCheckoutLine,submitSale,enqueueScopedCheckout,enqueueScopedCustomerPayment,enqueueScopedSupplierPayment,wakeScopedPaymentQueue,deviceId, loadCloudState, saveCloudState, flushOfflineQueue, persistLocalState, startConnectivitySync, fetchLiveStock, subscribeToLiveStock, fetchLiveCatalog, subscribeToLiveCatalog, fetchFullBackup, type LiveCatalogEntry } from "./services/repository";
@@ -155,7 +156,7 @@ import { saveSnapshotRecovery, readSnapshotRecovery, clearSnapshotRecovery, arch
 import {EncryptedBackupPanel} from "./components/EncryptedBackupPanel";
 import {CounterBillStatus,type DeviceSyncResult} from "./components/CounterBillStatus";
 import {TelegramBillMonitor} from "./components/TelegramBillMonitor";
-import {emitSyncEvent,QUEUE_CHANGED,STATE_DIRTY,createSyncWake} from "./services/syncWake";
+import {emitSyncEvent,QUEUE_CHANGED,QUEUE_WAKE,STATE_DIRTY,createSyncWake} from "./services/syncWake";
 import {availableStock,combineStockCaps,emptyStockView,pendingSaleCaps,reconcileStockRead,readScopedStock,cacheScopedStock,skuStockKey,type StockView} from "./utils/stockConsistency";
 import { openTelegramConnection, pollTelegramConnection, sendTelegramTest, sendTelegramSecurityAlert } from "./services/telegram";
 import { getRepairDiagnosis, getDetailedRepairDiagnostics, DetailedRepairDiagnostics } from "./services/aiOps";
@@ -319,6 +320,30 @@ function defaultDB(): Database {
     kycSeq: 1,
     poSeq: 1,
   };
+}
+
+class StartupConnectionTimeout extends Error {}
+
+async function withStartupDeadline<T>(request: PromiseLike<T>): Promise<T> {
+  let timer: number | undefined;
+  try {
+    return await Promise.race([
+      request,
+      new Promise<never>((_, reject) => {
+        timer = window.setTimeout(() => reject(new StartupConnectionTimeout("Cloud connection timed out")), 4000);
+      }),
+    ]);
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+function isStartupTransportError(error: unknown): boolean {
+  if (error instanceof StartupConnectionTimeout) return true;
+  if (!error || typeof error !== "object") return false;
+  const { name, status, message } = error as { name?: string; status?: number; message?: string };
+  return name === "AuthRetryableFetchError" || [0, 408, 502, 503, 504].includes(Number(status)) ||
+    (status == null && /failed to fetch|fetch failed|load failed|networkerror/i.test(message || ""));
 }
 
 export default function App() {
@@ -796,7 +821,12 @@ export default function App() {
         setProPinSetup(false);correct=true;
       }finally{proPinFlight.current=false;setProPinBusy(false);}
     }else if (cloudProfile?.id && (!wantsOwnerAccessSpecifically || isOwnerOrManager)) {
-      correct = await verifyPin(cloudProfile.id, gatePassInput);
+      const offline = !navigator.onLine || offlineBootstrapRef.current;
+      if (offline && readStoredAuthIdentity()?.scope !== unlockScopeRef.current) {
+        setGatePinError("Reconnect to verify this account.");
+        return;
+      }
+      correct = await verifyPin(cloudProfile.id, gatePassInput, offline);
     } else {
       if (!cloudReady) { setGatePinError("Finishing device setup. Please try again."); return; }
       if (localStorage.getItem("dsmdh_cloud_identity_seen")) {
@@ -911,11 +941,13 @@ export default function App() {
     biometricFlight.current=true;
     setBiometricBusy(true);
     try {
-      if (navigator.onLine) await syncPinFromServer(profile.id);
+      if (navigator.onLine && !offlineBootstrapRef.current) await syncPinFromServer(profile.id);
       if (currentLock.current!==challenge || !isBiometricEnabled(profile.id)) return;
       await authenticateBiometric(`Unlock as ${profile.staff_name || profile.full_name || "yourself"}`);
-      const {data} = await supabase.auth.getSession();
-      if (currentLock.current!==challenge || data.session?.user.id!==profile.id || !isBiometricEnabled(profile.id)) return;
+      const sameAccount = (!navigator.onLine || offlineBootstrapRef.current)
+        ? readStoredAuthIdentity()?.scope === unlockScopeRef.current
+        : (await supabase.auth.getSession()).data.session?.user.id === profile.id;
+      if (currentLock.current!==challenge || !sameAccount || !isBiometricEnabled(profile.id)) return;
       persistGateAttempts({count:0,lockUntil:0});
       if (profile.role==="owner" || profile.role==="manager") setOwnerMode(true);
       unlockGate();
@@ -1190,12 +1222,17 @@ export default function App() {
 
   // Supabase bootstrap, realtime sync, offline queue replay, and Telegram retry pump.
   useEffect(() => {
-    if (!mobileLogin || !isCloudConfigured) return;
+    if (!isCloudConfigured) return;
     const { data } = supabase.auth.onAuthStateChange(event => {
-      if (event === "SIGNED_OUT") rememberAndroidUnlock("");
+      if (event !== "SIGNED_OUT") return;
+      rememberAndroidUnlock("");
+      if (!cloudBaseRef.current) return;
+      discardCloudView();
+      setCloudUser(null);setCloudProfile(null);setOwnerMode(false);
+      setGateUnlocked(false);setGateStage(gateBackStage);setCloudStatus("offline");
     });
     return () => data.subscription.unsubscribe();
-  }, [mobileLogin]);
+  }, [mobileLogin, gateBackStage]);
 
   useEffect(() => {
     let active = true;
@@ -1208,9 +1245,9 @@ export default function App() {
     let connecting = false;
     const signedInHere = verifiedLogin.current;
     verifiedLogin.current = null;
-    const resolvePinGate = (profileId: string, needsPin: boolean, accessToken?: string) => {
+    const resolvePinGate = (scope: string, needsPin: boolean) => {
       if (!active) return;
-      unlockScopeRef.current = mobileLogin ? androidUnlockScope(profileId, accessToken) : "";
+      unlockScopeRef.current = scope;
       if (!needsPin || (mobileLogin && androidSessionUnlocked(unlockScopeRef.current))) unlockGate();
       else setGateStage("personalPin");
     };
@@ -1225,44 +1262,56 @@ export default function App() {
       setCloudReady(true);
       return true;
     };
+    const restoreSavedShop = async () => {
+      const account = readStoredAuthIdentity();
+      if (!account) return false;
+      const profile = readCloudIdentity(account.user.id);
+      if (profile?.id !== account.user.id || !profile.store_id ||
+          !["owner", "manager", "staff"].includes(profile.role) ||
+          !roleAllowedInAndroidShell(ANDROID_SHELL_ROLE, profile.role)) return false;
+      if (profile.role !== "owner" && (!profile.access_enabled || isAccessWindowExpired(profile))) return false;
+      if (profile.role === "staff") {
+        const policy = readCachedStaffSession();
+        if (!policy || policy.staffId !== profile.id ||
+            isOutsideDailyWindow(policy.dailyStart ?? null, policy.dailyEnd ?? null)) return false;
+      }
+      const recovery = await readCloudRecovery(profile.id, profile.store_id);
+      for (const candidate of recovery.review) {
+        await archiveSnapshotRecovery(candidate);
+        if (!active) return false;
+        snapshotReviewRef.current = true;
+      }
+      if (readStoredAuthIdentity()?.scope !== account.scope || !restoreCachedView(profile, recovery)) return false;
+      setCloudUser(account.user);setCloudProfile(profile);setOwnerMode(profile.role !== "staff");
+      resolvePinGate(account.scope, cachedPinRequired(profile.id));
+      setCloudStatus("offline");
+      return true;
+    };
     const bootstrap = async (reconnecting = false) => {
       if (connecting) return;
       connecting = true;
       try {
         if (!reconnecting) setCloudStatus("connecting");
-        const {data: sessionData, error: sessionError} = await supabase.auth.getSession();
+        if (!navigator.onLine && isCloudConfigured) {
+          if (!await restoreSavedShop() && active) {
+            setCloudStatus(localStorage.getItem("dsmdh_cloud_identity_seen") ? "error" : "offline");
+            setCloudReady(true);
+          }
+          return;
+        }
+        const {data: sessionData, error: sessionError} = await withStartupDeadline(supabase.auth.getSession());
+        if (sessionError && isStartupTransportError(sessionError)) throw sessionError;
         const session = sessionData.session;
         if (!active) return;
         const handoff = !reconnecting && signedInHere?.session.access_token === session?.access_token ? signedInHere : null;
-        const transient = (error: {name?: string; status?: number} | null) =>
-          error?.name === "AuthRetryableFetchError" || Number(error?.status) >= 500;
-        const [auth,profileResult]=await Promise.all([
-          !navigator.onLine&&isCloudConfigured ? null
-            : handoff ? {data:{user:handoff.session.user},error:null}
-            : session ? supabase.auth.getUser() : {data:{user:null},error:null},
-          navigator.onLine&&session ? handoff?.profile??getCurrentProfile(session.user.id) : null,
-        ]);
+        const auth = handoff ? {data:{user:handoff.session.user},error:null}
+          : session ? await withStartupDeadline(supabase.auth.getUser()) : {data:{user:null},error:null};
         if (!active) return;
-        if (session && (!auth || transient(auth.error)) && !reconnecting) {
-          const profile = readCloudIdentity(session.user.id);
-          if (!profile?.store_id || profile.id !== session.user.id) throw Error("Reconnect to verify the account and load offline data.");
-          if (!roleAllowedInAndroidShell(ANDROID_SHELL_ROLE, profile.role)) throw Error("Account role does not match this Android app.");
-          if (profile.role !== "owner" && (!profile.access_enabled || isAccessWindowExpired(profile))) throw Error("Account disabled or expired.");
-          if (profile.role === "staff") {
-            const policy = readCachedStaffSession();
-            if (!policy || policy.staffId !== profile.id || isOutsideDailyWindow(policy.dailyStart ?? null, policy.dailyEnd ?? null)) throw Error("Reconnect to verify staff access.");
-          }
-          const [recovery,needsPin]=await Promise.all([readCloudRecovery(profile.id,profile.store_id),syncPinFromServer(profile.id)]);
-          if (!active) return;
-          for(const candidate of recovery.review){await archiveSnapshotRecovery(candidate);if(!active)return;snapshotReviewRef.current=true;}
-          if(!restoreCachedView(profile,recovery))throw Error("Reconnect to verify the account and load offline data.");
-          setCloudUser(session.user);setCloudProfile(profile);setOwnerMode(profile.role==="owner"||profile.role==="manager");
-          resolvePinGate(profile.id,needsPin,session.access_token);
-          setCloudStatus("offline");return;
-        }
-        if (transient(auth?.error ?? sessionError)) throw Error("Could not reconnect to the account.");
-        const data = auth?.data ?? { user: null };
-        if (reconnecting && (!data.user || data.user.id !== cloudBaseRef.current?.profileId)) {
+        if (isStartupTransportError(auth.error)) throw auth.error;
+        const data = auth.data;
+        const sessionScope = data.user ? androidUnlockScope(data.user.id, session?.access_token) : "";
+        if (reconnecting && (!data.user || data.user.id !== cloudBaseRef.current?.profileId ||
+            (unlockScopeRef.current && sessionScope !== unlockScopeRef.current))) {
           discardCloudView();
           setGateUnlocked(false);setGateStage(gateBackStage);setOwnerMode(false);
           setCloudUser(null);setCloudProfile(null);setCloudStatus("offline");
@@ -1282,8 +1331,20 @@ export default function App() {
             console.warn("Local cache bootstrap failed", error);
           }
         }
-        const profile = data.user && profileResult?.id===data.user.id ? profileResult : null;
+        const profileResult = data.user ? handoff?.profile ?? await withStartupDeadline(getCurrentProfile(data.user.id, true)) : null;
+        const profile = profileResult?.id === data.user?.id ? profileResult : null;
         if (!active) return;
+        if (reconnecting) {
+          const prior = data.user && readCloudIdentity(data.user.id);
+          if (!profile || !prior || profile.store_id !== prior.store_id || profile.role !== prior.role ||
+              profile.visibility_from !== prior.visibility_from || profile.force_logout_at !== prior.force_logout_at) {
+            discardCloudView();
+            setGateUnlocked(false);setGateStage(gateBackStage);setOwnerMode(false);
+            setCloudUser(null);setCloudProfile(null);setCloudStatus("offline");
+            void supabase.auth.signOut({scope:"local"}).catch(()=>{});
+            return;
+          }
+        }
         if(profile&&!roleAllowedInAndroidShell(ANDROID_SHELL_ROLE,profile.role)){
           discardCloudView();
           clearCachedStaffSession();await supabase.auth.signOut({scope:"local"}).catch(()=>{});
@@ -1291,14 +1352,14 @@ export default function App() {
         }
         setCloudProfile(profile);
         if(data.user&&!profile)throw new Error("Signed-in account profile unavailable");
-        const [permission,staffPolicy] = await Promise.all([
+        const [permission,staffPolicy] = await withStartupDeadline(Promise.all([
           profile&&profile.role!=="owner" ? supabase.rpc("current_account_allowed") : null,
           profile?.role==="staff"&&!handoff?.staffPolicy ? getMyStaffAccessPolicy() : null,
-        ]);
+        ]));
         if(!active)return;
         if(permission){
-          const {data:allowed,error}=permission;
-          if(error)throw error;
+          const {data:allowed,error,status}=permission;
+          if(error)throw {...error,status};
           if(allowed!==true){
             discardCloudView();
             clearCachedStaffSession();
@@ -1381,7 +1442,7 @@ export default function App() {
           return remote;
         }).finally(()=>window.clearTimeout(deadline));
         void remoteRead.catch(()=>{});
-        const [recovery,needsPin]=await Promise.all([readingCache,reconnecting?false:syncPinFromServer(profile.id)]);
+        const [recovery,needsPin]=await Promise.all([readingCache,reconnecting?false:withStartupDeadline(syncPinFromServer(profile.id))]);
         if(!active)return;
         let usedCache=false;
         if(mobileLogin&&!remoteReady&&recovery&&!recovery.review.length){
@@ -1392,7 +1453,7 @@ export default function App() {
             &&prior.access_granted_at===profile.access_granted_at&&prior.visibility_from===profile.visibility_from
             &&prior.force_logout_at===profile.force_logout_at;
           if(compatible&&restoreCachedView(profile,recovery)){
-            resolvePinGate(profile.id,needsPin,session?.access_token);
+            resolvePinGate(sessionScope,needsPin);
             usedCache=true;
           }
         }
@@ -1428,9 +1489,10 @@ export default function App() {
           setLiveCatalogByClientId({...byClientId, ...catalogUpdatesByClientId});
           setLiveCatalogBySku({...bySku, ...catalogUpdatesBySku});
         }).catch(error => console.warn("Live catalog initial fetch failed", error));
-        if (!reconnecting&&!usedCache) resolvePinGate(profile.id, needsPin, session?.access_token);
+        if (!reconnecting&&!usedCache) resolvePinGate(sessionScope, needsPin);
         if (!active) return;
         offlineBootstrapRef.current=false;
+        emitSyncEvent(QUEUE_WAKE);
         if(snapshotReviewRef.current)reportSyncProblem("Recovered shop edits need review before they can sync.","SNAPSHOT_CONFLICT");
         else setCloudStatus("online");
         setCloudReady(true);
@@ -1468,6 +1530,14 @@ export default function App() {
 
         }
       } catch (e) {
+        if (!active) return;
+        if (!reconnecting && !offlineBootstrapRef.current && (!navigator.onLine || isStartupTransportError(e))) {
+          try {
+            if (await restoreSavedShop()) return;
+          } catch (error) {
+            console.warn("Saved shop unavailable", error);
+          }
+        }
         if (!active) return;
         console.warn("Cloud bootstrap failed", e);
         if(offlineBootstrapRef.current)setCloudStatus("offline");
@@ -1543,6 +1613,10 @@ export default function App() {
         // Durable local recovery precedes every cloud attempt.
         await saveSnapshotRecovery({scope:{profileId:base.profileId,storeId:base.storeId},base:base.state,local,version:base.version,conflicts:[]});
         if(!navigator.onLine||offlineBootstrapRef.current)return;
+        // The sale RPC must post before another device sees its snapshot
+        // stock and revenue. A rejected replay remains in Bills & Sync.
+        const queued = scopedQueueRows(await sqliteList(), base);
+        if (!active || cloudBaseRef.current !== base || queued.some(row=>row.operation==="sale")) return;
         let version:number;
         try{version=await saveCloudState(local,base.version,base);}
         catch(error:any){
@@ -1985,7 +2059,7 @@ export default function App() {
       if (result.processed || result.failed || cloudStatusRef.current!=="online") await syncThisDevice(result);
     },error=>{
       if(scopeMatches(cloudBaseRef.current,scope)&&!offlineBootstrapRef.current&&navigator.onLine)reportSyncProblem("Could not check the transaction queue.","QUEUE_CHECK",error);
-    });
+    }, () => !offlineBootstrapRef.current && scopeMatches(cloudBaseRef.current,scope));
   }, [cloudReady,gateUnlocked,cloudUser?.id,cloudProfile?.store_id,cloudProfile?.role]);
 
   // Background photo backfill: any product photo still stored as a data:
@@ -2178,9 +2252,56 @@ export default function App() {
     setIsBulkGlassOpen(false);
   };
 
-  const saveEditedProduct = (id: string, changes: Partial<Product>) => {
-    const current = dbRef.current;
-    saveState({...current, products: current.products.map(product => product.id === id ? {...product, ...changes} : product)});
+  const saveEditedProduct = async (id: string, changes: Partial<Product>, correction?: StockCostCorrection) => {
+    let state = dbRef.current;
+    const product = state.products.find(p=>p.id===id);
+    if (!ownerMode || isStaffIdentity || !product) throw new Error("Owner access and a current product are required.");
+    if (correction) {
+      const price = changes.purchasePrice;
+      if (price == null) throw new Error("Enter a purchase price for this stock.");
+      if (cloudProfile?.store_id) {
+        const scope = {profileId:cloudProfile.id,storeId:cloudProfile.store_id};
+        const current = () => scopeMatches(cloudBaseRef.current,scope);
+        if (!navigator.onLine || offlineBootstrapRef.current || !current()) {
+          throw new Error("Connect to your shop to correct the cost of current stock.");
+        }
+        await syncSnapshotRef.current?.();
+        if (!current() || savingCloudRef.current || bulkGlassSaving.current || snapshotReviewRef.current) {
+          throw new Error("Finish pending stock sync before correcting purchase cost.");
+        }
+        const base = cloudBaseRef.current!;
+        savingCloudRef.current = true;
+        let saved: {version:number; state:Database};
+        try {
+          const {data,error} = await supabase.rpc("correct_on_hand_stock_cost",{
+            p_store_id:scope.storeId,p_product_id:id,p_expected_version:base.version,
+            p_expected_stock:correction.expectedStock,p_expected_qty:correction.quantity,p_old_cost:correction.cost,
+            p_expected_catalog_cost:product.purchasePrice??null,p_new_cost:price,
+            p_selling_price:changes.sellingPrice,p_confidential_price:changes.confidentialPrice??null,
+          });
+          if (error) throw new Error(error.message);
+          if (!current() || !Number.isSafeInteger(data?.version) || !data?.state) {
+            throw new Error("Cost correction could not be confirmed. Refresh the product.");
+          }
+          saved=data;
+        } finally {
+          savingCloudRef.current = false;
+        }
+        await acceptRemoteState(saved.state,saved.version,scope.profileId,scope.storeId);
+        if (!current() || cloudBaseRef.current!.version < saved.version) {
+          throw new Error("Cost saved in the cloud. Finish sync before selling this stock.");
+        }
+        state=dbRef.current;
+      } else {
+        if (localStorage.getItem("dsmdh_cloud_identity_seen")) throw new Error("Connect to your shop before correcting stock cost.");
+        state=correctLocalStockCost(state,product,correction,price);
+      }
+    }
+    const latest = state.products.find(p=>p.id===id);
+    if (!latest) throw new Error("Product no longer exists.");
+    const updated = {...latest,...changes};
+    saveState({...state, products:state.products.map(p=>p.id===id ? updated : p)});
+    return updated;
   };
 
   const openStockAdjustment = (productId: string) => {
@@ -2592,7 +2713,7 @@ export default function App() {
       saveState(planned.updated);
       return planned.items;
     }
-    if (!navigator.onLine) throw Error("Connect to sync this phone’s IMEI before completing the sale.");
+    if (!navigator.onLine || offlineBootstrapRef.current) throw Error("Connect to sync this phone’s IMEI, or bill using the optional IMEI field.");
     if (savingCloudRef.current) throw Error("Stock is syncing. Wait a moment and tap Generate again.");
 
     savingCloudRef.current = true;
@@ -2916,64 +3037,78 @@ export default function App() {
     // When signed in, commit the stock/sale mutation atomically in PostgreSQL as a second ledger.
     // The existing local state remains the UI cache and offline fallback.
     if (cloudProfile?.store_id && cloudUser) {
-      try {
-        const reservation = await supabase.rpc("reserve_invoice_number", {
-          p_store_id: cloudProfile.store_id,
-          p_prefix: workingDb.settings.invoicePrefix || "DSM",
-          p_idempotency_key: idempotencyKey,
-        });
-        const reservedInvoiceNo = checkoutAcknowledgement(reservation);
-
-        const resolvedItems = await Promise.all(saleItems.map(item => resolveCheckoutLine(cloudProfile.store_id,item)));
-
-        if (mobileLogin && parkedScope) {
-          if (!saveAndroidCounterDraft(parkedScope,{...counterDraftSnapshot,pendingOperation:idempotencyKey})) {
-            if(stagedPhotoIds.length)await discardStagedBillPhotos(stagedPhotoIds).catch(()=>{});
-            showToast("The bill draft could not be stored on this device. Free some space and retry.","red");
-            return;
-          }
-          setPendingCounterPost(idempotencyKey);
-        }
-        const committed = await submitSale({
-          p_store_id: cloudProfile.store_id,
-          p_invoice_no: reservedInvoiceNo,
-          p_customer_name: customerData.name || null,
-          p_customer_phone: customerData.phone || null,
-          p_payment_method: isFinanceMode ? `Finance (${financeForm.company})` : paymentMode,
-          p_discount: cartDiscount,
-          p_tax: taxAmount,
-          p_idempotency_key: idempotencyKey,
-          p_items: resolvedItems,
-        },{
-          paid:amountPaid,due:dueAmount,financeLoan:financeDetails?.loanAmount??null,
-          financeNet:financeDetails?.netBankReceivable??null,consent:officialWhatsApp,split:splitDetails
-        });
-        checkoutAcknowledgement(committed);
-        invoiceNo = reservedInvoiceNo;
-        showToast("Sale synced", "green");
-        if(officialWhatsApp)void supabase.functions.invoke("whatsapp-invoice-worker",{body:{trigger:"checkout"}}).catch(()=>{});
-      } catch (e: any) {
-        const msg = String(e?.message || e || "");
-        if (!checkoutNeedsReplay(e)) {
-          setPendingCounterPost(null);
-          if(stagedPhotoIds.length)await discardStagedBillPhotos(stagedPhotoIds).catch(error=>console.warn("Bill photo cleanup deferred",error));
-          const imeiMessage = msg.includes("IMEI reservation")
-            ? "Phone IMEI could not be reserved. Check IMEI 1, the selected model and whether this phone was already sold."
-            : msg;
-          showToast(imeiMessage || "Sale rejected by server.", "red");
-          return;
-        }
-        console.warn("Cloud sale unavailable; queuing offline transaction", e);
+      const saveQueuedBill = async () => {
         try {
-          if(mobileLogin&&parkedScope) {
+          if (mobileLogin && parkedScope) {
             saveAndroidCounterDraft(parkedScope,{...counterDraftSnapshot,pendingOperation:idempotencyKey});
             setPendingCounterPost(idempotencyKey);
           }
-          await enqueueScopedCheckout({storeId:cloudProfile.store_id,profileId:cloudProfile.id},"sale", { invoiceNo, items: saleItems, total, payment: isFinanceMode ? `Finance (${financeForm.company})` : paymentMode, customer: customerData, discount: cartDiscount, taxAmount, amountPaid, dueAmount, splitPayments:splitDetails, financeLoanAmount: financeDetails?.loanAmount ?? null, financeNetReceivable: financeDetails?.netBankReceivable ?? null, whatsappConsent:officialWhatsApp }, idempotencyKey);
+          await enqueueScopedCheckout({storeId:cloudProfile.store_id,profileId:cloudProfile.id},"sale", {
+            invoiceNo, items:saleItems, total, payment:isFinanceMode ? `Finance (${financeForm.company})` : paymentMode,
+            customer:customerData, discount:cartDiscount, taxAmount, amountPaid, dueAmount, splitPayments:splitDetails,
+            financeLoanAmount:financeDetails?.loanAmount ?? null, financeNetReceivable:financeDetails?.netBankReceivable ?? null,
+            whatsappConsent:officialWhatsApp,
+          }, idempotencyKey);
           pendingCloudSale = true;
-        } catch (queueError) {
-          showToast("Check the cloud invoice and sync queue before rebilling. Device storage failed.", "red");
-          return;
+          return true;
+        } catch (error) {
+          console.warn("Could not persist pending sale", error);
+          showToast("Check the bill and sync queue before rebilling. Device storage failed.", "red");
+          return false;
+        }
+      };
+      if (!navigator.onLine || offlineBootstrapRef.current) {
+        if (!await saveQueuedBill()) return;
+      } else {
+        try {
+          const reservation = await supabase.rpc("reserve_invoice_number", {
+            p_store_id: cloudProfile.store_id,
+            p_prefix: workingDb.settings.invoicePrefix || "DSM",
+            p_idempotency_key: idempotencyKey,
+          });
+          const reservedInvoiceNo = checkoutAcknowledgement(reservation);
+
+          const resolvedItems = await Promise.all(saleItems.map(item => resolveCheckoutLine(cloudProfile.store_id,item)));
+
+          if (mobileLogin && parkedScope) {
+            if (!saveAndroidCounterDraft(parkedScope,{...counterDraftSnapshot,pendingOperation:idempotencyKey})) {
+              if(stagedPhotoIds.length)await discardStagedBillPhotos(stagedPhotoIds).catch(()=>{});
+              showToast("The bill draft could not be stored on this device. Free some space and retry.","red");
+              return;
+            }
+            setPendingCounterPost(idempotencyKey);
+          }
+          const committed = await submitSale({
+            p_store_id: cloudProfile.store_id,
+            p_invoice_no: reservedInvoiceNo,
+            p_customer_name: customerData.name || null,
+            p_customer_phone: customerData.phone || null,
+            p_payment_method: isFinanceMode ? `Finance (${financeForm.company})` : paymentMode,
+            p_discount: cartDiscount,
+            p_tax: taxAmount,
+            p_idempotency_key: idempotencyKey,
+            p_items: resolvedItems,
+          },{
+            paid:amountPaid,due:dueAmount,financeLoan:financeDetails?.loanAmount??null,
+            financeNet:financeDetails?.netBankReceivable??null,consent:officialWhatsApp,split:splitDetails
+          });
+          checkoutAcknowledgement(committed);
+          invoiceNo = reservedInvoiceNo;
+          showToast("Sale synced", "green");
+          if(officialWhatsApp)void supabase.functions.invoke("whatsapp-invoice-worker",{body:{trigger:"checkout"}}).catch(()=>{});
+        } catch (e: any) {
+          const msg = String(e?.message || e || "");
+          if (!checkoutNeedsReplay(e)) {
+            setPendingCounterPost(null);
+            if(stagedPhotoIds.length)await discardStagedBillPhotos(stagedPhotoIds).catch(error=>console.warn("Bill photo cleanup deferred",error));
+            const imeiMessage = msg.includes("IMEI reservation")
+              ? "Phone IMEI could not be reserved. Check IMEI 1, the selected model and whether this phone was already sold."
+              : msg;
+            showToast(imeiMessage || "Sale rejected by server.", "red");
+            return;
+          }
+          console.warn("Cloud sale unavailable; queuing offline transaction", e);
+          if (!await saveQueuedBill()) return;
         }
       }
     }

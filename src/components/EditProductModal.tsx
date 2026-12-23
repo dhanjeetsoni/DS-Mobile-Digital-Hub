@@ -3,6 +3,8 @@ import React, { useEffect, useRef, useState } from "react";
 import { CheckCircle2, Lock, Barcode, ShieldCheck, Upload, Sparkles, RefreshCw, AlertCircle, Trash2, Plus, X, FileText } from "lucide-react";
 import { Database, Product } from "../types";
 import { genBarcode } from "../utils/fifoEngine";
+import { inr } from "../utils/indianCurrency";
+import {onHandStockCosts,type StockCostCorrection} from "../utils/stockCostCorrection";
 import { compressImageToDataUrl, compressImageForScan } from "../utils/imageCompress";
 import { processAccessoryOcr, getProductSpecifications } from "../utils/aiOcr";
 import { ProductThumb } from "./ProductThumb";
@@ -20,7 +22,7 @@ interface EditProductModalProps {
   db: Database;
   storeId?: string;
   onClose: () => void;
-  onSaved: (id: string, changes: Partial<Product>) => void;
+  onSaved: (id: string, changes: Partial<Product>, correction?: StockCostCorrection) => Promise<Product>;
   toast: (msg: string, type?: "green" | "red" | "amber") => void;
 }
 
@@ -42,6 +44,15 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
   const [category, setCategory] = useState("");
   // Step 3.3 — 4-Tier Pricing: Original → Confidential → Selling → MRP.
   const [purchasePrice, setPurchasePrice] = useState<number>(0);
+  const [costChoice, setCostChoice] = useState<string|null>(null);
+  const [saving, setSaving] = useState(false);
+  const saveInFlight = useRef(false);
+  const costGroups = onHandStockCosts(db,product.id);
+  const costOptions = purchasePrice > 0 && product.reviewStatus !== "pending_review"
+    ? costGroups.filter(group=>group.cost!==purchasePrice) : [];
+  const selectedCost = costChoice ?? (purchasePrice!==product.purchasePrice && costGroups.length===1 && costOptions.length===1
+    ? String(costOptions[0].cost) : "");
+  const costToCorrect = costOptions.find(group=>String(group.cost)===selectedCost);
   const [confidentialPrice, setConfidentialPrice] = useState<number>(0);
   const [sellingPrice, setSellingPrice] = useState<number>(0);
   const [mrp, setMrp] = useState<number>(0);
@@ -93,6 +104,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
       setBrand(product.brand || "");
       setCategory(product.category);
       setPurchasePrice(product.purchasePrice || 0);
+      setCostChoice(null);
       setConfidentialPrice(product.confidentialPrice || 0);
       setSellingPrice(product.sellingPrice);
       setMrp(product.mrp || 0);
@@ -381,8 +393,9 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     }
   }
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saveInFlight.current) return;
     if (!name.trim()) {
       toast("Product ka naam daalna zaroori hai", "red");
       return;
@@ -440,8 +453,18 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
       photo,
       photos: [photo, photo2].filter(Boolean),
     };
-    const updated = {...current, ...changes};
-    onSaved(product.id, changes);
+    let updated: Product;
+    saveInFlight.current = true;
+    setSaving(true);
+    try {
+      updated = await onSaved(product.id, changes, costToCorrect && {...costToCorrect,expectedStock:product.stock});
+    } catch(error: any) {
+      toast(error?.message || "Product changes could not be saved.", "red");
+      return;
+    } finally {
+      saveInFlight.current = false;
+      setSaving(false);
+    }
 
     // Best-effort cleanup: if the photo was replaced or removed and the OLD
     // value was a real Storage URL, delete that now-unused object. Never
@@ -473,7 +496,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
       });
     }
 
-    toast(`${updated.name} updated`, "green");
+    toast(costToCorrect ? `Stock cost updated to ${inr(purchasePrice)}` : `${updated.name} updated`, "green");
     requestClose();
   };
 
@@ -482,7 +505,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
       <div className={`modal wide ds-product-editor ${closing ? "closing" : ""}`} role="dialog" aria-modal="true" aria-labelledby="edit-product-title">
         <div className="modal-head">
           <h3 id="edit-product-title">Edit Product — {product.name}</h3>
-          <button type="button" aria-label="Close product editor" onClick={requestClose}>&times;</button>
+          <button type="button" aria-label="Close product editor" disabled={saving} onClick={requestClose}>&times;</button>
         </div>
 
         <form onSubmit={handleSave}>
@@ -704,9 +727,9 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
             </div>
 
             <div className="field ds-compact-pair">
-              <label>1. Original / Purchase Price (₹)</label>
+              <label htmlFor="edit-product-purchase-price">1. Original / Purchase Price (₹)</label>
               <input
-                type="number" min="0" step="0.01"
+                id="edit-product-purchase-price" type="number" min="0" step="0.01"
                 value={purchasePrice || ""}
                 onChange={(e) => setPurchasePrice(Number(e.target.value) || 0)}
                 placeholder="0"
@@ -746,6 +769,18 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
               />
               <div className="hint">Display / discount only.</div>
             </div>
+
+            {costOptions.length>0 && <div className="field full">
+              <label htmlFor="edit-product-correct-stock-cost">Apply purchase price to</label>
+              <select id="edit-product-correct-stock-cost" value={costToCorrect ? String(costToCorrect.cost) : ""}
+                disabled={saving} onChange={e=>setCostChoice(e.target.value)}>
+                <option value="">Catalog price only</option>
+                {costOptions.map(group=><option key={String(group.cost)} value={String(group.cost)}>
+                  {group.quantity} in stock at {group.cost === null ? "unrecorded cost" : inr(group.cost)}
+                </option>)}
+              </select>
+              {costToCorrect && <div className="hint">Future sales of this stock will use {inr(purchasePrice)} per unit.</div>}
+            </div>}
 
             <div className="field ds-compact-pair">
               <label>Low-Stock Alert Below</label>
@@ -980,9 +1015,9 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
           </div>
 
           <div className="modal-actions" style={{ marginTop: "16px" }}>
-            <button type="button" className="btn" onClick={requestClose}>Cancel</button>
-            <button type="submit" className="btn primary" disabled={closing}>
-              <CheckCircle2 size={16} /> Save Changes
+            <button type="button" className="btn" disabled={saving} onClick={requestClose}>Cancel</button>
+            <button type="submit" className="btn primary" disabled={closing || saving}>
+              <CheckCircle2 size={16} /> {saving ? "Saving…" : "Save Changes"}
             </button>
           </div>
         </form>

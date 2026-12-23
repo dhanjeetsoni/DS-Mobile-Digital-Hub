@@ -1,6 +1,7 @@
 import {checkoutImeiFixture,exerciseCheckoutImei,exerciseCounterMaintenance} from "./fixtures/checkout-imei.mjs";
 import {checkBulkGlassStock, createBulkGlassQueueFixture} from "./fixtures/bulk-glass-stock.mjs";
 import {counterBillFixture, checkCounterBillStatus} from "./fixtures/counter-bill-status.mjs";
+import {offlineCounterReplay} from "./fixtures/offline-counter-replay.mjs";
 import {chromium} from "playwright";
 import {execFileSync,spawn} from "node:child_process";
 import {mkdirSync,writeFileSync,readFileSync,rmSync} from "node:fs";
@@ -107,6 +108,10 @@ try{
      if(checkoutResponse)return checkoutResponse;
      if(checkingManual && u.pathname.startsWith("/functions/v1/ai-"))manualAiRequests.push(u.pathname);
      if(u.pathname==="/auth/v1/token"){
+      if(u.searchParams.get("grant_type")==="refresh_token"){
+       assert.equal(req.postDataJSON().refresh_token,"fixture-refresh");
+       return json({access_token:token(role),token_type:"bearer",expires_in:3600,refresh_token:"fixture-refresh",user:user(role)});
+      }
       signInCount++;
       const b=req.postDataJSON();
       if(b?.password!=="CI-synthetic-only")return json({code:"invalid_credentials",msg:"Invalid login credentials"},400);
@@ -508,6 +513,91 @@ try{
        await reopened.getByRole("button",{name:"Unlock",exact:true}).click();
        await reopened.locator("#app").waitFor({timeout:30000});
       }finally{await reopened.close();}
+      const offlineDevice=await browser.newContext({
+       viewport:{width:390,height:844},isMobile:true,hasTouch:true,
+       storageState:await ctx.storageState({indexedDB:true}),
+      });
+      try{
+       const replay=role==="manager" ? offlineCounterReplay({state:scopedState,role,shop,profileId:ids[role],onStock:qty=>{serverStock=qty;}}) : null;
+       // Native app HTML, JS and WASM come from the installer, even with no network.
+       await offlineDevice.route(url+"/**",route=>{
+        const path=new URL(route.request().url()).pathname;
+        return route.fulfill({path:dir+(path==="/" ? "/index.html" : path)});
+       });
+       await offlineDevice.route(host+"/**",route=>route.abort("internetdisconnected"));
+       await offlineDevice.setOffline(true);
+       let cold=await offlineDevice.newPage();
+       await cold.addInitScript(()=>{
+        const key="sb-dsmdh-ci-auth-token";
+        const stored=localStorage.getItem(key);
+        if(stored){
+         const session=JSON.parse(stored);
+         session.expires_at=1;
+         localStorage.setItem(key,JSON.stringify(session));
+        }
+       });
+       const verifyCalls=rpcCalls.filter(name=>name==="verify_own_pin").length;
+       await cold.goto(url+"?page=sell",{waitUntil:"domcontentloaded"});
+       assert.equal(await cold.evaluate(()=>navigator.onLine),false);
+       await cold.getByLabel("Enter Owner Device PIN",{exact:true}).fill("5826");
+       await cold.getByRole("button",{name:"Unlock",exact:true}).click();
+       await cold.locator("#app").waitFor({timeout:5000});
+       assert.equal(rpcCalls.filter(name=>name==="verify_own_pin").length,verifyCalls);
+       await cold.getByText("Offline",{exact:true}).filter({visible:true}).first().waitFor();
+       if(replay){
+        const findStock=async tab=>{
+         await tab.getByRole("textbox",{name:"Search products to sell",exact:true}).fill(stockProbe.name);
+         return tab.locator(".seller-search-results .seller-product").filter({hasText:stockProbe.name});
+        };
+        const peerStock=await findStock(p);
+        await peerStock.getByText("10",{exact:true}).waitFor();
+        const item=await findStock(cold);
+        await item.getByRole("button",{name:"Add to Bill",exact:true}).click();
+        await cold.getByRole("button",{name:/Complete Checkout & Print Bill/}).click();
+        await cold.getByRole("button",{name:"Generate & Print Invoice",exact:true}).click();
+        await cold.getByRole("button",{name:"Close invoice",exact:true}).waitFor({timeout:5000});
+        await cold.locator("#print-area").getByText(/^OFF-/).first().waitFor();
+        assert.equal(replay.posts,0);
+        await cold.close();
+        cold=await offlineDevice.newPage();
+        await cold.goto(url+"?page=sell",{waitUntil:"domcontentloaded"});
+        await cold.getByLabel("Enter Owner Device PIN",{exact:true}).fill("5826");
+        await cold.getByRole("button",{name:"Unlock",exact:true}).click();
+        await cold.getByRole("button",{name:"Bills",exact:true}).click();
+        const saved=cold.getByRole("dialog",{name:"Bills",exact:true});
+        await saved.getByRole("button",{name:/OFF-/}).first().waitFor();
+        await saved.getByRole("button",{name:"Close bills",exact:true}).click();
+        assert.equal(replay.posts,0);
+       }
+       await offlineDevice.unroute(host+"/**");
+       await offlineDevice.route(host+"/**",route=>{
+        const request=route.request();
+        if(!replay || request.method()==="OPTIONS")return fixtureRoute(route);
+        const json=(data,status=200)=>route.fulfill({status,json:data,headers:{"access-control-allow-origin":"*"}});
+        return replay.route(new URL(request.url()),request,json)??fixtureRoute(route);
+       });
+       await offlineDevice.setOffline(false);
+       const online=cold.getByRole("status",{name:"Online (Synced)",exact:true})
+        .or(cold.getByText("Online (Synced)",{exact:true}));
+       await online.filter({visible:true}).first().waitFor({timeout:25000}).catch(async error=>{
+        console.error({role,posts:replay?.posts,processed:replay?.processed,rpc:rpcCalls.slice(-16),view:(await cold.locator("body").innerText()).slice(0,800)});
+        throw error;
+       });
+       if(replay){
+        assert.equal(replay.posts,1);
+        assert.equal(replay.processed,true);
+        const peerStock=p.locator(".seller-search-results .seller-product").filter({hasText:stockProbe.name});
+        await peerStock.getByText("9",{exact:true}).waitFor({timeout:20000});
+        await cold.evaluate(()=>window.dispatchEvent(new Event("online")));
+        await online.filter({visible:true}).first().waitFor();
+        assert.equal(replay.posts,1);
+        serverStock=10;
+        await p.getByRole("textbox",{name:"Search products to sell",exact:true}).clear();
+        await p.evaluate(()=>window.dispatchEvent(new Event("focus")));
+        results.push({platform,role,feature:"offline bill survives restart, posts once and decrements stock on independent client",status:"functional"});
+       }
+       results.push({platform,role,feature:"cold offline launch with expired access token, local PIN and automatic reconnect",status:"functional"});
+      }finally{await offlineDevice.close();}
       await p.evaluate(profileId=>localStorage.setItem("dsmdh_biometric_enabled_v1_"+profileId,"1"),ids[role]);
       const biometricPage=await ctx.newPage();
       try{

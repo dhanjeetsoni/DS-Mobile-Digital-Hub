@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { TrendingUp, Search, Download, Calendar, Filter, Eye, DollarSign } from "lucide-react";
+import { Download, Eye } from "lucide-react";
 import { Database, Sale } from "../types";
 import { inr, round2 } from "../utils/indianCurrency";
 import { todayStr } from "../utils/fifoEngine";
@@ -51,20 +51,21 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
     return true;
   });
 
-  // Cancelled invoices remain visible but do not count as revenue or COGS.
-  const financialSales=filteredSales.filter(s=>s.status!=="Cancelled");
-  const totalRevenue = financialSales.reduce((a, s) => a + s.total, 0);
-  const totalCost = financialSales.reduce((a, s) => {
-    const saleCost = s.items.reduce((sum, item) => sum + (item.cost || (item.purchasePrice * item.qty) || 0), 0);
-    return a + saleCost;
-  }, 0);
+  const reportRows = filteredSales.map(sale => {
+    const cancelled = sale.status === "Cancelled";
+    const revenue = cancelled ? 0 : sale.total;
+    const cost = cancelled ? 0 : round2(sale.items.reduce((sum, item) =>
+      sum + (item.cost ?? ((item.purchasePrice * item.qty) || 0)), 0));
+    return { sale, cancelled, revenue, cost, profit: round2(revenue - cost) };
+  });
+  const totalRevenue = reportRows.reduce((sum, row) => sum + row.revenue, 0);
+  const totalCost = reportRows.reduce((sum, row) => sum + row.cost, 0);
   const totalGrossProfit = round2(totalRevenue - totalCost);
   const marginPercent = totalRevenue > 0 ? round2((totalGrossProfit / totalRevenue) * 100) : 0;
 
   const exportCSV = () => {
     const headers = ["Invoice No", "Date", "Customer", "Phone", "Items Count", "Payment Mode", "Subtotal", "Discount", "Total", "Cost", "Gross Profit", "Status"];
-    const rows = filteredSales.map((s) => {
-      const cost = s.items.reduce((sum, item) => sum + (item.cost || (item.purchasePrice * item.qty) || 0), 0);
+    const rows = reportRows.map(({sale:s, cancelled, revenue, cost, profit}) => {
       return [
         s.invoiceNo,
         s.date,
@@ -72,11 +73,11 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
         s.customer?.phone || "",
         s.items.length,
         s.payment,
-        s.subtotal,
-        s.discount,
-        s.total,
+        cancelled ? 0 : s.subtotal,
+        cancelled ? 0 : s.discount,
+        revenue,
         cost,
-        round2(s.total - cost),
+        profit,
         s.status,
       ].join(",");
     });
@@ -113,7 +114,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
         <div className="card">
           <h3>Customer Udhaar Invoices</h3>
           <div className="big red">
-            {inr(financialSales.reduce((a, s) => a + (s.dueAmount || 0), 0))}
+            {inr(reportRows.reduce((sum, row) => sum + (row.cancelled ? 0 : row.sale.dueAmount || 0), 0))}
           </div>
           <div className="foot">Uncollected Udhaar in Range</div>
         </div>
@@ -216,16 +217,10 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                 </tr>
               </thead>
               <tbody>
-                {filteredSales.slice().reverse().map((s) => {
-                  const saleCost = s.items.reduce(
-                    (sum, item) => sum + (item.cost || item.purchasePrice * item.qty || 0),
-                    0
-                  );
-                  const saleProfit = round2(s.total - saleCost);
-
+                {reportRows.slice().reverse().map(({sale:s, cancelled, revenue, cost, profit}) => {
                   return (
                     <tr key={s.id}>
-                      <td><b>{s.invoiceNo}</b></td>
+                      <td><b>{s.invoiceNo}</b>{cancelled && <div className="badge due">Cancelled</div>}</td>
                       <td>
                         {s.date} <span className="hint">{s.time}</span>
                       </td>
@@ -241,11 +236,11 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                       <td>
                         <span className="badge info">{s.payment}</span>
                       </td>
-                      <td><b>{inr(s.total)}</b></td>
-                      <td>{inr(saleCost)}</td>
+                      <td><b>{inr(revenue)}</b></td>
+                      <td>{inr(cost)}</td>
                       <td>
-                        <b style={{ color: saleProfit >= 0 ? "var(--green)" : "var(--red)" }}>
-                          {inr(saleProfit)}
+                        <b style={{ color: profit >= 0 ? "var(--green)" : "var(--red)" }}>
+                          {inr(profit)}
                         </b>
                       </td>
                       <td>
@@ -273,12 +268,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
           {filteredSales.length === 0 ? (
             <div className="empty">No sales records matching selected filters.</div>
           ) : (
-            filteredSales.slice().reverse().map((s) => {
-              const saleCost = s.items.reduce(
-                (sum, item) => sum + (item.cost || item.purchasePrice * item.qty || 0),
-                0
-              );
-              const saleProfit = round2(s.total - saleCost);
+            reportRows.slice().reverse().map(({sale:s, cancelled, revenue, profit}) => {
               return (
                 <button
                   key={s.id}
@@ -294,11 +284,11 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                     </span>
                   </div>
                   <div className="dash-mobile-row-side">
-                    <b>{inr(s.total)}</b>
-                    <span className="hint" style={{ color: saleProfit >= 0 ? "var(--green)" : "var(--red)" }}>
-                      {inr(saleProfit)} profit
+                    <b>{inr(revenue)}</b>
+                    <span className="hint" style={{ color: profit >= 0 ? "var(--green)" : "var(--red)" }}>
+                      {inr(profit)} profit
                     </span>
-                    <span className="badge info">{s.payment}</span>
+                    <span className={cancelled ? "badge due" : "badge info"}>{cancelled ? "Cancelled" : s.payment}</span>
                   </div>
                 </button>
               );

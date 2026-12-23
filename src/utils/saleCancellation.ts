@@ -18,7 +18,7 @@ export function cancellationBalanceIssue(db:Database,sale:Sale):string|null{
  return hasRepayment?"A Khata payment may cover this bill. Review its allocation before recording a refund.":null;
 }
 
-export function restoreCancelledSaleStock(db:Database,sale:Sale,date:string):void{
+export function restoreCancelledSaleStock(db:Database,sale:Sale,date:string,cloudStock=false):void{
  if(sale.status==="Cancelled")throw Error("Invoice is already cancelled.");
  if((db.returns||[]).some(r=>r.saleId===sale.id||r.invoiceNo===sale.invoiceNo)||(db.exchanges||[]).some(r=>r.saleId===sale.id||r.invoiceNo===sale.invoiceNo)||sale.items.some(i=>(i.returnedQty||0)>0))throw Error("Invoice has returns or exchanges. Review those before cancelling.");
  if(sale.isFinance&&sale.financeDetails?.payoutStatus!=="Pending Bank Settlement")throw Error("Finance settlement or dispute requires separate reconciliation before cancellation.");
@@ -28,9 +28,9 @@ export function restoreCancelledSaleStock(db:Database,sale:Sale,date:string):voi
   if(item.isService)continue;
   const product=db.products.find(p=>p.id===item.productId);
   if(!product||!Number.isFinite(item.qty)||item.qty<=0||!Number.isFinite(product.stock)||product.stock<0)throw Error("Original stock record is missing or invalid.");
-  const lots:{qty:number;purchasePrice:number}[]=item.batchConsumption?.length?item.batchConsumption:[{qty:item.qty,purchasePrice:item.purchasePrice}];
+  const lots:{qty:number;purchasePrice:number}[]=cloudStock?[]:item.batchConsumption?.length?item.batchConsumption:[{qty:item.qty,purchasePrice:item.purchasePrice}];
   const qty=lots.reduce((sum,b)=>sum+b.qty,0);
-  if(lots.some(b=>!Number.isFinite(b.qty)||b.qty<=0||!Number.isFinite(b.purchasePrice)||b.purchasePrice<0)||round2(qty)!==round2(item.qty)||!Number.isFinite(item.cost)||round2(fifoCostTotal(lots.map(b=>({batchId:null,...b}))))!==round2(item.cost))throw Error("Original FIFO cost cannot be reconciled. Review invoice before cancelling.");
+  if(!cloudStock&&(lots.some(b=>!Number.isFinite(b.qty)||b.qty<=0||!Number.isFinite(b.purchasePrice)||b.purchasePrice<0)||round2(qty)!==round2(item.qty)||!Number.isFinite(item.cost)||round2(fifoCostTotal(lots.map(b=>({batchId:null,...b}))))!==round2(item.cost)))throw Error("Original FIFO cost cannot be reconciled. Review invoice before cancelling.");
   const identifiers=item.selectedImeis||[];
   if(((product.isMobilePhone && item.imeiOmitted !== true)||identifiers.length>0)&&identifiers.length!==item.qty)throw Error("Original device identifiers are incomplete.");
   const units:IMEIUnit[]=[];

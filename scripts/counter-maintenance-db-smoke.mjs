@@ -22,6 +22,7 @@ try{
     create function public.current_account_allowed() returns boolean language sql stable as $$select true$$;
     create table public.profiles(id uuid,store_id uuid,role text);
     create table public.store_state(store_id uuid primary key,state jsonb,version bigint);
+    grant select on public.store_state to authenticated;
     create table public.products(id uuid primary key,store_id uuid,client_id text,model text,sku text,brand text,category text,
       photo text,cost_price numeric,selling_price numeric,min_stock numeric,is_mobile_phone boolean,review_status text,
       stock_qty numeric check(stock_qty>=0),pending_cost boolean,created_at timestamptz default now(),updated_at timestamptz default now());
@@ -30,14 +31,16 @@ try{
     create table public.stock_movements(store_id uuid,product_id uuid,movement_type text,quantity numeric,reference text,
       created_by uuid,idempotency_key text,unique(store_id,idempotency_key));
     create table public.sales(id uuid primary key,store_id uuid,invoice_no text,idempotency_key text,status text,total numeric,
-      amount_paid numeric,due_amount numeric,payment_method text,finance_loan_amount numeric,created_at timestamptz default now());
-    create table public.sale_items(id uuid primary key default gen_random_uuid(),sale_id uuid,product_id uuid,quantity numeric,cost_price numeric,service_name text);
+      amount_paid numeric,due_amount numeric,payment_method text,finance_loan_amount numeric,customer_name text,customer_phone text,subtotal numeric,discount numeric,tax numeric,created_by uuid,created_at timestamptz default now());
+    create table public.sale_items(id uuid primary key default gen_random_uuid(),sale_id uuid,product_id uuid,quantity numeric,cost_price numeric,service_name text,unit_price numeric,
+      warranty_enabled boolean,warranty_months numeric,warranty_start date,warranty_end date);
+    create table public.invoices(store_id uuid,sale_id uuid,invoice_no text);
     create table public.returns(sale_id uuid);
     create table public.exchanges(sale_id uuid);
     create table public.warranty_claims(sale_id uuid);
     create table public.return_approval_requests(sale_id uuid,status text);
     create table public.audit_logs(store_id uuid,user_id uuid,action text,details jsonb);
-    create table ds_recovery.sale_imei_reservations(store_id uuid,imei text,released_at timestamptz);
+    create table ds_recovery.sale_imei_reservations(store_id uuid,sale_id uuid,product_id uuid,imei text,released_at timestamptz);
     create function public.save_store_state(p_state jsonb,p_expected_version bigint) returns bigint language sql as $$
       update public.store_state set state=p_state,version=version+1 where version=p_expected_version
        and store_id=(select store_id from public.profiles where id=auth.uid()) returning version;
@@ -60,8 +63,15 @@ try{
       return v_state;
     end $$;
   `);
+  const initialSale = await readFile(new URL("../supabase/migrations/20260830072152_warranty_tracking_normalized_v19.sql",import.meta.url),"utf8");
+  const start = initialSale.indexOf("create or replace function public.atomic_complete_sale(");
+  const end = initialSale.indexOf("$function$;",start);
+  assert(start>=0&&end>start);
+  await db.exec(initialSale.slice(start,end+"$function$;".length)
+    .replace("v_take * coalesce(v_batch.purchase_price,0)","v_take * v_batch.purchase_price"));
   await migration("20261125065716_atomic_invoice_correction_and_cancellation.sql");
   await migration("20261222045501_counter_returns_and_damaged_stock.sql");
+  await migration("20261223025535_correct_counter_fifo.sql");
   await sql("insert into public.profiles values($1,$3,'owner'),($2,$3,'staff')",[owner,staff,store]);
   await sql("insert into public.products(id,store_id,client_id,model,sku,stock_qty,pending_cost,review_status) values ($1,$3,'glass','QA Glass','G1',5,false,'live'),($2,$3,'phone','QA Phone','P1',2,false,'live')",[product,phone,store]);
   await sql("insert into public.stock_batches(store_id,product_id,qty,remaining_qty,purchase_price,created_at) values ($1,$2,2,2,15.50,now()-interval '1 day'),($1,$2,3,3,20,now()),($1,$3,1,1,800,now()-interval '1 day'),($1,$3,1,1,1000,now())",[store,product,phone]);
@@ -113,7 +123,67 @@ try{
   await actor(owner);
   await assert.rejects(()=>cancel(100),/VERSION_CONFLICT|already cancelled/);
   await assertStock(product,3);
-  console.log("PASS refill stock on full invoice return, refund validation, damage FIFO and IMEI cost, staff isolation, and repeat safety.");
+  const setUpPhone = async (stock, units, receipts) => {
+    const state = await scalar("select state result from public.store_state");
+    const next = {...state, products:state.products.map(p=>p.id==="phone"?{...p,stock,units}:p),
+      sales:receipts, imeiRegistry:units, stockBatches:state.stockBatches.filter(b=>b.productId!=="phone")};
+    await sql("update public.products set stock_qty=$1 where id=$2",[stock,phone]);
+    return {next,version:await scalar("update public.store_state set state=$1,version=version+1 returning version result",[JSON.stringify(next)])};
+  };
+  const positivePhoneLots = () => scalar("select jsonb_agg(jsonb_build_array(remaining_qty,purchase_price) order by purchase_price) result from public.stock_batches where product_id=$1 and remaining_qty>0",[phone]);
+  const splitLots = [{qty:1,purchasePrice:800},{qty:1,purchasePrice:1000}];
+  const units = [{imei1:other,status:"In Stock",productId:"phone",costPrice:800},
+    {imei1:imei,status:"In Stock",productId:"phone",costPrice:1000}];
+  const soldUnits = units.map(u=>({...u,status:"Sold"}));
+  const legacyInvoice = {invoiceNo:"QA-LEGACY",status:"Paid",items:[{productId:"phone",qty:2,batchConsumption:splitLots}]};
+  const legacySaleId = "00000000-0000-4000-8000-000000000009";
+  await sql("update public.stock_batches set remaining_qty=0 where product_id=$1",[phone]);
+  await sql("insert into public.sales(id,store_id,invoice_no,status,total,amount_paid,due_amount,payment_method) values($1,$2,$3,'Paid',2600,2600,0,'Cash')",[legacySaleId,store,legacyInvoice.invoiceNo]);
+  await sql("insert into public.sale_items(sale_id,product_id,quantity,cost_price) values($1,$2,2,900)",[legacySaleId,phone]);
+
+  const cancelSplit = (invoice,before) => {
+    const cancelled={...invoice,status:"Cancelled",cancelRefund:{date,amount:2600,method:"Cash"}};
+    const candidate = {...before.next, sales:[cancelled],
+      products:before.next.products.map(p=>p.id==="phone"?{...p,stock:2,units}:p),imeiRegistry:units};
+    return scalar("select public.commit_invoice_correction_result($1,$2,null,'cancel','Customer returned both phones',$3,$4,null,null,null) result",
+      [store,invoice.invoiceNo,JSON.stringify(candidate),before.version]);
+  };
+  const legacyBefore = await setUpPhone(0,soldUnits,[legacyInvoice]);
+  await actor(staff);
+  await assert.rejects(()=>cancelSplit(legacyInvoice,legacyBefore),/not authorized/);
+  await actor(owner);
+  const legacyResult = await cancelSplit(legacyInvoice,legacyBefore);
+  assert.deepEqual(legacyResult.state.stockBatches.filter(b=>b.productId==="phone").map(b=>b.purchasePrice),[800,1000]);
+  await assertStock(phone,2);
+  assert.deepEqual(await positivePhoneLots(),[[1,800],[1,1000]]);
+
+  // Checkout saves exact layers server-side even when the Staff snapshot
+  // contains no private purchase cost or batchConsumption.
+  const newInvoice = {invoiceNo:"QA-STAFF",status:"Paid",items:[{productId:"phone",qty:2}]};
+  const nextSaleId = await scalar("select public.atomic_complete_sale($1,$2,'CI','', 'Cash',0,0,'qa-fifo-capture',$3) result",
+    [store,newInvoice.invoiceNo,JSON.stringify([{product_id:phone,quantity:2,unit_price:1300}])]);
+  assert.deepEqual(await scalar("select jsonb_agg((l->>'purchasePrice')::numeric order by n) result from ds_recovery.sale_item_fifo f join public.sale_items i on i.id=f.sale_item_id cross join lateral jsonb_array_elements(f.layers) with ordinality j(l,n) where i.sale_id=$1",[nextSaleId]),[800,1000]);
+  await sql("update public.sales set amount_paid=2600,due_amount=0 where id=$1",[nextSaleId]);
+  const staffBefore = await setUpPhone(0,soldUnits,[newInvoice]);
+  await actor(owner);
+  const staffResult = await cancelSplit(newInvoice,staffBefore);
+  assert.deepEqual(staffResult.state.stockBatches.filter(b=>b.productId==="phone").map(b=>b.purchasePrice),[800,1000]);
+  await assertStock(phone,2);
+  assert.deepEqual(await positivePhoneLots(),[[1,800],[1,1000]]);
+
+  // Mix one tracked phone with one untracked phone. The older ₹800 lot
+  // remains reserved for the available IMEI even when it is first in FIFO.
+  await setUpPhone(2,[units[0]],staffResult.state.sales);
+  await actor(owner);
+  const untracked = await write("phone","00000000-0000-4000-8000-000000000010",1,2);
+  assert.equal(untracked.entry.costAmount,1000);
+  await assertStock(phone,1);
+  assert.deepEqual(await positivePhoneLots(),[[1,800]]);
+  await actor(owner);
+  const tracked = await write("phone","00000000-0000-4000-8000-000000000011",1,1,other);
+  assert.equal(tracked.entry.costAmount,800);
+  await assertStock(phone,0);
+  console.log("PASS cancellation and refunds, original FIFO for legacy and staff sales, mixed IMEI damage, privacy, and repeat safety.");
 }catch(error){
   console.error(error.message, error.detail||"",error.where||"",error.position||"");
   process.exitCode=1;

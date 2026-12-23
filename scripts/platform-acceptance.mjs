@@ -458,6 +458,31 @@ try{
        await synced.waitFor({timeout:15000});
        assert.equal(await p.getByText("Sync Issue",{exact:true}).count(),0);
        results.push({platform,role,feature:"a verified empty background retry clears a stale sync issue",status:"functional"});
+       await p.getByRole("button",{name:"Bills & Sync",exact:true}).click();
+       const dialog=p.getByRole("dialog",{name:"Bills & Sync"});
+       const sync=dialog.getByRole("button",{name:"Sync this device",exact:true});
+       let releaseSnapshot;
+       const holdSnapshot=new Promise(resolve=>{releaseSnapshot=resolve;});
+       const stalled=async route=>{
+        if(route.request().method()!=="OPTIONS")await holdSnapshot;
+        await route.fallback();
+       };
+       await p.route(shopEndpoint,stalled);
+       try{
+        const request=p.waitForRequest(req=>new URL(req.url()).pathname==="/rest/v1/store_state"&&req.method()==="GET");
+        await sync.click();
+        await request;
+        assert.equal(await sync.isDisabled(),true);
+        await dialog.getByText("SNAPSHOT_TIMEOUT",{exact:true}).waitFor({timeout:18000});
+        await dialog.locator("button:not([disabled])").filter({hasText:"Sync this device"}).waitFor({timeout:8000});
+       }finally{
+        releaseSnapshot();
+        await p.unroute(shopEndpoint,stalled);
+       }
+       await sync.click();
+       await synced.waitFor({timeout:15000});
+       await dialog.getByRole("button",{name:"Close",exact:true}).click();
+       results.push({platform,role,feature:"stalled cloud snapshot releases Sync and an empty retry recovers",status:"functional"});
       }
       await p.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
       assert.equal(await p.locator("#staff-gate-password,.gate-pass-input").count(),0);

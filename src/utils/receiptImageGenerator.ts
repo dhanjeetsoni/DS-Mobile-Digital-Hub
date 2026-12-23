@@ -17,12 +17,13 @@ export async function generateReceiptImageCard({
   sale,
   db,
 }: ReceiptImageOptions): Promise<string> {
+  const cancelled = sale.status === "Cancelled";
   const width = 640;
   const padding = 28;
   const contentWidth = width - padding * 2;
 
   // Measure dynamic height
-  const baseHeight = 440;
+  const baseHeight = cancelled ? 478 : 440;
   const itemHeight = (sale.items || []).length * 42;
   const hasImeis = (sale.items || []).some((i) => i.selectedImeis && i.selectedImeis.length > 0);
   const extraHeight = hasImeis ? (sale.items || []).reduce((acc, i) => acc + (i.selectedImeis?.length || 0) * 18, 0) : 0;
@@ -65,7 +66,7 @@ export async function generateReceiptImageCard({
   }
 
   // Invoice Badge right aligned
-  ctx.fillStyle = "#3b82f6";
+  ctx.fillStyle = cancelled ? "#b91c1c" : "#3b82f6";
   ctx.beginPath();
   ctx.roundRect(width - padding - 150, 24, 150, 52, 8);
   ctx.fill();
@@ -73,7 +74,7 @@ export async function generateReceiptImageCard({
   ctx.fillStyle = "#ffffff";
   ctx.font = "bold 11px system-ui, -apple-system, sans-serif";
   ctx.textAlign = "center";
-  ctx.fillText("TAX INVOICE", width - padding - 75, 42);
+  ctx.fillText(cancelled ? "CANCELLED INVOICE" : "TAX INVOICE", width - padding - 75, 42);
   ctx.font = "bold 14px monospace";
   ctx.fillText(sale.invoiceNo, width - padding - 75, 62);
 
@@ -203,7 +204,7 @@ export async function generateReceiptImageCard({
   ctx.textAlign = "left";
   ctx.fillStyle = "#ffffff";
   ctx.font = "bold 14px system-ui, -apple-system, sans-serif";
-  ctx.fillText("GRAND TOTAL:", sumX, y + 92);
+  ctx.fillText(cancelled ? "ORIGINAL TOTAL:" : "GRAND TOTAL:", sumX, y + 92);
 
   ctx.textAlign = "right";
   ctx.fillStyle = "#38bdf8";
@@ -213,9 +214,19 @@ export async function generateReceiptImageCard({
   // Footer Note & Thank You
   y += 140;
   ctx.textAlign = "center";
-  ctx.fillStyle = "#10b981";
   ctx.font = "bold 13px system-ui, -apple-system, sans-serif";
-  ctx.fillText("✅ PAID IN FULL — THANK YOU FOR SHOPPING!", width / 2, y);
+  if (cancelled) {
+    ctx.fillStyle = "#b91c1c";
+    ctx.fillText("CANCELLED INVOICE", width / 2, y);
+    const refund = sale.cancelRefund;
+    if (refund) {
+      const detail = refund.amount > 0 ? `Refund recorded: ${inr(refund.amount)} via ${refund.method}` : "No payment to refund";
+      ctx.fillText(`${detail} · ${refund.date}`, width / 2, y + 20);
+    }
+    return canvas.toDataURL("image/png");
+  }
+  ctx.fillStyle = sale.dueAmount > 0 ? "#92400e" : "#10b981";
+  ctx.fillText(sale.dueAmount > 0 ? `Balance due: ${inr(sale.dueAmount)}` : "✅ PAID IN FULL — THANK YOU FOR SHOPPING!", width / 2, y);
 
   ctx.fillStyle = "#94a3b8";
   ctx.font = "11px system-ui, -apple-system, sans-serif";

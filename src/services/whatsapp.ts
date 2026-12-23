@@ -45,6 +45,22 @@ export function buildInvoiceMessage(sale: Sale, settings: Settings): string {
   const phone = settings.phone ? `Ph: ${settings.phone}` : "";
   const address = settings.address ? `${settings.address}` : "";
 
+  if (sale.status === "Cancelled") {
+    const refund = sale.cancelRefund;
+    return [
+      `🧾 *CANCELLED INVOICE*`,
+      `🏪 *${shop}*`,
+      ...(address ? [address] : []),
+      ...(phone ? [phone] : []),
+      `Invoice No: ${sale.invoiceNo}`,
+      `Original invoice total: ${inr(sale.total)}`,
+      ...(refund ? [
+        `Cancellation date: ${refund.date}`,
+        refund.amount > 0 ? `Refund recorded: ${inr(refund.amount)} via ${refund.method}` : "No payment to refund.",
+      ] : []),
+    ].join("\n");
+  }
+
   const lines = [
     `🧾 *DIGITAL TAX INVOICE & WARRANTY CARD*`,
     `🏪 *${shop}*`,

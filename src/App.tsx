@@ -1669,7 +1669,20 @@ export default function App() {
         if (!current()) return {...result, status:"pending"};
         if (verifiedProfile?.id !== profileId || verifiedProfile.store_id !== storeId || verifiedProfile.role !== cloudProfile.role) throw Error("Account check failed");
         stage = {message:"Could not retrieve the cloud shop snapshot.",code:"SNAPSHOT_READ"};
-        const fresh = await loadCloudState(verifiedProfile);
+        const request = new AbortController();
+        const timeout = window.setTimeout(() => request.abort(), 12_000);
+        let fresh: Awaited<ReturnType<typeof loadCloudState>>;
+        try {
+          fresh = await loadCloudState(verifiedProfile, request.signal);
+        } catch (error) {
+          if (request.signal.aborted) {
+            stage = {message:"The cloud took too long to respond. Try syncing again.",code:"SNAPSHOT_TIMEOUT"};
+            throw new Error("Cloud shop snapshot timed out");
+          }
+          throw error;
+        } finally {
+          window.clearTimeout(timeout);
+        }
         if (!current()) return {...result, status:"pending"};
         if (!fresh?.state || fresh.storeId !== storeId || !Number.isSafeInteger(fresh.version)) {
           throw Error("Could not verify cloud state");
@@ -3464,16 +3477,17 @@ export default function App() {
     }
     savingCloudRef.current=true;
     try{
-      const {data,error}=await supabase.rpc("commit_invoice_correction",{p_store_id:base.storeId,p_invoice_no:sale.invoiceNo,p_operation_id:sale.syncOperationId??null,p_action:action,p_note:note,p_state:updated,p_expected_version:base.version,p_payment_method:action==="payment"?sale.payment:null,p_amount_paid:action==="payment"?sale.amountPaid:null,p_due_amount:action==="payment"?sale.dueAmount:null});
+      const {data,error}=await supabase.rpc("commit_invoice_correction_result",{p_store_id:base.storeId,p_invoice_no:sale.invoiceNo,p_operation_id:sale.syncOperationId??null,p_action:action,p_note:note,p_state:updated,p_expected_version:base.version,p_payment_method:action==="payment"?sale.payment:null,p_amount_paid:action==="payment"?sale.amountPaid:null,p_due_amount:action==="payment"?sale.dueAmount:null});
       if(error)throw error;
-      const version=Number(data);
-      if(!Number.isSafeInteger(version))throw new Error("Invalid correction version");
+      const version=Number(data?.version);
+      if(!Number.isSafeInteger(version)||!data?.state)throw new Error("Invalid correction result");
+      const committedState=normalizeCloudState(data.state as Database);
       if(cloudBaseRef.current?.profileId!==base.profileId||cloudBaseRef.current?.storeId!==base.storeId)return false;
       const latest=structuredClone(dbRef.current);
-      const merged=mergeStoreState(before,latest,updated);
-      const committed={...base,state:structuredClone(updated),version};
+      const merged=mergeStoreState(before,latest,committedState);
+      const committed={...base,state:structuredClone(committedState),version};
       cloudBaseRef.current=committed;
-      const next=merged.conflicts.length?updated:merged.state;
+      const next=merged.conflicts.length?committedState:merged.state;
       dbRef.current=next;setDb(next);setCloudVersion(version);
       try{
         if(merged.conflicts.length){
@@ -3482,8 +3496,8 @@ export default function App() {
         }
         const cacheSaved=await cacheCloudSnapshot(committed,next);
         if(!scopeMatches(cloudBaseRef.current,base))return false;
-        if(cacheSaved&&sameState(next,updated))await clearSnapshotRecovery(base.profileId,base.storeId);
-        else if(!sameState(next,updated))await saveSnapshotRecovery({scope:{profileId:base.profileId,storeId:base.storeId},base:updated,local:next,version,conflicts:[]});
+        if(cacheSaved&&sameState(next,committedState))await clearSnapshotRecovery(base.profileId,base.storeId);
+        else if(!sameState(next,committedState))await saveSnapshotRecovery({scope:{profileId:base.profileId,storeId:base.storeId},base:committedState,local:next,version,conflicts:[]});
         if(snapshotReviewRef.current)reportSyncProblem("The invoice updated. Other saved edits need review.","SNAPSHOT_CONFLICT");
         else if(cacheSaved)setCloudStatus("online");
       }catch(error){
@@ -3510,7 +3524,7 @@ export default function App() {
     }
     const balanceIssue=cancellationBalanceIssue(dbRef.current,sale);
     if(balanceIssue){showToast(balanceIssue,"amber");return;}
-    try{restoreCancelledSaleStock(structuredClone(dbRef.current),sale,todayStr());}
+    try{restoreCancelledSaleStock(structuredClone(dbRef.current),sale,todayStr(),Boolean(cloudProfile?.store_id));}
     catch(error){showToast(error instanceof Error?error.message:"Cannot safely restore stock.","red");return;}
     setCancelTarget(sale);
     setCancelReason("Customer returned item");
@@ -3536,7 +3550,7 @@ export default function App() {
     }
     if(sale.amountPaid>0&&!refundConfirmed)return;
     const date=todayStr();
-    try{restoreCancelledSaleStock(updated,sale,date);}
+    try{restoreCancelledSaleStock(updated,sale,date,Boolean(cloudProfile?.store_id));}
     catch(error){showToast(error instanceof Error?error.message:"Cannot safely restore stock.","red");return;}
 
     const customer=updated.customers.find(c=>c.id===sale.customerId);

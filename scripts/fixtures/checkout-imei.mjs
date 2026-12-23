@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {readFile} from "node:fs/promises";
 
 const testPhoto = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZoAAAAASUVORK5CYII=";
 const phone = {id:"qa-imei-phone",name:"QA Nokia Classic",brand:"QA Nokia",category:"New Mobile",sku:"QA-IMEI-PHONE",
@@ -33,7 +34,7 @@ export function checkoutImeiFixture(state, role, shop, { optional = false } = {}
       if(pathname.startsWith("/functions/v1/ai")&&pathname!=="/functions/v1/ai-search-match")aiRequests.push(pathname);
       if(pathname==="/rest/v1/rpc/load_scoped_store_state")return json({state:latest,version,storeId:shop});
       if(pathname==="/rest/v1/store_state")return json([{state:latest,version,store_id:shop}]);
-      if(pathname==="/rest/v1/rpc/commit_invoice_correction"){
+      if(pathname==="/rest/v1/rpc/commit_invoice_correction_result"){
         const body=request.postDataJSON();
         assert.equal(role,"manager");
         assert.equal(body.p_action,"cancel");
@@ -46,9 +47,12 @@ export function checkoutImeiFixture(state, role, shop, { optional = false } = {}
         const returned=body.p_state.products.find(p=>p.id===phone.id);
         assert.equal(returned.stock,1);
         if(!optional)assert.equal(returned.units.find(u=>u.imei1===imei).status,"In Stock");
-        assert.equal(body.p_state.stockBatches.filter(lot=>lot.productId===phone.id&&lot.remainingQty>0).reduce((amount,lot)=>amount+lot.remainingQty*lot.purchasePrice,0),900);
-        latest=body.p_state;cancelled=true;
-        return json(++version);
+        assert.equal(body.p_state.stockBatches.filter(lot=>lot.productId===phone.id&&lot.remainingQty>0).length,0);
+        latest={...body.p_state,stockBatches:[...body.p_state.stockBatches.filter(lot=>lot.productId!==phone.id),
+          {id:"qa-canonical-returned-lot",productId:phone.id,qty:1,remainingQty:1,purchasePrice:900,date:invoice.cancelRefund.date,
+            createdAt:new Date().toISOString(),source:"sale_cancel",ref:receipt}]};
+        cancelled=true;
+        return json({version:++version,state:latest});
       }
       if(pathname==="/rest/v1/rpc/record_stock_damage"){
         const body=request.postDataJSON();
@@ -232,16 +236,37 @@ export async function exerciseCounterMaintenance(page,fixture,checkDialog,checkP
   await cancel.getByRole("checkbox",{name:/I have refunded/}).check();
   await submit.click();
   await cancel.waitFor({state:"detached"});
+  await page.getByRole("button",{name:/^WhatsApp Bill( Preview)?$/}).first().click();
+  const preview=page.locator(".whatsapp-preview-card");
+  await preview.getByText(/Refund recorded:.*1,450/).waitFor();
+  assert.doesNotMatch(await preview.innerText(),/Paid in Full|warranty claims/i);
   await page.getByRole("button",{name:"Close invoice",exact:true}).click();
   await bills.getByRole("button",{name:/QA-IMEI-0001.*Cancelled/}).waitFor();
   await bills.getByRole("button",{name:"Close bills",exact:true}).click();
 
-  await page.getByRole("button",{name:"Open global tool search"}).click();
+  const searchTools=page.getByRole("button",{name:"Open global tool search"});
+  await searchTools.click();
+  await page.getByRole("textbox",{name:"Find a tool"}).fill("saleshistory");
+  await page.locator('[data-command-key="saleshistory"]').click();
+  await page.getByPlaceholder(/Search invoice #/).fill(receipt);
+  await page.locator("#page").getByText("Cancelled",{exact:true}).first().waitFor({state:"attached"});
+  const download=page.waitForEvent("download");
+  await page.getByRole("button",{name:"Export CSV"}).click();
+  assert.match(await readFile(await (await download).path(),"utf8"),/QA-IMEI-0001,[^\n]*,0,0,0,0,0,Cancelled/);
+
+  await searchTools.click();
   await page.getByRole("textbox",{name:"Find a tool"}).fill("Damaged Stock");
   await page.locator('[data-command-key="damagedStock"]').click();
   await page.getByRole("heading",{name:"Damaged Stock",exact:true}).waitFor();
-  await page.getByLabel("Find product", {exact:true}).fill("qa edge guard");
-  await page.getByRole("button",{name:/QA Edge Guard/}).click();
+  const damageSearch=page.getByLabel("Find product",{exact:true});
+  await damageSearch.fill("no-matching-product-qa");
+  await page.getByText("No matching sellable stock.",{exact:true}).waitFor();
+  await damageSearch.fill("qA gLaSs");
+  const matchingStock=page.getByLabel("Matching stock",{exact:true});
+  await matchingStock.getByRole("button",{name:/QA Edge Guard/}).waitFor();
+  assert.equal(await matchingStock.getByRole("button",{name:/QA Nokia Classic/}).count(),0);
+  await damageSearch.fill("QA NOKIA CLASSIC");
+  await matchingStock.getByRole("button",{name:/QA Edge Guard/}).click();
   if(checkPage)await checkPage();
   await page.getByRole("button",{name:"Mark as damaged",exact:true}).click();
   await page.getByText(/QA Edge Guard · 1 removed · .* loss recorded/).waitFor();

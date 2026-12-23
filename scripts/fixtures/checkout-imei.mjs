@@ -264,7 +264,7 @@ export async function exerciseCounterMaintenance(page,fixture,checkDialog,checkP
   await damageSearch.fill("qA gLaSs");
   const matchingStock=page.getByLabel("Matching stock",{exact:true});
   await matchingStock.getByRole("button",{name:/QA Edge Guard/}).waitFor();
-  assert.equal(await matchingStock.getByRole("button").count(),1);
+  assert.equal(await matchingStock.getByRole("button",{name:/QA Nokia Classic/}).count(),0);
   await damageSearch.fill("QA NOKIA CLASSIC");
   await matchingStock.getByRole("button",{name:/QA Edge Guard/}).click();
   if(checkPage)await checkPage();

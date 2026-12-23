@@ -73,5 +73,7 @@ describe("catalog product search", () => {
     expect(searchCatalogProducts([a55],"Samsung Reno 12")).toEqual([]);
     expect(searchCatalogProducts([a55],"ab 0043")).toEqual([]);
     expect(searchCatalogProducts([{name:"Samsung A5 5G"}],"a55")).toEqual([]);
+    expect(searchCatalogProducts([{name:"Samsung A550",sku:"SKU-A550"}],"A55")).toEqual([]);
+    expect(searchCatalogProducts([{name:"Samsung A550",sku:"SKU-A550"}],"A 550")).toHaveLength(1);
   });
 });

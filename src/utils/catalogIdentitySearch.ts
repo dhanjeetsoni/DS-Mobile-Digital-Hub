@@ -18,6 +18,13 @@ export function catalogProductModels(product: Pick<CatalogRecord, "compatibleMod
 
 const normalizeCode = (code: unknown) => normalizeCatalogSearch(code).replace(/[\s-]/g, "");
 
+function includesCode(identifier: string, code: string): boolean {
+  // A model-like fragment can match a SKU, but A55 is not the full digit
+  // group in SKU-A550. Numeric-only lookups can still find partial IMEIs.
+  if (!/[a-z].*\d$/.test(code)) return identifier.includes(code);
+  return identifier.split(code).slice(1).some(suffix => !/^\d/.test(suffix));
+}
+
 export function searchCatalogProducts<T extends CatalogRecord>(
   products: readonly T[], query: string, includeImei = true,
 ): T[] {
@@ -50,7 +57,7 @@ export function searchCatalogProducts<T extends CatalogRecord>(
       // models cannot be combined into a fictitious model match.
       score = Math.max(score, q === normalizeCatalogSearch(model) ? 200_000 : scoreText(base + " " + model));
     }
-    if (code && identifiers.some(identifier => identifier.includes(code))) score = Math.max(score, 105_000);
+    if (code && identifiers.some(identifier => includesCode(identifier,code))) score = Math.max(score, 105_000);
     if (score) matches.push({product, score});
   }
   return matches.sort((a, b) => b.score - a.score).map(match => match.product);

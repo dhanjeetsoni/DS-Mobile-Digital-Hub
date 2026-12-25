@@ -292,7 +292,7 @@ try{
   console.log("PASS fractional wire inward, FIFO sale, exchange, paise rounding and repeat safety.");
   const journalMigration=await readFile(new URL("../supabase/migrations/20261127085748_return_exchange_journal_postings.sql",import.meta.url),"utf8");
   await db.exec(journalMigration.slice(journalMigration.indexOf("CREATE OR REPLACE FUNCTION ds_accounting.reconcile_trade_adjustment(")));
-  await migration("20261225040000_reconcile_metered_refund_paise.sql");
+  await migration("20261225093414_reconcile_metered_refund_paise.sql");
   await sql("insert into ds_accounting.pos_events(store_id,source_kind,source_id,event_kind) values($1,'pos',$2,'posting')",[store,wireSale]);
   const posted = (kind,reference) => scalar("select ds_accounting.reconcile_trade_adjustment($1,$2,$3,$4) result",[store,kind,reference,owner]);
   assert.equal((await posted("exchange",exchanged)).status,"posted");

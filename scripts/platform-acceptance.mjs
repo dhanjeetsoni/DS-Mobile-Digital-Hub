@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import {
  stockProbe,stockServerId,lastProduct,catalogProductId,catalogRows,scopedCatalog,sampleProductsCount,addLateCatalogItem,
  enterDemoStock,enterManualStock,manualStockCases,verifyDemoStockRequest,verifyStockPhotos,newStockName,stockPhotoOcrFixture,
- glassStockFixture,checkGlassPresets,checkPosGaugeSearch,checkInventoryGaugeSearch,
+ glassStockFixture,checkGlassPresets,checkPosGaugeSearch,checkInventoryGaugeSearch,checkGlobalGaugeSearch,
 } from "./fixtures/catalog-stress.mjs";
 import {createHash} from "node:crypto";
 const host="https://dsmdh-ci.invalid",shop="11111111-1111-4111-8111-111111111111";
@@ -793,6 +793,8 @@ try{
      console.log("PASS actual platform service cart "+platform+"/"+role);
      await checkPosGaugeSearch(p);
      results.push({platform,role,feature:"POS decimal gauge and typo search",status:"functional"});
+     await checkGlobalGaugeSearch(p);
+     results.push({platform,role,feature:"global search counts matching decimal gauge products",status:"functional"});
      if(!mobile||shell==="mobile"){
       assert.equal(sampleProductsCount,1000);
       const lateLine=await addLateCatalogItem(p);

@@ -63,12 +63,22 @@ export async function checkInventoryGaugeSearch(page){
  const category=page.getByLabel("Inventory category",{exact:true});
  await category.selectOption("Chargers & Cables");
  await search.fill(".75 cable");
- await page.getByText(gaugeName,{exact:true}).waitFor();
+ await page.getByText(gaugeName,{exact:true}).filter({visible:true}).first().waitFor();
  await page.getByText(/Matches outside your filters/).waitFor();
- assert.equal(await page.getByText(wrongGaugeName,{exact:true}).count(),0);
+ assert.equal(await page.getByText(wrongGaugeName,{exact:true}).filter({visible:true}).count(),0);
  await search.fill("");
  assert.equal(await category.inputValue(),"Chargers & Cables");
  await category.selectOption("");
+}
+
+export async function checkGlobalGaugeSearch(page){
+ await page.getByRole("button",{name:"Open global tool search"}).click();
+ await page.getByRole("textbox",{name:"Find a tool"}).fill("0.75 taar");
+ const results=page.locator('[data-record-kind="product"]');
+ await results.filter({hasText:gaugeName}).waitFor();
+ assert.equal(await results.filter({hasText:wrongGaugeName}).count(),0);
+ await page.locator(".retail-command-hint").filter({hasText:/^1 result\b/}).waitFor();
+ await page.getByRole("button",{name:"Close global search",exact:true}).click();
 }
 async function stockPhoto(page, side) {
  const photo=await page.evaluate(side=>{

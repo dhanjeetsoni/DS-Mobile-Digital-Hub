@@ -15,7 +15,7 @@ import { uploadProductPhotoOrFallback, isStorageUrl } from "../services/photoSto
 import { useCompatibleModelsDisplay } from "../hooks/useCompatibleModelsDisplay";
 import { useAnimatedClose } from "../hooks/useAnimatedClose";
 import { isCloudConfigured } from "../services/supabaseClient";
-import { queueOfflineOperation, upsertProductCatalog } from "../services/repository";
+import { saveNewCatalogProduct } from "../services/repository";
 import { enhanceProductPhoto } from "../services/photoEnhance";
 import { StockPhotoMode, StockPhotoWarning } from "./StockPhotoOptions";
 import { generateProductPhoto } from "../services/phase6";
@@ -29,8 +29,9 @@ interface AddProductModalProps {
   onClose: () => void;
   db: Database;
   storeId?: string;
+  profileId?: string;
   onStockInward?: (product: Product) => void;
-  onCreated: (product: Product) => void;
+  onCreated: (product: Product, openingBatch?: StockBatch) => boolean;
   toast: (msg: string, type?: "green" | "red" | "amber") => void;
   /** Phase 17.3 (DS Mobile staff fixed 5-screen set, §3 item 2): true when
    * this modal is opened by a staff identity. Hides the Purchase
@@ -87,6 +88,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   onClose,
   db,
   storeId,
+  profileId,
   onCreated,
   toast,
   hideCostFields = false,
@@ -95,6 +97,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   onStockInward,
 }) => {
   const submitFlight=useRef(false);
+  const [saving,setSaving]=useState(false);
   const { closing, runClosing } = useAnimatedClose(onClose);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef2 = useRef<HTMLInputElement | null>(null);
@@ -772,70 +775,45 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       createdAt: new Date().toISOString(),
     };
 
+    const addAnother = (e.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "next-model";
     submitFlight.current=true;
-    if (metered && isCloudConfigured && storeId) {
-      try {
-        if (navigator.onLine) await upsertProductCatalog(storeId, product);
-        else await queueOfflineOperation("product", "products", {product}, crypto.randomUUID());
-      } catch (error) {
-        const message=error instanceof Error ? error.message : (error as {message?:string})?.message;
-        if (!/fetch|timeout|network|offline|abort/i.test(message||"")) {
-          toast(message||"Could not register stock by metre.", "red");
-          submitFlight.current=false;
-          return;
-        }
-        try {
-          await queueOfflineOperation("product", "products", {product}, crypto.randomUUID());
-        } catch {
-          toast("Could not save the wire on this device. Retry before billing it.", "red");
-          submitFlight.current=false;
-          return;
-        }
+    setSaving(true);
+    try {
+      if (isCloudConfigured && storeId) {
+        if (!profileId) throw Error("Wait for the shop account to load.");
+        await saveNewCatalogProduct(product,{profileId,storeId});
       }
+    } catch (error) {
+      toast(error instanceof Error ? error.message : "Could not safely save this product.", "red");
+      submitFlight.current=false;
+      return;
+    } finally {
+      setSaving(false);
     }
-    db.products.push(product);
-
-    // Phase 1 (continued) — write the full catalog relationally too, not
-    // just to the local blob. Best-effort/non-blocking: the product is
-    // already saved locally above regardless of what happens here, and a
-    // failure falls back to the same offline-queue safety net every other
-    // cloud write already uses.
-    if (!metered && isCloudConfigured && storeId) {
-      const idempotencyKey = crypto.randomUUID();
-      upsertProductCatalog(storeId, product).catch(async (err) => {
-        console.warn("Product catalog cloud write failed; queueing for retry", err);
-        try {
-          await queueOfflineOperation("product", "products", { product }, idempotencyKey);
-        } catch {
-          // Local save already succeeded above; this is a best-effort mirror.
-        }
-      });
-    }
-
     // A brand-new product's starting stock must also exist as a FIFO batch,
     // or getAvailableStock (which sums stockBatches, not product.stock) sees
     // zero and blocks the very first sale with "Insufficient stock /
     // inventory mismatch" even though the product card shows stock fine.
-    if (stock > 0) {
-      const openingBatch: StockBatch = {
-        id: uid("batch"),
-        productId: product.id,
-        qty: stock,
-        remainingQty: stock,
-        purchasePrice: purchasePrice || 0,
-        date: todayStr(),
-        supplier: supplier.trim(),
-        source: "opening-stock",
-        ref: product.id,
-        createdAt: new Date().toISOString(),
-      };
-      if (!db.stockBatches) db.stockBatches = [];
-      db.stockBatches.push(openingBatch);
+    const openingBatch: StockBatch | undefined = stock > 0 ? {
+      id: uid("batch"),
+      productId: product.id,
+      qty: stock,
+      remainingQty: stock,
+      purchasePrice: purchasePrice || 0,
+      date: todayStr(),
+      supplier: supplier.trim(),
+      source: "opening-stock",
+      ref: product.id,
+      createdAt: new Date().toISOString(),
+    } : undefined;
+    if (!onCreated(product,openingBatch)) {
+      toast("Shop account changed. Reopen it to check the saved stock.","red");
+      submitFlight.current=false;
+      return;
     }
 
-    onCreated(product);
     toast(`${product.name} added — ${compatibleModels.length || 0} model(s) linked, stock ${stock}`, "green");
-    if (!hideCostFields && (e.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "next-model") {
+    if (!hideCostFields && addAnother) {
       resetForm();
       setBrand(brand);setCategory(category);setCategoryTouched(true);
       setPurchasePrice(purchasePrice);setConfidentialPrice(confidentialPrice);
@@ -1579,10 +1557,10 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
             <StockPhotoWarning front={!!photo && !photoIsAiGenerated} back={!!photo2} />
             <div className="modal-actions" style={{ marginTop: "16px" }}>
               <button type="button" className="btn" onClick={() => runClosing(() => { resetForm(); onClose(); })}>Cancel</button>
-              <button type="submit" className="btn primary" disabled={closing || photoLoading || isScanning || !!matchingBarcode}>
+              <button type="submit" className="btn primary" disabled={saving || closing || photoLoading || isScanning || !!matchingBarcode}>
                 <CheckCircle2 size={16} /> Save Product to Catalog
               </button>
-              {!hideCostFields&&<button type="submit" value="next-model" className="btn" disabled={closing || photoLoading || isScanning || !!matchingBarcode}>Save &amp; add next model</button>}
+              {!hideCostFields&&<button type="submit" value="next-model" className="btn" disabled={saving || closing || photoLoading || isScanning || !!matchingBarcode}>Save &amp; add next model</button>}
             </div>
           </form>
         </div>

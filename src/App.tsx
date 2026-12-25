@@ -14,6 +14,7 @@ import React, { useState, useEffect, useLayoutEffect, useRef, useMemo } from "re
 import {
   Database,
   Product,
+  StockBatch,
   CartItem,
   Sale,
   ReturnRecord,
@@ -152,7 +153,7 @@ import {readScopedSnapshot,writeScopedSnapshot} from "./services/scopedSnapshotC
 import { syncOutOfStockTimestamps } from "./utils/outOfStockTracker";
 import { sqliteList } from "./services/localSqlite";
 import { mergeStoreState, sameState } from "./services/syncMerge";
-import {scopedQueueRows, pendingScopedQueueRows, hasSnapshotReview, scopeMatches, chooseSnapshotRecovery} from "./services/scopedRecovery";
+import {scopedQueueRows, pendingScopedQueueRows, hasSnapshotReview, hasPendingInventoryTransaction, scopeMatches, chooseSnapshotRecovery} from "./services/scopedRecovery";
 import { saveSnapshotRecovery, readSnapshotRecovery, clearSnapshotRecovery, archiveSnapshotRecovery, persistBulkStock } from "./services/repository";
 import {EncryptedBackupPanel} from "./components/EncryptedBackupPanel";
 import {CounterBillStatus,type DeviceSyncResult} from "./components/CounterBillStatus";
@@ -1614,10 +1615,10 @@ export default function App() {
         // Durable local recovery precedes every cloud attempt.
         await saveSnapshotRecovery({scope:{profileId:base.profileId,storeId:base.storeId},base:base.state,local,version:base.version,conflicts:[]});
         if(!navigator.onLine||offlineBootstrapRef.current)return;
-        // The sale RPC must post before another device sees its snapshot
-        // stock and revenue. A rejected replay remains in Bills & Sync.
+        // Other devices can only see stock and ledger edits after their
+        // inventory transactions have posted successfully.
         const queued = scopedQueueRows(await sqliteList(), base);
-        if (!active || cloudBaseRef.current !== base || queued.some(row=>row.operation==="sale")) return;
+        if (!active || cloudBaseRef.current !== base || hasPendingInventoryTransaction(queued)) return;
         let version:number;
         try{version=await saveCloudState(local,base.version,base);}
         catch(error:any){
@@ -2189,6 +2190,38 @@ export default function App() {
     }
   };
 
+  const ownsCurrentStockState = () => {
+    if (cloudProfile?.store_id) {
+      return scopeMatches(cloudBaseRef.current,{profileId:cloudProfile.id,storeId:cloudProfile.store_id});
+    }
+    return !cloudBaseRef.current && !localStorage.getItem("dsmdh_cloud_identity_seen");
+  };
+
+  const saveCreatedProduct = (product: Product, openingBatch?: StockBatch): boolean => {
+    if (!ownsCurrentStockState()) return false;
+    const latest = dbRef.current;
+    if (latest.products.some(item => item.id === product.id)) return true;
+    saveState({
+      ...latest,
+      products:[...latest.products,product],
+      stockBatches:openingBatch ? [...(latest.stockBatches || []),openingBatch] : latest.stockBatches,
+    });
+    return true;
+  };
+
+  const saveStockAdjustmentState = async (before:Database, updated:Database) => {
+    if (!ownsCurrentStockState()) throw Error("Shop account changed. Check stock on the original account.");
+    const merged = mergeStoreState(before,updated,dbRef.current);
+    if (merged.conflicts.length) {
+      const base = cloudBaseRef.current;
+      if (base) {
+        await archiveSnapshotRecovery({scope:{profileId:base.profileId,storeId:base.storeId},base:before,local:updated,version:base.version,conflicts:merged.conflicts});
+      }
+      throw Error("Stock changed during the adjustment. Check the latest stock and recovery records before retrying.");
+    }
+    saveState(merged.state);
+  };
+
   const recordDamage=async(input:StockDamageInput):Promise<StockDamage>=>{
     if(!ownerMode||cloudProfile?.role==="staff")throw Error("Owner access required.");
     if(!cloudProfile?.store_id){
@@ -2728,6 +2761,10 @@ export default function App() {
 
     savingCloudRef.current = true;
     try {
+      const queued = scopedQueueRows(await sqliteList(), scope);
+      if (cloudBaseRef.current !== scope || hasPendingInventoryTransaction(queued)) {
+        throw Error("Sync pending stock changes before linking this IMEI, or leave the IMEI field blank.");
+      }
       let version: number;
       try {
         version = await saveCloudState(planned.updated, scope.version, scope);
@@ -5540,7 +5577,8 @@ export default function App() {
             initialProductId={stockAdjustmentProductId}
             onOpenDamage={productId=>{setDamageProductId(productId);setCurrentPage("damagedStock");}}
             storeId={cloudProfile?.store_id}
-            onUpdate={() => saveState({ ...db })}
+            profileId={cloudProfile?.id}
+            onUpdate={updated=>saveStockAdjustmentState(db,updated)}
             toast={showToast}
           />
         );
@@ -6926,7 +6964,8 @@ export default function App() {
           onClose={() => setIsAddProductOpen(false)}
           db={db}
           storeId={cloudProfile?.store_id}
-          onCreated={() => saveState({ ...db })}
+          profileId={cloudProfile?.id}
+          onCreated={saveCreatedProduct}
           toast={showToast}
           hideCostFields={isStaffIdentity}
           onStockInward={openBarcodeInward}
@@ -6944,7 +6983,8 @@ export default function App() {
           onOpenBulkGlass={() => requireOwner(() => { setIsQuickStockAddOpen(false); setIsBulkGlassOpen(true); })}
           db={db}
           storeId={cloudProfile?.store_id}
-          onCreated={() => saveState({ ...db })}
+          profileId={cloudProfile?.id}
+          onCreated={saveCreatedProduct}
           onSaveTemplates={templates=>saveState({...dbRef.current,settings:{...dbRef.current.settings,glassStockTemplates:templates}})}
           toast={showToast}
         />

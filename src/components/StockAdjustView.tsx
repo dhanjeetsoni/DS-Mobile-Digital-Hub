@@ -4,7 +4,8 @@ import {round2} from "../utils/indianCurrency";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Wrench, Plus, CheckCircle2, AlertTriangle, ArrowUpDown, History, Stethoscope } from "lucide-react";
 import { Database, Product } from "../types";
-import { todayStr, nowTimeStr, uid, addStockBatch, consumeFIFO, findStockMismatches, StockMismatch } from "../utils/fifoEngine";
+import { findStockMismatches, StockMismatch } from "../utils/fifoEngine";
+import {prepareStockAdjustment} from "../utils/stockAdjustment";
 import { supabase, isCloudConfigured } from "../services/supabaseClient";
 import { resolveMeterProductId, queueOfflineOperation } from "../services/repository";
 
@@ -17,7 +18,8 @@ interface StockAdjustViewProps {
   catalogProducts?: Product[];
   initialProductId?: string;
   storeId?: string;
-  onUpdate: () => void;
+  profileId?: string;
+  onUpdate: (updated: Database) => Promise<void>;
   onOpenDamage: (productId: string) => void;
   toast: (msg: string, type?: "green" | "red" | "amber") => void;
 }
@@ -34,6 +36,7 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
   catalogProducts,
   initialProductId = "",
   storeId,
+  profileId,
   onUpdate,
   onOpenDamage,
   toast,
@@ -68,6 +71,7 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
   };
 
   const [isSavingAdjustment, setIsSavingAdjustment] = useState(false);
+  const adjustmentInFlight = useRef(false);
   // Step 4.1 — Stock Health Check: separate "saving" flag so a mismatch fix
   // (below) never fights the manual adjustment form's own busy state.
   const [fixingProductId, setFixingProductId] = useState<string | null>(null);
@@ -75,16 +79,7 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
 
   const mismatches = useMemo(() => findStockMismatches(db), [db]);
 
-  // Shared core: commits a stock correction (server RPC + local FIFO batch
-  // mirror + audit-log entry) for `product`, moving it to `newStock`. Used by
-  // both the manual adjustment form below and the one-click Stock Health
-  // Check fix, so a mismatch reconciliation is recorded exactly the same way
-  // (and shows up in the same audit log) as any other adjustment.
-  const applyAdjustment = async (product: Product, newStock: number, reason: string, notes: string,previousStock:number) => {
-    const delta = round2(newStock - previousStock);
-    if (delta === 0) return;
-
-    const idempotencyKey = crypto.randomUUID();
+  const postAdjustment = async (product: Product, previousStock: number, delta: number, reason: string, idempotencyKey: string) => {
     if (isCloudConfigured && storeId) {
       try {
         // BUG FIX (2026-09-04): locally-created products only ever carry a
@@ -126,8 +121,7 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
       } catch (err: any) {
         const msg = String(err?.message || err || "");
         if (isBusinessRejection(msg)) {
-          toast(msg || "Adjustment rejected by server.", "red");
-          throw err;
+          throw new Error(msg || "Adjustment rejected by server.");
         }
         try {
           await queueOfflineOperation(
@@ -152,48 +146,15 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
                 minStock: product.minStock ?? 0,
               },
             },
-            idempotencyKey
+            idempotencyKey,
+            profileId ? {profileId,storeId} : undefined,
           );
         } catch {
-          toast("Adjustment safely save nahi ho paya. Dobara try karein.", "red");
-          throw err;
+          throw new Error("Could not safely save the adjustment. Try again.");
         }
       }
     }
 
-    // Local FIFO remains a separate cache. Apply only the recorded delta;
-    // never convert a stale local batch balance into authoritative stock.
-    product.stock = Math.max(0,product.stock+delta);
-    if (delta > 0) {
-      addStockBatch(db, product.id, delta, product.purchasePrice || 0, todayStr(), {
-        source: "adjustment",
-        ref: reason,
-      });
-    } else if (delta < 0) {
-      try {
-        consumeFIFO(db, product.id, Math.abs(delta));
-      } catch (error) {
-        console.error("Stock adjustment FIFO consumption failed", error);
-        // Batches already didn't cover the reduction — nothing more to
-        // consume, but the product.stock correction above still applies.
-      }
-    }
-
-    const adjustmentEntry = {
-      id: uid("adj"),
-      productId: product.id, stockUnit:product.stockUnit,
-      productName: product.name,
-      previousStock,
-      newStock,
-      delta,
-      reason,
-      notes,
-      date: todayStr(),
-      time: nowTimeStr(),
-      createdAt: new Date().toISOString(),
-    };
-    if (!db.stockAdjustments) db.stockAdjustments = [];
-    db.stockAdjustments.push(adjustmentEntry);
   };
 
   const repairLocalCount=(product:Product,batchStock:number)=>{
@@ -212,11 +173,13 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
     if (!product) return;
     setFixingProductId(m.productId);
     try {
-      if(!repairLocalCount(product,m.batchStock))return;
-      onUpdate();
+      const updated = structuredClone(db);
+      const copy = updated.products.find(p => p.id === m.productId)!;
+      if(!repairLocalCount(copy,m.batchStock))return;
+      await onUpdate(updated);
       toast(`${product.name}: stock synced ${m.systemStock} ➔ ${m.batchStock}`, "green");
-    } catch {
-      // applyAdjustment already toasted the reason.
+    } catch (error) {
+      toast(error instanceof Error ? error.message : "Could not reconcile stock.", "red");
     } finally {
       setFixingProductId(null);
     }
@@ -227,17 +190,16 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
     setIsFixingAll(true);
     let fixed = 0;
     try {
-      for (const m of mismatches) {
-        const product = db.products.find((p) => p.id === m.productId);
-        if (!product) continue;
-        try {
-          if(repairLocalCount(product,m.batchStock))fixed++;
-        } catch {
-          // Keep going — one rejected product shouldn't stop the rest.
-        }
+      const updated = structuredClone(db);
+      const productsById = new Map<string,Product>(updated.products.map(product => [product.id, product]));
+      for (const mismatch of mismatches) {
+        const product = productsById.get(mismatch.productId);
+        if (product && repairLocalCount(product, mismatch.batchStock)) fixed++;
       }
-      onUpdate();
+      if (fixed) await onUpdate(updated);
       toast(`Stock Health Check: ${fixed} of ${mismatches.length} product(s) synced`, fixed === mismatches.length ? "green" : "amber");
+    } catch (error) {
+      toast(error instanceof Error ? error.message : "Could not reconcile stock.", "red");
     } finally {
       setIsFixingAll(false);
     }
@@ -245,6 +207,7 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
 
   const handleApplyAdjustment = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (adjustmentInFlight.current || isFixingAll || fixingProductId) return;
     if (!selectedProduct) {
       toast("Adjust karne ke liye product chunein", "red");
       return;
@@ -256,21 +219,29 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
     const newStock = calculateNewStock();
     const delta = round2(newStock - previousStock);
 
+    if (adjustType === "SUBTRACT" && quantityInput > previousStock) {
+      toast("The adjustment exceeds available stock.", "red");
+      return;
+    }
     if (delta === 0) {
       toast("Stock quantity mein koi badlaav nahi hai", "amber");
       return;
     }
 
+    adjustmentInFlight.current = true;
     setIsSavingAdjustment(true);
     try {
-      await applyAdjustment(selectedProduct,newStock,reason,notes,previousStock);
-      onUpdate();
+      const operationId = crypto.randomUUID();
+      const updated = prepareStockAdjustment(db,selectedProduct.id,previousStock,newStock,reason,notes,operationId);
+      await postAdjustment(selectedProduct,previousStock,delta,reason,operationId);
+      await onUpdate(updated);
       toast(`Stock for ${selectedProduct.name} updated: ${previousStock} ➔ ${newStock}`, "green");
       setQuantityInput(0);setExpectedAtSelection(null);setSelectedProductId("");
       setNotes("");
-    } catch {
-      // applyAdjustment already toasted the reason.
+    } catch (error) {
+      toast(error instanceof Error ? error.message : "Could not adjust stock.", "red");
     } finally {
+      adjustmentInFlight.current = false;
       setIsSavingAdjustment(false);
     }
   };

@@ -1,11 +1,12 @@
 import {syncBillPhotos} from "./saleBillPhotos";
-import {checkoutAcknowledgement,requireReceiptReference} from "../utils/saleConfirmation";
+import {checkoutAcknowledgement,checkoutNeedsReplay,requireReceiptReference} from "../utils/saleConfirmation";
 import { supabase, getCurrentProfile } from "./supabaseClient";
 import type { Database,Product,Sale,SaleItem } from "../types";
 import {collectCatalogRows,stockMapFromRows} from "../utils/liveCatalogPagination";
 import {verifyCheckpoint} from "../utils/encryptedBackup";
 import { sqliteEnqueue, sqliteList, sqliteRemove, sqliteReplace,sqliteTransaction } from "./localSqlite";
 import {sameState} from "./syncMerge";
+import {scopeMatches} from "./scopedRecovery";
 import {createSyncWake,emitSyncEvent,QUEUE_WAKE,QUEUE_CHANGED} from "./syncWake";
 
 const LOCAL_KEY = "dsmdh_cache_v4";
@@ -276,7 +277,7 @@ export function subscribeToLiveCatalog(storeId: string, onChange: (clientId: str
  * blob stays the app's fast read cache.
  */
 export async function upsertProductCatalog(storeId: string, product: any): Promise<string> {
-  const { data, error } = await supabase.rpc(product.stockUnit==="meter" ? "upsert_meter_product_catalog" : "upsert_product_catalog", {
+  const result = await supabase.rpc(product.stockUnit==="meter" ? "upsert_meter_product_catalog" : "upsert_product_catalog", {
     p_store_id: storeId,
     p_local_id: String(product.id),
     p_sku: product.sku ?? null,
@@ -334,8 +335,7 @@ export async function upsertProductCatalog(storeId: string, product: any): Promi
     // caller regardless of what's sent here (defense in depth).
     p_review_status: product.reviewStatus === "pending_review" ? "pending_review" : "live",
   });
-  if (error) throw error;
-  return data as string;
+  return checkoutAcknowledgement(result);
 }
 
 /**
@@ -476,10 +476,12 @@ export async function queueOfflineOperation(
   operation: SyncOperation | string,
   entity: string,
   payload: unknown,
-  operationId = crypto.randomUUID()
+  operationId: string = crypto.randomUUID(),
+  expectedScope?: {profileId: string; storeId: string},
 ) {
   const profile = typeof navigator!=="undefined"&&!navigator.onLine?null:await getCurrentProfile().catch(() => null);
   const scope = profile?.store_id ? { storeId: String(profile.store_id), profileId: String(profile.id) } : await readOfflineQueueScope();
+  if (expectedScope && !scopeMatches(scope, expectedScope)) throw Error("SYNC_ACCOUNT_CHANGED: open the original shop account.");
   if (profile?.store_id) rememberOfflineQueueScope(String(profile.id), String(profile.store_id));
   await sqliteEnqueue(operation, entity, { operationId, deviceId, payload, scope }, operationId);
 
@@ -506,6 +508,19 @@ export async function queueOfflineOperation(
   if (error) console.warn("Cloud sync queue unavailable; operation remains local", error);
   }finally{emitSyncEvent(QUEUE_WAKE);}
   return operationId;
+}
+
+export async function saveNewCatalogProduct(product: Product, scope: {profileId: string; storeId: string}) {
+  if (navigator.onLine) {
+    try {
+      await assertReplayScope({id:scope.profileId,store_id:scope.storeId});
+      await upsertProductCatalog(scope.storeId, product);
+      return;
+    } catch (error) {
+      if (!checkoutNeedsReplay(error)) throw error;
+    }
+  }
+  await queueOfflineOperation("product", "products", {product}, crypto.randomUUID(), scope);
 }
 
 type QueueScope={store_id:string;id:string};

@@ -209,6 +209,27 @@ try{
  assert.deepEqual(wireBill,{stock:3.85,total:50.03,qty:2.5,cost:25.03});
  await owner.getByRole("button",{name:"Close invoice",exact:true}).click();
  console.log("PASS owner wire setup, fractional checkout, invoice unit, FIFO cost and remaining length");
+ await owner.getByRole("textbox",{name:"Search tools"}).fill("stockadjust");
+ await owner.locator('[data-tool-key="stockadjust"]').click();
+ const productSelect=owner.getByLabel("Select Product to Adjust");
+ const wireOption=productSelect.getByRole("option",{name:/CI Copper Wire/});
+ await productSelect.selectOption(await wireOption.getAttribute("value"));
+ await owner.getByLabel("Adjustment Mode").selectOption("SUBTRACT");
+ await owner.getByLabel("Adjustment Quantity (m)").fill("4");
+ await owner.getByRole("button",{name:"Save Stock Adjustment",exact:true}).click();
+ await owner.getByText("The adjustment exceeds available stock.",{exact:true}).waitFor();
+ assert.equal(await productSelect.inputValue(),await wireOption.getAttribute("value"));
+ await owner.getByLabel("Adjustment Quantity (m)").fill("0.25");
+ await owner.getByRole("button",{name:"Save Stock Adjustment",exact:true}).click();
+ await owner.getByText("Stock for CI Copper Wire updated: 3.85 ➔ 3.6",{exact:true}).waitFor();
+ const adjustedWire=await owner.evaluate(()=>{
+   const db=JSON.parse(localStorage.getItem("dsmdh_cache_v4")||localStorage.getItem("dsmdh_db_v2"));
+   const product=db.products.find(p=>p.name==="CI Copper Wire");
+   return {stock:product.stock,remaining:db.stockBatches.filter(b=>b.productId===product.id).reduce((sum,b)=>sum+b.remainingQty,0),
+     adjustments:db.stockAdjustments.filter(a=>a.productId===product.id).map(a=>a.delta)};
+ });
+ assert.deepEqual(adjustedWire,{stock:3.6,remaining:3.6,adjustments:[-0.25]});
+ console.log("PASS stock adjustment rejects an overdraw and records fractional FIFO and history together");
  // Exercise the one-tap cybercafe entry as a distinct sale source, not a POS duplicate.
  await owner.getByRole("textbox",{name:"Search tools"}).fill("xeroxGrid");
  await owner.locator('[data-tool-key="xeroxGrid"]').click();

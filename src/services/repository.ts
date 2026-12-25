@@ -6,7 +6,6 @@ import {collectCatalogRows,stockMapFromRows} from "../utils/liveCatalogPaginatio
 import {verifyCheckpoint} from "../utils/encryptedBackup";
 import { sqliteEnqueue, sqliteList, sqliteRemove, sqliteReplace,sqliteTransaction } from "./localSqlite";
 import {sameState} from "./syncMerge";
-import {scopeMatches} from "./scopedRecovery";
 import {createSyncWake,emitSyncEvent,QUEUE_WAKE,QUEUE_CHANGED} from "./syncWake";
 
 const LOCAL_KEY = "dsmdh_cache_v4";
@@ -457,9 +456,12 @@ async function readOfflineQueueScope(): Promise<{ storeId: string; profileId: st
 // This operation is bound to the already verified caller's account before
 // awaiting disk I/O, rather than resolving a potentially changed login later.
 export async function enqueueScopedCheckout(scope:{profileId:string;storeId:string},operation:"sale"|"customer",payload:unknown,operationId:string){
+ await enqueueScopedOperation(scope,operation,operation==="sale"?"sales":"customers",payload,operationId);
+}
+async function enqueueScopedOperation(scope:{profileId:string;storeId:string},operation:string,entity:string,payload:unknown,operationId:string){
  const {profileId,storeId}=scope;
- if(!profileId||!storeId||!operationId)throw Error("Verified checkout account required.");
- await sqliteEnqueue(operation,operation==="sale"?"sales":"customers",{operationId,deviceId,payload,scope:{profileId,storeId}},operationId);
+ if(!profileId||!storeId||!operationId)throw Error("Verified shop account required.");
+ await sqliteEnqueue(operation,entity,{operationId,deviceId,payload,scope:{profileId,storeId}},operationId);
  emitSyncEvent(QUEUE_CHANGED);
  emitSyncEvent(QUEUE_WAKE);
 }
@@ -479,9 +481,12 @@ export async function queueOfflineOperation(
   operationId: string = crypto.randomUUID(),
   expectedScope?: {profileId: string; storeId: string},
 ) {
+  if (expectedScope) {
+    await enqueueScopedOperation(expectedScope,operation,entity,payload,operationId);
+    return operationId;
+  }
   const profile = typeof navigator!=="undefined"&&!navigator.onLine?null:await getCurrentProfile().catch(() => null);
   const scope = profile?.store_id ? { storeId: String(profile.store_id), profileId: String(profile.id) } : await readOfflineQueueScope();
-  if (expectedScope && !scopeMatches(scope, expectedScope)) throw Error("SYNC_ACCOUNT_CHANGED: open the original shop account.");
   if (profile?.store_id) rememberOfflineQueueScope(String(profile.id), String(profile.store_id));
   await sqliteEnqueue(operation, entity, { operationId, deviceId, payload, scope }, operationId);
 

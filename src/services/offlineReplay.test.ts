@@ -1,4 +1,5 @@
 import {describe,it,expect,vi,beforeEach,afterEach} from "vitest";
+import type {Product} from "../types";
 const m=vi.hoisted(()=>({from:vi.fn(),rpc:vi.fn(),session:vi.fn(),profile:vi.fn(),list:vi.fn(),remove:vi.fn(),enqueue:vi.fn()}));
 vi.mock("./supabaseClient",()=>({supabase:{from:m.from,rpc:m.rpc,auth:{getSession:m.session},functions:{invoke:vi.fn()}},getCurrentProfile:m.profile}));
 vi.mock("./localSqlite",()=>({sqliteEnqueue:m.enqueue,sqliteList:m.list,sqliteRemove:m.remove,sqliteReplace:vi.fn()}));
@@ -35,6 +36,21 @@ describe("offline replay conditional ownership",()=>{
   expect(m.profile).not.toHaveBeenCalled();
   m.enqueue.mockRejectedValueOnce(Error("disk full"));
   await expect(enqueueScopedCheckout(scope,"sale",row.payload,"sale-2")).rejects.toThrow("disk full");
+ });
+ it("durably queues a new metered product on a transport failure without querying a replacement account",async()=>{
+  vi.stubGlobal("navigator",{onLine:true});
+  const {saveNewCatalogProduct}=await import("./repository");
+  const scope={profileId:"owner",storeId:"shop"};
+  const product={id:"wire",name:"Counter wire",stock:2.5,stockUnit:"meter"} as Product;
+  m.rpc.mockResolvedValue({data:null,error:{message:"Failed to fetch"},status:0});
+  await saveNewCatalogProduct(product,scope);
+  expect(m.rpc).toHaveBeenCalledWith("upsert_meter_product_catalog",expect.objectContaining({p_store_id:"shop",p_stock_qty:2.5}));
+  expect(m.enqueue).toHaveBeenCalledWith("product","products",expect.objectContaining({scope,payload:{product}}),expect.any(String));
+  expect(m.profile).not.toHaveBeenCalled();
+  expect(m.from).not.toHaveBeenCalled();
+  m.rpc.mockResolvedValue({data:null,error:{message:"not authorized",code:"42501"},status:403});
+  await expect(saveNewCatalogProduct(product,scope)).rejects.toThrow("not authorized");
+  expect(m.enqueue).toHaveBeenCalledTimes(1);
  });
  it("sends identical split payment details on original submission and offline replay",async()=>{
   const {submitSale,flushOfflineQueue}=await import("./repository");

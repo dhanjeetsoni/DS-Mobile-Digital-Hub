@@ -64,6 +64,43 @@ describe("catalog product search", () => {
     expect(searchCatalogProducts([{name:"Samsung Galaxy S24"}],"smasu s24")).toEqual([{name:"Samsung Galaxy S24"}]);
   });
 
+  it("finds a 0.75 mm wire through decimal, unit, Hinglish and brand typing variations", () => {
+    const wire = {name:"WhiteLine 0.75MM Heavy Wire", brand:"WhiteLine", category:"Electronics"};
+    const gaugeVariants = [
+      {...wire, name:"2x0.75 sq mm Copper Cable"},
+      {...wire, name:"Heavy Wire .75 mm²"},
+      {...wire, name:"Heavy Wire 0,75 sq.mm"},
+      {...wire, name:"Heavy Wire 0.750 SQMM"},
+    ];
+    const otherSizes = [
+      {...wire, name:"WhiteLine 10.75MM Heavy Wire", sku:"WIRE-10.75MM"},
+      {...wire, name:"WhiteLine 0.075MM Heavy Wire", sku:"WIRE-0.075MM"},
+      {...wire, name:"WhiteLine 0.7501MM Heavy Wire", sku:"WIRE-0.7501MM"},
+      {...wire, name:"WhiteLine 0.50 and 1.75 wire"},
+    ];
+    const items = [...otherSizes, wire, ...gaugeVariants];
+    for (const query of ["0.75", ".75", "0,75", "0 75", "0.750", "0.75 taar", "\u0966.\u096d\u096b \u0924\u093e\u0930"]) {
+      expect(new Set(searchCatalogProducts(items, query)), query).toEqual(new Set([wire, ...gaugeVariants]));
+    }
+    expect(searchCatalogProducts(items, "0.75 mm")[0]).toBe(wire);
+    expect(searchCatalogProducts(items, "0.75 sq mm")).toContain(wire);
+    expect(searchCatalogProducts(items, "0.75 square mm")).toContain(wire);
+    expect(searchCatalogProducts([wire, ...otherSizes], "0.75 white lnie cabel")).toEqual([wire]);
+    expect(searchCatalogProducts(items, "0")).toContain(wire);
+    expect(searchCatalogProducts(items, "0.73")).toEqual([]);
+    expect(searchCatalogProducts([wire, ...gaugeVariants], "75")).toEqual([]);
+  });
+
+  it("ranks sizes stored in specifications or SKUs behind direct catalog text", () => {
+    const direct = {name:"0.75 mm copper wire"};
+    const inSpecs = {name:"Copper Cable", specifications:[{label:"Size",value:"0.75 mm²"}]};
+    const inSku = {name:"Copper Cable", sku:"WIRE-0.75MM"};
+    const wrongSku = {...inSku, sku:"WIRE-10.75MM"};
+    expect(searchCatalogProducts([wrongSku, inSpecs, inSku, direct], "0.75")).toEqual([direct, inSpecs, inSku]);
+    expect(searchCatalogProducts([inSpecs], "0.75 copper cable")).toEqual([inSpecs]);
+    expect(searchCatalogProducts([{name:"0.75 mm shim"}], "0.75 sqmm")).toEqual([]);
+  });
+
   it("matches model spacing and SKU separators while preserving variant digits", () => {
     const a55 = {name:"Tempered Glass", sku:"AB-0042", compatibleModels:["Samsung A-55", "Oppo Reno 12"]};
     const a550 = {...a55, sku:"AB-0043", compatibleModels:["Samsung A550"]};

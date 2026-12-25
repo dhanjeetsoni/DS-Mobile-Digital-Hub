@@ -6,6 +6,7 @@ import type { Database, Product } from "../types";
 import { todayStr } from "../utils/fifoEngine";
 import { GLASS_CATEGORY, GLASS_QUALITIES, glassPrice, importedGlassName, type GlassPrices } from "../utils/glassStock";
 import { inr } from "../utils/indianCurrency";
+import { searchCatalogProducts } from "../utils/catalogIdentitySearch";
 import { archiveOriginalBill, loadOriginalBill, removeDraftOriginalBill } from "../utils/purchaseBillArchive";
 import {
   BILL_PAYMENTS, blankLine, cropProductImage, emptyReview, invoiceLineMissingFields, isSafeProductPhoto,
@@ -58,10 +59,10 @@ function ExistingPicker({ products, line, onSelect }: {
 }) {
   const [query, setQuery] = useState("");
   const matches = useMemo(() => {
-    const terms = (query || line.name).trim().toLowerCase();
-    const found = products.filter(product => !product.isMobilePhone && product.reviewStatus !== "pending_review"
-      && !serializedCategory(product.category) && (product.id === line.existingId || terms
-        && [product.name, product.brand, product.sku, product.barcode].filter(Boolean).join(" ").toLowerCase().includes(terms))).slice(0, 10);
+    const terms = (query || line.name).trim();
+    const eligible = products.filter(product => !product.isMobilePhone && product.reviewStatus !== "pending_review"
+      && !serializedCategory(product.category));
+    const found = terms ? searchCatalogProducts(eligible, terms, false).slice(0, 10) : [];
     const current = products.find(product => product.id === line.existingId);
     if (current && !found.some(product => product.id === current.id)) found.unshift(current);
     return found;

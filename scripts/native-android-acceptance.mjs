@@ -5,7 +5,10 @@ import {chromium} from "playwright";
 import {execFileSync,spawn} from "node:child_process";
 import {mkdirSync,writeFileSync,readFileSync,rmSync} from "node:fs";
 import assert from "node:assert/strict";
-import {stockProbe,stockServerId,lastProduct,catalogProductId,catalogRows,scopedCatalog,sampleProductsCount,addLateCatalogItem,enterDemoStock,verifyDemoStockRequest,newStockName,stockPhotoOcrFixture,glassStockFixture,checkGlassPresets} from "./fixtures/catalog-stress.mjs";
+import {
+ stockProbe,stockServerId,lastProduct,catalogProductId,catalogRows,scopedCatalog,sampleProductsCount,addLateCatalogItem,
+ enterDemoStock,verifyDemoStockRequest,newStockName,stockPhotoOcrFixture,glassStockFixture,checkGlassPresets,checkPosGaugeSearch,
+} from "./fixtures/catalog-stress.mjs";
 const host="https://dsmdh-ci.invalid",shop="11111111-1111-4111-8111-111111111111";
 const ids={manager:"22222222-2222-4222-8222-222222222222",staff:"33333333-3333-4333-8333-333333333333"};
 const results=[];
@@ -220,6 +223,8 @@ for(const role of ["staff","manager"]){
      await p.getByRole("textbox",{name:"Find a tool"}).fill("sell");
      await p.locator('[data-command-key="sell"]').click();
      await p.locator('#page[data-current-page="sell"]').waitFor();
+     await checkPosGaugeSearch(p);
+     results.push({platform,role,feature:"native POS decimal gauge and typo search",status:"functional"});
      // Backend changes without delivering a WebSocket event. The state blob
      // intentionally stays at 10 throughout: it must never resurrect stock.
      const stockCard=p.locator(".seller-product").filter({hasText:stockProbe.name});

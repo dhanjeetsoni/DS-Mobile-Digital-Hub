@@ -16,6 +16,8 @@ const COLOR_SYNONYMS: Record<string, string[]> = {
   sunahara: ["gold", "golden"],
 };
 
+const HINDI_WIRE = "\u0924\u093e\u0930";
+
 // Phase 8: Mobile brand & accessory common phonetic misspellings & typo expansions
 const COMMON_TYPOS: Record<string, string[]> = {
   reelme: ["realme"], relme: ["realme"], realmi: ["realme"], rlme: ["realme"],
@@ -30,7 +32,10 @@ const COMMON_TYPOS: Record<string, string[]> = {
   techno: ["tecno"], tekno: ["tecno"],
   poco: ["poko"], poko: ["poco"],
   iqoo: ["ikoo", "icoo"], ikoo: ["iqoo"],
-  kabel: ["cable"], kebal: ["cable"],
+  kabel: ["cable", "wire"], kebal: ["cable", "wire"], cabel: ["cable", "wire"],
+  wire: ["wires", "cable", "taar", "tar", HINDI_WIRE], wires: ["wire", "cable", "taar", HINDI_WIRE],
+  cable: ["cables", "wire", "wires", "taar", HINDI_WIRE], cables: ["cable", "wire", "wires"],
+  taar: ["wire", "wires", "cable", HINDI_WIRE], tar: ["wire", "cable", HINDI_WIRE], [HINDI_WIRE]: ["wire", "cable", "taar"],
   charjer: ["charger"], chrger: ["charger"],
   glas: ["glass"], temper: ["tempered"],
   kavar: ["cover"], cowar: ["cover"],
@@ -62,15 +67,28 @@ export function expandSearchTerms(query: string): string[] {
 const FILLER = new Set(["wo", "woh", "ye", "yeh", "wala", "wali", "wale", "ka", "ki", "ke", "the", "a", "an", "for", "please", "mujhe", "chahiye"]);
 const ALPHA = /^[a-z]+$/;
 const HAS_DIGIT = /\d/;
+const DECIMAL = /^\d+\.\d+$/;
+
+export function normalizeSearchNumbers(value: string): string {
+  return value.replace(/[\u0966-\u096f]/g, digit => String(digit.charCodeAt(0) - 0x0966))
+    .replace(/(?<![\p{L}\p{N}])0\s+(?=\d{2}(?!\d))/gu, "0.");
+}
 
 function tokenize(value: string): string[] {
-  const words = value.normalize("NFKC").toLowerCase()
+  const words = normalizeSearchNumbers(value.normalize("NFKC").toLowerCase())
     .replace(/\b(?:1|one)\s*\+/g, "oneplus")
-    .match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+    .replace(/(?<![\d.,])(?:\d+\s*[.·]\s*\d+|\d+,\d+|(?<![\p{L}\p{N}])\.\d+)/gu, size => {
+      const [whole, fraction] = size.replace(/\s+/g, "").split(/[.,·]/);
+      const integer = whole.replace(/^0+(?=\d)/, "") || "0";
+      return ` ${integer}.${fraction.replace(/0+$/, "") || "0"} `;
+    })
+    .replace(/\b(?:sq[.\s]*mm(?:\^?2)?|square\s+mm|mm\^?2)\b/g, "sqmm")
+    .match(/\d+\.\d+|[\p{L}\p{M}\p{N}]+/gu) ?? [];
   return words.flatMap((word, i) => {
     // S 24, A-55 and TA 1554 refer to the same model codes as S24, A55 and TA1554.
-    if (/^[a-z]{1,2}$/.test(word) && /^\d/.test(words[i + 1] ?? "")) return [word + words[i + 1]];
-    if (/^\d/.test(word) && /^[a-z]{1,2}$/.test(words[i - 1] ?? "")) return [];
+    const next = words[i + 1] ?? "";
+    if (/^[a-z]{1,2}$/.test(word) && /^\d/.test(next) && !DECIMAL.test(next)) return [word + next];
+    if (/^\d/.test(word) && !DECIMAL.test(word) && /^[a-z]{1,2}$/.test(words[i - 1] ?? "")) return [];
     return [word];
   });
 }
@@ -101,6 +119,8 @@ function editDistance(a: string, b: string, limit: number): number {
 function wordScore(term: string, aliases: readonly string[], word: string): number {
   if (word === term) return 100;
   if (aliases.includes(word)) return 86;
+  if (DECIMAL.test(term)) return 0;
+  if (DECIMAL.test(word)) return /^\d+$/.test(term) && word.startsWith(term + ".") ? 84 : 0;
   if (HAS_DIGIT.test(term)) {
     if (/^\d+$/.test(term)) return word.match(/\d+/g)?.includes(term) ? 88 : 0;
     return word.startsWith(term) && !HAS_DIGIT.test(word[term.length] ?? "") ? 90 : 0;
@@ -117,13 +137,17 @@ function wordScore(term: string, aliases: readonly string[], word: string): numb
   return 0;
 }
 
-export function createNaturalScorer(query: string): (haystack: string) => number {
+export function createNaturalScorer(query: string, matchWireGaugeUnits = false): (haystack: string) => number {
   const tokens = tokenize(query);
   const meaningful = tokens.filter(term => !FILLER.has(term));
   const queryWords = meaningful.length ? meaningful : tokens;
-  const terms = queryWords.map(term => ({
-    term, aliases: expandSearchTerms(term).filter(alias => alias !== term), scores: new Map<string, number>(),
-  }));
+  const matchBothUnits = matchWireGaugeUnits && queryWords.some(term => DECIMAL.test(term));
+  const terms = queryWords.map(term => {
+    const aliases = expandSearchTerms(term).filter(alias => alias !== term);
+    if (matchBothUnits && term === "mm") aliases.push("sqmm");
+    if (matchBothUnits && term === "sqmm") aliases.push("mm");
+    return {term, aliases, scores: new Map<string, number>()};
+  });
   if (!terms.length) return () => query.trim() ? 0 : 1;
 
   return (haystack: string) => {
@@ -149,6 +173,15 @@ export function createNaturalScorer(query: string): (haystack: string) => number
       if (best < 95 && (combined.includes(term) ||
           (i > 0 && words.includes(queryWords[i - 1] + term)) ||
           (i + 1 < queryWords.length && words.includes(term + queryWords[i + 1])))) best = 95;
+      if (!best && ALPHA.test(term)) {
+        for (const adjacent of [i - 1, i + 1]) {
+          const neighbor = queryWords[adjacent] ?? "";
+          if (!ALPHA.test(neighbor)) continue;
+          const joined = adjacent < i ? neighbor + term : term + neighbor;
+          if (joined.length < 6) continue;
+          for (const word of words) best = Math.max(best, Math.min(68, wordScore(joined, [], word)));
+        }
+      }
       if (!best) return 0;
       weakest = Math.min(weakest, best);
       total += best;

@@ -2,9 +2,13 @@ import assert from "node:assert/strict";
 
 export const stockProbe={id:"ci-stock-local",sku:"CI-STOCK-SYNC",barcode:"036000291452",name:"CI Stock Sync Probe",brand:"CI",category:"Chargers & Cables",stock:10,minStock:1,purchasePrice:5,sellingPrice:20,pendingCost:false,photo:"",compatibleModels:[],units:[],warrantyEnabled:false,warrantyMonths:0,requireCustomerDetails:false,createdAt:"2026-01-01",updatedAt:"2026-01-01"};
 export const stockServerId="04444444-4444-4444-8444-444444444444";
+const gaugeName = "QA WhiteLine 0.75MM Heavy Wire";
+const wrongGaugeName = "QA WhiteLine 0.075MM Heavy Wire";
 const sampleProducts=Array.from({length:999},(_,index)=>{
  const number=String(index+2).padStart(4,"0");
- return {...stockProbe,barcode:undefined,id:"ci-demo-"+number,sku:"DEMO-"+number,name:"Demo Accessory "+number,stock:3,purchasePrice:2,sellingPrice:5};
+ const product={...stockProbe,barcode:undefined,id:"ci-demo-"+number,sku:"DEMO-"+number,name:"Demo Accessory "+number,stock:3,purchasePrice:2,sellingPrice:5};
+ if(index<2)return {...product,name:index===0?gaugeName:wrongGaugeName,brand:"WhiteLine",category:"Electronics"};
+ return product;
 });
 export const lastProduct=sampleProducts.at(-1);
 export const sampleProductsCount=sampleProducts.length+1;
@@ -39,6 +43,32 @@ export async function addLateCatalogItem(page){
  const line=page.locator(".cart-line").filter({hasText:lastProduct.name});
  await line.waitFor();
  return line;
+}
+
+export async function checkPosGaugeSearch(page){
+ const search=page.getByRole("textbox",{name:"Search products to sell",exact:true});
+ const cards=page.locator(".seller-search-results");
+ for(const query of ["0.75","0,75 sq mm","0.75 white lnie taar"]){
+  await search.fill(query);
+  await search.blur();
+  await cards.getByText(gaugeName,{exact:true}).waitFor();
+  assert.equal(await cards.getByText(wrongGaugeName,{exact:true}).count(),0);
+ }
+ await search.fill("");
+ await search.blur();
+}
+
+export async function checkInventoryGaugeSearch(page){
+ const search=page.getByRole("textbox",{name:"Search inventory",exact:true});
+ const category=page.getByLabel("Inventory category",{exact:true});
+ await category.selectOption("Chargers & Cables");
+ await search.fill(".75 cable");
+ await page.getByText(gaugeName,{exact:true}).waitFor();
+ await page.getByText(/Matches outside your filters/).waitFor();
+ assert.equal(await page.getByText(wrongGaugeName,{exact:true}).count(),0);
+ await search.fill("");
+ assert.equal(await category.inputValue(),"Chargers & Cables");
+ await category.selectOption("");
 }
 async function stockPhoto(page, side) {
  const photo=await page.evaluate(side=>{
@@ -93,7 +123,7 @@ export async function enterManualStock(page, entry) {
  await page.getByRole("button",{name:/Add New Item/}).click();
  const editor=page.locator(".ds-product-editor");
  await editor.getByRole("button",{name:"Enter manually",exact:true}).click();
- assert.equal(await editor.getByRole("button",{name:"Enter manually",exact:true}).getAttribute("aria-pressed"),"true");
+ await editor.getByRole("button",{name:"Enter manually",exact:true,pressed:true}).waitFor();
  await editor.getByPlaceholder("Search model or product").fill(entry.name);
  await editor.getByPlaceholder("Brand name").fill("CI Manual Brand");
  await editor.getByLabel("Product category",{exact:true}).selectOption(entry.category??"General");

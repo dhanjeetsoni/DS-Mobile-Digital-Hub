@@ -77,7 +77,7 @@ export async function checkGlobalGaugeSearch(page){
  const results=page.locator('[data-record-kind="product"]');
  await results.filter({hasText:gaugeName}).waitFor();
  assert.equal(await results.filter({hasText:wrongGaugeName}).count(),0);
- await page.locator(".retail-command-hint").filter({hasText:/^1 result\b/}).waitFor();
+ assert.match((await page.locator(".retail-command-hint").textContent()).trim(), /^1 result\b/);
  await page.getByRole("button",{name:"Close global search",exact:true}).click();
 }
 async function stockPhoto(page, side) {

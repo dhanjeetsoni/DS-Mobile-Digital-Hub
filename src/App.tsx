@@ -5031,10 +5031,16 @@ export default function App() {
       case "products": {
         const categories=[...new Set(catalogProducts.map(p=>p.category).filter(Boolean))].sort();
         const query=inventorySearchKey;
+        const orderProducts = (x: Product, y: Product) => inventorySort === "priceLow" ? x.sellingPrice - y.sellingPrice
+          : inventorySort === "priceHigh" ? y.sellingPrice - x.sellingPrice
+          : inventorySort === "stock" ? stockOf(y) - stockOf(x) : x.name.localeCompare(y.name);
         const candidates=catalogProducts.filter(p=>(!inventoryCategory||p.category===inventoryCategory)&&
           (inventoryStock==="all"||(inventoryStock==="available"&&stockOf(p)>0)||(inventoryStock==="low"&&stockOf(p)>0&&stockOf(p)<=p.minStock)||(inventoryStock==="out"&&stockOf(p)<=0)))
-          .sort((x,y)=>inventorySort==="priceLow"?x.sellingPrice-y.sellingPrice:inventorySort==="priceHigh"?y.sellingPrice-x.sellingPrice:inventorySort==="stock"?stockOf(y)-stockOf(x):x.name.localeCompare(y.name));
-        const shown=searchCatalogProducts<Product>(candidates,query);
+          .sort(orderProducts);
+        const filteredMatches = searchCatalogProducts<Product>(candidates,query);
+        const otherMatches = query && !filteredMatches.length && candidates.length < catalogProducts.length
+          ? searchCatalogProducts<Product>(catalogProducts.slice().sort(orderProducts),query) : [];
+        const shown = otherMatches.length ? otherMatches : filteredMatches;
         const inventorySlice=boundedPage<Product>(shown,inventoryPage,48);
         return (
           <div>
@@ -5084,7 +5090,7 @@ export default function App() {
                 <label>Stock<select aria-label="Inventory stock filter" value={inventoryStock} onChange={e=>setInventoryStock(e.target.value)}><option value="all">All stock</option><option value="available">In stock</option><option value="low">Low stock</option><option value="out">Out of stock</option></select></label>
                 <label>Sort<select aria-label="Inventory sort" value={inventorySort} onChange={e=>setInventorySort(e.target.value)}><option value="name">Name A–Z</option><option value="priceLow">Price: low to high</option><option value="priceHigh">Price: high to low</option><option value="stock">Stock: highest first</option></select></label>
               </div>
-              <div className="retail-catalog-count" role="status">{shown.length} of {catalogProducts.length} products <button className="btn sm" onClick={()=>{setInventoryQuery("");setInventoryCategory("");setInventoryStock("all");setInventorySort("name");}}>Reset filters</button></div>
+              <div className="retail-catalog-count" role="status">{shown.length} of {catalogProducts.length} products{otherMatches.length > 0 && " · Matches outside your filters"} <button className="btn sm" onClick={()=>{setInventoryQuery("");setInventoryCategory("");setInventoryStock("all");setInventorySort("name");}}>Reset filters</button></div>
               <RetailPageNav page={inventorySlice} onChange={setInventoryPage} label="Inventory"/>
               {/* Phase 7 — Amazon/Flipkart-style photo-forward card grid,
                   now the DEFAULT product-list experience (not just a

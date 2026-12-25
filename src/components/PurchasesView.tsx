@@ -8,6 +8,7 @@ import { supabase, isCloudConfigured } from "../services/supabaseClient";
 import { resolveMeterProductId, queueOfflineOperation } from "../services/repository";
 import {PurchaseInvoiceScanner} from "./PurchaseInvoiceScanner";
 import {purchaseInwardIssue} from "../utils/purchaseInwardGuard";
+import {searchCatalogProducts} from "../utils/catalogIdentitySearch";
 import {LandedCostPanel} from "./LandedCostPanel";
 
 interface PurchasesViewProps {
@@ -66,6 +67,14 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
 
   const inwardUnit = db.products.find(product => product.id === selectedProductId)?.stockUnit;
   const inwardMetered = isMeteredStock(inwardUnit);
+  const productOptions = catalogProducts || db.products;
+  const inwardMatches = isAddModalOpen && !inwardProduct
+    ? searchCatalogProducts<Product>(productOptions, productQuery, false).slice(0, 250) : [];
+  const selectedOption = productOptions.find(product => product.id === selectedProductId);
+  if (selectedOption && isAddModalOpen && !inwardProduct && !inwardMatches.includes(selectedOption)) {
+    inwardMatches.splice(249);
+    inwardMatches.unshift(selectedOption);
+  }
   const totalPurchasesAmount = (db.purchases || []).reduce((a, p) => a + p.total, 0);
 
   const [isSavingPurchase, setIsSavingPurchase] = useState(false);
@@ -407,7 +416,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
                     required
                   >
                     <option value="">-- Choose Product --</option>
-                    {(catalogProducts || db.products).filter(p=>p.id===selectedProductId||[p.name,p.brand,p.sku].join(" ").toLowerCase().includes(productQuery.trim().toLowerCase())).slice(0,250).map((p) => (
+                    {inwardMatches.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name} ({p.category}) — Current Stock: {p.stock}
                       </option>

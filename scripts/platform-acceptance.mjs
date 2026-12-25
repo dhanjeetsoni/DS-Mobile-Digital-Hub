@@ -6,7 +6,11 @@ import {chromium} from "playwright";
 import {execFileSync,spawn} from "node:child_process";
 import {mkdirSync,writeFileSync,readFileSync,rmSync} from "node:fs";
 import assert from "node:assert/strict";
-import {stockProbe,stockServerId,lastProduct,catalogProductId,catalogRows,scopedCatalog,sampleProductsCount,addLateCatalogItem,enterDemoStock,enterManualStock,manualStockCases,verifyDemoStockRequest,verifyStockPhotos,newStockName,stockPhotoOcrFixture,glassStockFixture,checkGlassPresets} from "./fixtures/catalog-stress.mjs";
+import {
+ stockProbe,stockServerId,lastProduct,catalogProductId,catalogRows,scopedCatalog,sampleProductsCount,addLateCatalogItem,
+ enterDemoStock,enterManualStock,manualStockCases,verifyDemoStockRequest,verifyStockPhotos,newStockName,stockPhotoOcrFixture,
+ glassStockFixture,checkGlassPresets,checkPosGaugeSearch,checkInventoryGaugeSearch,checkGlobalGaugeSearch,
+} from "./fixtures/catalog-stress.mjs";
 import {createHash} from "node:crypto";
 const host="https://dsmdh-ci.invalid",shop="11111111-1111-4111-8111-111111111111";
 const ids={manager:"22222222-2222-4222-8222-222222222222",staff:"33333333-3333-4333-8333-333333333333"};
@@ -787,6 +791,10 @@ try{
      await line.waitFor({state:"detached"});
      results.push({platform,role,feature:"service cart with exact change, quantity edits and undo removal",status:"functional"});
      console.log("PASS actual platform service cart "+platform+"/"+role);
+     await checkPosGaugeSearch(p);
+     results.push({platform,role,feature:"POS decimal gauge and typo search",status:"functional"});
+     await checkGlobalGaugeSearch(p);
+     results.push({platform,role,feature:"global search counts matching decimal gauge products",status:"functional"});
      if(!mobile||shell==="mobile"){
       assert.equal(sampleProductsCount,1000);
       const lateLine=await addLateCatalogItem(p);
@@ -964,6 +972,8 @@ try{
       await p.getByRole("textbox",{name:"Find a tool"}).fill("products");
       await p.locator('[data-command-key="products"]').click();
       await p.locator('#page[data-current-page="products"]').waitFor();
+      await checkInventoryGaugeSearch(p);
+      results.push({platform,role,feature:"inventory decimal gauge remains searchable across pinned filters",status:"functional"});
       await checkBulkGlassStock(p, mobile ? () => checkMobileLayout(p, "bulk-glass-stock", true) : undefined);
       for (let attempt = 0; attempt < 80 && bulkGlass.writes.size < 2; attempt++) {
        await new Promise(resolve => setTimeout(resolve, 250));

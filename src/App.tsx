@@ -326,13 +326,13 @@ function defaultDB(): Database {
 
 class StartupConnectionTimeout extends Error {}
 
-async function withStartupDeadline<T>(request: PromiseLike<T>): Promise<T> {
+async function withStartupDeadline<T>(request: PromiseLike<T>, timeoutMs = 4000): Promise<T> {
   let timer: number | undefined;
   try {
     return await Promise.race([
       request,
       new Promise<never>((_, reject) => {
-        timer = window.setTimeout(() => reject(new StartupConnectionTimeout("Cloud connection timed out")), 4000);
+        timer = window.setTimeout(() => reject(new StartupConnectionTimeout("Startup check timed out")), timeoutMs);
       }),
     ]);
   } finally {
@@ -346,6 +346,26 @@ function isStartupTransportError(error: unknown): boolean {
   const { name, status, message } = error as { name?: string; status?: number; message?: string };
   return name === "AuthRetryableFetchError" || [0, 408, 502, 503, 504].includes(Number(status)) ||
     (status == null && /failed to fetch|fetch failed|load failed|networkerror/i.test(message || ""));
+}
+
+const profileCacheKey = (id: string) => "dsmdh_verified_profile_v1_" + id;
+function readCloudIdentity(id: string) {
+  try { return JSON.parse(localStorage.getItem(profileCacheKey(id)) || "null"); }
+  catch { return null; }
+}
+
+function readSavedShopProfile(userId: string, androidRole: string | undefined) {
+  const profile = readCloudIdentity(userId);
+  if (profile?.id !== userId || !profile.store_id ||
+      !["owner", "manager", "staff"].includes(profile.role) ||
+      !roleAllowedInAndroidShell(androidRole, profile.role)) return null;
+  if (profile.role !== "owner" && (!profile.access_enabled || isAccessWindowExpired(profile))) return null;
+  if (profile.role === "staff") {
+    const policy = readCachedStaffSession();
+    if (!policy || policy.staffId !== userId ||
+        isOutsideDailyWindow(policy.dailyStart ?? null, policy.dailyEnd ?? null)) return null;
+  }
+  return profile;
 }
 
 export default function App() {
@@ -601,6 +621,7 @@ export default function App() {
   // anyone still running one of those old, no-longer-built APKs.)
   const APP_VARIANT = (import.meta as any).env?.VITE_APP_VARIANT || "full";
   const mobileLogin = APP_VARIANT === "mobile" || APP_VARIANT === "staff";
+  const [startupIdentity] = useState(() => mobileLogin ? readStoredAuthIdentity() : null);
   const unlockScopeRef = useRef("");
   const verifiedLogin = useRef<VerifiedStaffLogin | null>(null);
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
@@ -917,6 +938,43 @@ export default function App() {
   const [biometricBusy, setBiometricBusy] = useState(false);
   const biometricFlight = useRef(false);
   const biometricAttempt = useRef<string|null>(null);
+  const [startupFingerprintBusy, setStartupFingerprintBusy] = useState(false);
+  const startupFingerprint = useRef<{
+    scope: string;
+    storeId: string;
+    role: string;
+    result: Promise<boolean | null>;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!startupIdentity || androidSessionUnlocked(startupIdentity.scope)) return;
+    const {user, scope} = startupIdentity;
+    const profile = readSavedShopProfile(user.id, ANDROID_SHELL_ROLE);
+    if (!profile || gateAttempts.lockUntil > Date.now() || !isBiometricEnabled(user.id)) return;
+
+    if (!startupFingerprint.current) {
+      // Start the system prompt while account access, the PIN revision and
+      // shop data are checked. This result alone cannot unlock the app.
+      const result = (async () => {
+        const status = await withStartupDeadline(biometricCheck(), 750).catch(() => null);
+        if (!status?.isAvailable || readStoredAuthIdentity()?.scope !== scope || !isBiometricEnabled(user.id)) return null;
+        try {
+          await authenticateBiometric("Unlock Jai Ambey");
+          return true;
+        } catch {
+          return false;
+        }
+      })();
+      startupFingerprint.current = { scope, storeId: profile.store_id, role: profile.role, result };
+    }
+    let active = true;
+    setStartupFingerprintBusy(true);
+    void startupFingerprint.current.result.then(() => {
+      if (active) setStartupFingerprintBusy(false);
+    });
+    return () => { active = false; };
+  }, [startupIdentity, ANDROID_SHELL_ROLE]);
+
   const lockScope = cloudProfile?.id && !proPinSetup && !proPinBusy && !gateLockRemaining &&
     isBiometricEnabled(cloudProfile.id)
     ? isOwnerLoginOpen && cloudProfile.role!=="staff" ? cloudProfile.id+":"+ownerLoginPurpose
@@ -943,9 +1001,11 @@ export default function App() {
     biometricFlight.current=true;
     setBiometricBusy(true);
     try {
-      if (navigator.onLine && !offlineBootstrapRef.current) await syncPinFromServer(profile.id);
       if (currentLock.current!==challenge || !isBiometricEnabled(profile.id)) return;
-      await authenticateBiometric(`Unlock as ${profile.staff_name || profile.full_name || "yourself"}`);
+      await Promise.all([
+        authenticateBiometric(`Unlock as ${profile.staff_name || profile.full_name || "yourself"}`),
+        navigator.onLine && !offlineBootstrapRef.current ? syncPinFromServer(profile.id) : undefined,
+      ]);
       const sameAccount = (!navigator.onLine || offlineBootstrapRef.current)
         ? readStoredAuthIdentity()?.scope === unlockScopeRef.current
         : (await supabase.auth.getSession()).data.session?.user.id === profile.id;
@@ -970,6 +1030,7 @@ export default function App() {
   useEffect(()=>{
     if(!mobileLogin||!biometricAvailable||biometricBusy||biometricFlight.current||
        biometricAttempt.current===lockScope||gatePassInput)return;
+    if (lockScope.endsWith(":personalPin") && startupFingerprint.current?.scope === unlockScopeRef.current) return;
     biometricAttempt.current=lockScope;
     document.activeElement instanceof HTMLElement && document.activeElement.blur();
     void handleBiometricUnlock();
@@ -1141,12 +1202,6 @@ export default function App() {
   const [editingJobCostId, setEditingJobCostId] = useState<string | null>(null);
   const [jobCostDraft, setJobCostDraft] = useState({ estCost: 0, otherCost: 0 });
 
-  // Never restore a different account's aggregate shop cache. A cached
-  // identity is only usable offline with the same persisted Auth session.
-  const profileCacheKey=(id:string)=>"dsmdh_verified_profile_v1_"+id;
-  const readCloudIdentity=(id:string)=>{
-    try{return JSON.parse(localStorage.getItem(profileCacheKey(id))||"null");}catch{return null;}
-  };
   const cacheCloudIdentity=(profile:any)=>{
     try{localStorage.setItem("dsmdh_cloud_identity_seen","1");localStorage.setItem(profileCacheKey(profile.id),JSON.stringify(profile));}catch(error){console.warn("Profile cache unavailable",error);}
   };
@@ -1247,11 +1302,25 @@ export default function App() {
     let connecting = false;
     const signedInHere = verifiedLogin.current;
     verifiedLogin.current = null;
-    const resolvePinGate = (scope: string, needsPin: boolean) => {
+    const resolvePinGate = (scope: string, needsPin: boolean, profile: {id: string; store_id: string; role: string}) => {
       if (!active) return;
       unlockScopeRef.current = scope;
-      if (!needsPin || (mobileLogin && androidSessionUnlocked(unlockScopeRef.current))) unlockGate();
-      else setGateStage("personalPin");
+      if (!needsPin || (mobileLogin && androidSessionUnlocked(scope))) {
+        unlockGate();
+        return;
+      }
+      setGateStage("personalPin");
+      const attempt = startupFingerprint.current;
+      if (attempt?.scope !== scope || attempt.storeId !== profile.store_id || attempt.role !== profile.role) return;
+      void attempt.result.then(success => {
+        if (!active || unlockScopeRef.current !== scope || readStoredAuthIdentity()?.scope !== scope ||
+            !scopeMatches(cloudBaseRef.current, {profileId:profile.id, storeId:profile.store_id})) return;
+        if (success === false) setGatePinError("Fingerprint unlock cancelled or unavailable. Use your PIN.");
+        if (success === true && isBiometricEnabled(profile.id) && gateAttempts.lockUntil <= Date.now()) {
+          persistGateAttempts({count:0,lockUntil:0});
+          unlockGate();
+        }
+      });
     };
     const restoreCachedView=(profile:NonNullable<Awaited<ReturnType<typeof getCurrentProfile>>>, recovery:Awaited<ReturnType<typeof readCloudRecovery>>)=>{
       if(!active||!recovery.cached)return false;
@@ -1267,16 +1336,8 @@ export default function App() {
     const restoreSavedShop = async () => {
       const account = readStoredAuthIdentity();
       if (!account) return false;
-      const profile = readCloudIdentity(account.user.id);
-      if (profile?.id !== account.user.id || !profile.store_id ||
-          !["owner", "manager", "staff"].includes(profile.role) ||
-          !roleAllowedInAndroidShell(ANDROID_SHELL_ROLE, profile.role)) return false;
-      if (profile.role !== "owner" && (!profile.access_enabled || isAccessWindowExpired(profile))) return false;
-      if (profile.role === "staff") {
-        const policy = readCachedStaffSession();
-        if (!policy || policy.staffId !== profile.id ||
-            isOutsideDailyWindow(policy.dailyStart ?? null, policy.dailyEnd ?? null)) return false;
-      }
+      const profile = readSavedShopProfile(account.user.id, ANDROID_SHELL_ROLE);
+      if (!profile) return false;
       const recovery = await readCloudRecovery(profile.id, profile.store_id);
       for (const candidate of recovery.review) {
         await archiveSnapshotRecovery(candidate);
@@ -1285,7 +1346,7 @@ export default function App() {
       }
       if (readStoredAuthIdentity()?.scope !== account.scope || !restoreCachedView(profile, recovery)) return false;
       setCloudUser(account.user);setCloudProfile(profile);setOwnerMode(profile.role !== "staff");
-      resolvePinGate(account.scope, cachedPinRequired(profile.id));
+      resolvePinGate(account.scope, cachedPinRequired(profile.id), profile);
       setCloudStatus("offline");
       return true;
     };
@@ -1354,6 +1415,9 @@ export default function App() {
         }
         setCloudProfile(profile);
         if(data.user&&!profile)throw new Error("Signed-in account profile unavailable");
+        const checkingPin = !reconnecting && profile?.store_id
+          ? withStartupDeadline(syncPinFromServer(profile.id)) : Promise.resolve(false);
+        void checkingPin.catch(() => {});
         const [permission,staffPolicy] = await withStartupDeadline(Promise.all([
           profile&&profile.role!=="owner" ? supabase.rpc("current_account_allowed") : null,
           profile?.role==="staff"&&!handoff?.staffPolicy ? getMyStaffAccessPolicy() : null,
@@ -1444,7 +1508,7 @@ export default function App() {
           return remote;
         }).finally(()=>window.clearTimeout(deadline));
         void remoteRead.catch(()=>{});
-        const [recovery,needsPin]=await Promise.all([readingCache,reconnecting?false:withStartupDeadline(syncPinFromServer(profile.id))]);
+        const [recovery,needsPin]=await Promise.all([readingCache,checkingPin]);
         if(!active)return;
         let usedCache=false;
         if(mobileLogin&&!remoteReady&&recovery&&!recovery.review.length){
@@ -1455,7 +1519,7 @@ export default function App() {
             &&prior.access_granted_at===profile.access_granted_at&&prior.visibility_from===profile.visibility_from
             &&prior.force_logout_at===profile.force_logout_at;
           if(compatible&&restoreCachedView(profile,recovery)){
-            resolvePinGate(sessionScope,needsPin);
+            resolvePinGate(sessionScope,needsPin,profile);
             usedCache=true;
           }
         }
@@ -1491,7 +1555,7 @@ export default function App() {
           setLiveCatalogByClientId({...byClientId, ...catalogUpdatesByClientId});
           setLiveCatalogBySku({...bySku, ...catalogUpdatesBySku});
         }).catch(error => console.warn("Live catalog initial fetch failed", error));
-        if (!reconnecting&&!usedCache) resolvePinGate(sessionScope, needsPin);
+        if (!reconnecting&&!usedCache) resolvePinGate(sessionScope, needsPin, profile);
         if (!active) return;
         offlineBootstrapRef.current=false;
         emitSyncEvent(QUEUE_WAKE);
@@ -6276,6 +6340,17 @@ export default function App() {
         <button className="btn" type="button" onClick={async()=>{rememberAndroidUnlock("");await supabase.auth.signOut({scope:"local"});window.location.reload();}}>Sign out</button>
       </div></div>
     );
+  }
+
+  if (mobileLogin && !gateUnlocked && ((!cloudReady && (startupIdentity || cloudUser)) ||
+      (gateStage === "personalPin" && startupFingerprintBusy))) {
+    return <div className="jam-opening" role="status" aria-label="Opening Jai Ambey…">
+      <div className="jam-launch-content" aria-hidden="true">
+        <div className="jam-launch-emblem"><img src="./jai-ambey-logo.png" width="512" height="512" alt="" /></div>
+        <p className="jam-launch-greeting" lang="hi">॥ जय माता दी ॥</p>
+        <p className="jam-launch-title">Jai Ambey</p>
+      </div>
+    </div>;
   }
 
   if (!gateUnlocked) {

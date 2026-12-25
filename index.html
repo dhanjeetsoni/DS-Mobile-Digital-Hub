@@ -55,7 +55,7 @@
       }
     </script>
     <style>
-      #jam-launch {
+      #jam-launch, .jam-opening {
         position: fixed;
         inset: 0;
         z-index: 999998;
@@ -103,9 +103,11 @@
         from { transform: scale(.87) translateY(6px); opacity: .35; }
         to { transform: none; opacity: 1; }
       }
-      @media (prefers-reduced-motion: reduce) {
+      @media (pointer: coarse), (prefers-reduced-motion: reduce) {
         .jam-launch-emblem::before, .jam-launch-emblem::after, .jam-launch-emblem img { animation: none; }
       }
+      .jam-opening .jam-launch-emblem::before, .jam-opening .jam-launch-emblem::after,
+      .jam-opening .jam-launch-emblem img { animation: none; }
       /*
         Boot-crash fallback (see the two inline <script> blocks below).
         Without this, any error that happens before React mounts — a bad

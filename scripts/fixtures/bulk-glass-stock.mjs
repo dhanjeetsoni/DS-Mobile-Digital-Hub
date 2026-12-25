@@ -47,13 +47,16 @@ export async function checkBulkGlassStock(page, checkLayout) {
   await search.fill("");
 }
 
-export function createBulkGlassQueueFixture() {
+export function createBulkGlassQueueFixture({customerName = "QA test customer", customerRole = "manager"} = {}) {
   const queue = new Map();
   const writes = new Map();
   return {
     writes,
     processedStockCount() {
       return [...queue.values()].filter(row=>row.operation==="product" && row.status==="processed").length;
+    },
+    stockQueueStatus() {
+      return [...queue.values()].map(({operation,status,last_error})=>({operation,status,last_error}));
     },
     route(url, request, role, json) {
       const {pathname,searchParams} = url;
@@ -77,18 +80,18 @@ export function createBulkGlassQueueFixture() {
         writes.set(model.name, id);
         return json(id);
       }
-      if (pathname === "/rest/v1/rpc/upsert_customer" && role === "manager") {
+      if (pathname === "/rest/v1/rpc/upsert_customer" && role === customerRole) {
         const body = request.postDataJSON();
-        if (body.p_name === "QA test customer" && body.p_phone === "9000000000") {
+        if (body.p_name === customerName && body.p_phone === "9000000000") {
           return json("14444444-4444-4444-8444-111111111132");
         }
       }
-      if (pathname !== "/rest/v1/sync_queue" || role !== "manager") return;
+      if (pathname !== "/rest/v1/sync_queue" || (role !== "manager" && role !== customerRole)) return;
       if (request.method() === "POST") {
         const body = request.postDataJSON();
-        if (body.operation === "product" && body.payload.opening) {
+        if (body.operation === "product" && body.payload.opening && role === "manager") {
           assert.equal(body.operation_id, body.payload.product.id);
-        } else if (body.operation !== "customer" || body.payload.customer?.name !== "QA test customer") {
+        } else if (role !== customerRole || body.operation !== "customer" || body.payload.customer?.name !== customerName) {
           return;
         }
         if (!queue.has(body.operation_id)) queue.set(body.operation_id, {...body,id:body.operation_id});

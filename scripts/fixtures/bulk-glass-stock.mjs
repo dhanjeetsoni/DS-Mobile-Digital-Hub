@@ -52,6 +52,9 @@ export function createBulkGlassQueueFixture() {
   const writes = new Map();
   return {
     writes,
+    processedStockCount() {
+      return [...queue.values()].filter(row=>row.operation==="product" && row.status==="processed").length;
+    },
     route(url, request, role, json) {
       const {pathname,searchParams} = url;
       if (pathname === "/rest/v1/rpc/upsert_product_catalog") {

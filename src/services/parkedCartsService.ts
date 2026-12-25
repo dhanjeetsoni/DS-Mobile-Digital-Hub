@@ -1,3 +1,4 @@
+import {lineSubtotal,stockQuantityStep} from "../utils/stockUnits";
 
 import type {CartItem} from "../types";
 import {validMoney,validStockQuantity} from "../utils/counterValidation";
@@ -15,7 +16,7 @@ export function heldCartScope(profile:{id?:string;store_id?:string}|null,owner:b
  return JSON.stringify(["local",owner?"owner":"staff"]);
 }
 function validItems(items:unknown):items is CartItem[]{
- return Array.isArray(items)&&items.length>0&&items.every(i=>i&&typeof i.productId==="string"&&typeof i.name==="string"&&validMoney(i.price)&&validStockQuantity(i.qty,1))&&cartIdentifiersValid(items as CartItem[]);
+ return Array.isArray(items)&&items.length>0&&items.every(i=>i&&typeof i.productId==="string"&&typeof i.name==="string"&&validMoney(i.price)&&validStockQuantity(i.qty,stockQuantityStep(i.stockUnit),i.stockUnit))&&cartIdentifiersValid(items as CartItem[]);
 }
 function parse(raw:string|null):ParkedCart[]{
  if(raw===null)return [];
@@ -27,7 +28,7 @@ export function getParkedCarts(scope:string,storage:Pick<Storage,"getItem">=loca
 export function parkCart(scope:string,params:{items:CartItem[];customerName?:string;customerPhone?:string;customerAddress?:string;note?:string;discount?:number},storage:Pick<Storage,"getItem"|"setItem">=localStorage):ParkedCart{
  if(!validItems(params.items))throw Error("Cannot hold invalid cart");
  const carts=getParkedCarts(scope,storage);
- const subtotal=Math.round(params.items.reduce((sum,i)=>sum+i.price*i.qty,0)*100)/100;
+ const subtotal=lineSubtotal(params.items);
  // Flat discounts are no longer authorized by POS; never revive a legacy override.
  if(!validMoney(subtotal)||Number(params.discount||0)!==0)throw Error("Review line prices before holding this cart");
  const saved:ParkedCart={id:"hold_"+crypto.randomUUID(),timestamp:Date.now(),customerName:params.customerName?.trim(),customerPhone:params.customerPhone?.trim(),customerAddress:params.customerAddress?.trim(),note:params.note?.trim(),items:structuredClone(params.items),discount:0,total:subtotal};
@@ -45,7 +46,7 @@ export function hasUnassignedLegacyCarts(storage:Pick<Storage,"getItem">=localSt
 export function recoverStandaloneLegacyCarts(scope:string,storage:Pick<Storage,"getItem"|"setItem">=localStorage):ParkedCart[]{
  if(scope!==heldCartScope(null,true,false)||storage.getItem("dsmdh_cloud_identity_seen"))throw Error("Unassigned drafts require owner recovery");
  const prior=getParkedCarts(scope,storage),legacy=parse(storage.getItem(LEGACY_KEY));
- const merged=[...prior,...legacy.filter(c=>!prior.some(p=>p.id===c.id)).map(c=>({...c,discount:0,total:Math.round(c.items.reduce((s,i)=>s+i.price*i.qty,0)*100)/100}))];
+ const merged=[...prior,...legacy.filter(c=>!prior.some(p=>p.id===c.id)).map(c=>({...c,discount:0,total:lineSubtotal(c.items)}))];
  storage.setItem(key(scope),JSON.stringify(merged));
  // Retain original archive intentionally. A marker avoids repeated import of
  // drafts the operator subsequently resumed/deleted.

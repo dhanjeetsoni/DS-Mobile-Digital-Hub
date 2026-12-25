@@ -1,3 +1,4 @@
+import {METERED_WIRE_CATEGORY,stockQuantityStep} from "../utils/stockUnits";
 import {StockBarcodeLookup} from "./StockBarcodeLookup";
 import {sameStockBarcode,type BarcodeCatalogProduct} from "../../supabase/functions/_shared/stockBarcode";
 import {WholesalerField} from "./WholesalerField";
@@ -14,7 +15,7 @@ import { uploadProductPhotoOrFallback, isStorageUrl } from "../services/photoSto
 import { useCompatibleModelsDisplay } from "../hooks/useCompatibleModelsDisplay";
 import { useAnimatedClose } from "../hooks/useAnimatedClose";
 import { isCloudConfigured } from "../services/supabaseClient";
-import { queueOfflineOperation, upsertProductCatalog } from "../services/repository";
+import { saveNewCatalogProduct } from "../services/repository";
 import { enhanceProductPhoto } from "../services/photoEnhance";
 import { StockPhotoMode, StockPhotoWarning } from "./StockPhotoOptions";
 import { generateProductPhoto } from "../services/phase6";
@@ -28,8 +29,9 @@ interface AddProductModalProps {
   onClose: () => void;
   db: Database;
   storeId?: string;
+  profileId?: string;
   onStockInward?: (product: Product) => void;
-  onCreated: (product: Product) => void;
+  onCreated: (product: Product, openingBatch?: StockBatch) => boolean;
   toast: (msg: string, type?: "green" | "red" | "amber") => void;
   /** Phase 17.3 (DS Mobile staff fixed 5-screen set, §3 item 2): true when
    * this modal is opened by a staff identity. Hides the Purchase
@@ -53,6 +55,7 @@ const BUILTIN_CATEGORY_OPTIONS = [
   "Back Covers",
   "Charger",
   "Cable",
+  METERED_WIRE_CATEGORY,
   "Earphones",
   "Accessories",
   "Spare Parts",
@@ -85,6 +88,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   onClose,
   db,
   storeId,
+  profileId,
   onCreated,
   toast,
   hideCostFields = false,
@@ -93,6 +97,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   onStockInward,
 }) => {
   const submitFlight=useRef(false);
+  const [saving,setSaving]=useState(false);
   const { closing, runClosing } = useAnimatedClose(onClose);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef2 = useRef<HTMLInputElement | null>(null);
@@ -163,6 +168,9 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   const [customQuote, setCustomQuote] = useState<string>("");
   const [isGeneratingRules, setIsGeneratingRules] = useState(false);
   const [rulesSource, setRulesSource] = useState<string>("");
+  const metered = category === METERED_WIRE_CATEGORY;
+  const stockUnit = metered ? "meter" : undefined;
+  const priceUnit = metered ? "₹/m" : "₹";
   const isScreenAccessory = category === "Tempered Glass" || category === "Curved Glass" || category === "Back Covers";
 
   // These are always left blank for the shop to fill in — never guessed by AI.
@@ -682,10 +690,10 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
     setCompatibleModels(compatibleModels.filter((x) => x !== m));
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if(submitFlight.current||closing||photoFlight.current||isScanning)return;
-    const error=stockDraftError({quantity:stock,minimumStock:minStock,selling:sellingPrice,purchase:hideCostFields?0:purchasePrice,confidential:hideCostFields?0:confidentialPrice,mrp});
+    const error=stockDraftError({quantity:stock,minimumStock:minStock,stockUnit,selling:sellingPrice,purchase:hideCostFields?0:purchasePrice,confidential:hideCostFields?0:confidentialPrice,mrp});
     if(error){toast(error,"red");return;}
     if (!brand.trim()) {
       toast("Brand / Company daalna zaroori hai", "red");
@@ -732,6 +740,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       id: uid("p"),
       name: name.trim(),
       category,
+      stockUnit,
       brand: brand.trim(),
       sku: genSku(category === "Tempered Glass" || category === "Curved Glass" ? "GLS" : category === "Back Covers" ? "CVR" : "ACC"),
       barcode: barcode.trim() || undefined,
@@ -766,50 +775,45 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       createdAt: new Date().toISOString(),
     };
 
+    const addAnother = (e.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "next-model";
     submitFlight.current=true;
-    db.products.push(product);
-
-    // Phase 1 (continued) — write the full catalog relationally too, not
-    // just to the local blob. Best-effort/non-blocking: the product is
-    // already saved locally above regardless of what happens here, and a
-    // failure falls back to the same offline-queue safety net every other
-    // cloud write already uses.
-    if (isCloudConfigured && storeId) {
-      const idempotencyKey = crypto.randomUUID();
-      upsertProductCatalog(storeId, product).catch(async (err) => {
-        console.warn("Product catalog cloud write failed; queueing for retry", err);
-        try {
-          await queueOfflineOperation("product", "products", { product }, idempotencyKey);
-        } catch {
-          // Local save already succeeded above; this is a best-effort mirror.
-        }
-      });
+    setSaving(true);
+    try {
+      if (isCloudConfigured && storeId) {
+        if (!profileId) throw Error("Wait for the shop account to load.");
+        await saveNewCatalogProduct(product,{profileId,storeId});
+      }
+    } catch (error) {
+      toast(error instanceof Error ? error.message : "Could not safely save this product.", "red");
+      submitFlight.current=false;
+      return;
+    } finally {
+      setSaving(false);
     }
-
     // A brand-new product's starting stock must also exist as a FIFO batch,
     // or getAvailableStock (which sums stockBatches, not product.stock) sees
     // zero and blocks the very first sale with "Insufficient stock /
     // inventory mismatch" even though the product card shows stock fine.
-    if (stock > 0) {
-      const openingBatch: StockBatch = {
-        id: uid("batch"),
-        productId: product.id,
-        qty: stock,
-        remainingQty: stock,
-        purchasePrice: purchasePrice || 0,
-        date: todayStr(),
-        supplier: supplier.trim(),
-        source: "opening-stock",
-        ref: product.id,
-        createdAt: new Date().toISOString(),
-      };
-      if (!db.stockBatches) db.stockBatches = [];
-      db.stockBatches.push(openingBatch);
+    const openingBatch: StockBatch | undefined = stock > 0 ? {
+      id: uid("batch"),
+      productId: product.id,
+      qty: stock,
+      remainingQty: stock,
+      purchasePrice: purchasePrice || 0,
+      date: todayStr(),
+      supplier: supplier.trim(),
+      source: "opening-stock",
+      ref: product.id,
+      createdAt: new Date().toISOString(),
+    } : undefined;
+    if (!onCreated(product,openingBatch)) {
+      toast("Shop account changed. Reopen it to check the saved stock.","red");
+      submitFlight.current=false;
+      return;
     }
 
-    onCreated(product);
     toast(`${product.name} added — ${compatibleModels.length || 0} model(s) linked, stock ${stock}`, "green");
-    if (!hideCostFields && (e.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "next-model") {
+    if (!hideCostFields && addAnother) {
       resetForm();
       setBrand(brand);setCategory(category);setCategoryTouched(true);
       setPurchasePrice(purchasePrice);setConfidentialPrice(confidentialPrice);
@@ -1246,13 +1250,13 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
               </div>
 
               <div className="field ds-compact-pair">
-                <label>Stock Quantity <span className="req">*</span></label>
-                <input type="number" min="0" value={stock} onChange={(e) => setStock(Number(e.target.value) || 0)} required />
+                <label htmlFor="add-product-stock">{metered ? "Stock length (m)" : "Stock Quantity"} <span className="req">*</span></label>
+                <input id="add-product-stock" type="number" min="0" step={stockQuantityStep(stockUnit)} value={stock} onChange={(e) => setStock(Number(e.target.value) || 0)} required />
               </div>
 
               <div className="field ds-compact-pair">
-                <label>Low-Stock Alert Below</label>
-                <input type="number" min="0" value={minStock} onChange={(e) => setMinStock(Number(e.target.value) || 0)} />
+                <label>{metered ? "Low-stock alert below (m)" : "Low-Stock Alert Below"}</label>
+                <input type="number" min="0" step={stockQuantityStep(stockUnit)} value={minStock} onChange={(e) => setMinStock(Number(e.target.value) || 0)} />
               </div>
 
               <div className="field full" style={{ background: "var(--paper)", padding: "10px 12px", borderRadius: "8px" }}>
@@ -1298,13 +1302,13 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                             {!hideCostFields && (
                 <>
                   <div className="field ds-compact-pair">
-                    <label>1. Original / Purchase Price (₹)</label>
+                    <label>1. Original / Purchase Price ({priceUnit})</label>
                     <input type="number" min="0" step="0.01" value={purchasePrice || ""} onChange={(e) => setPurchasePrice(Number(e.target.value) || 0)} placeholder="0" />
                     <div className="hint">Owner only.</div>
                   </div>
 
                   <div className="field ds-compact-pair">
-                    <label>2. Confidential Price (₹) <span className="hint">(optional)</span></label>
+                    <label>2. Confidential Price ({priceUnit}) <span className="hint">(optional)</span></label>
                     <input type="number" min="0" step="0.01" value={confidentialPrice || ""} onChange={(e) => setConfidentialPrice(Number(e.target.value) || 0)} placeholder="Khali chhod sakte hain" />
                     <div className="hint">Below floor: owner approval.</div>
                   </div>
@@ -1312,7 +1316,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
               )}
 
               <div className="field ds-compact-pair">
-                <label htmlFor="add-product-selling-price">{hideCostFields ? "Selling Price (₹)" : "3. Selling Price (₹)"} <span className="req">*</span></label>
+                <label htmlFor="add-product-selling-price">{hideCostFields ? "Selling Price" : "3. Selling Price"} ({priceUnit}) <span className="req">*</span></label>
                 <input id="add-product-selling-price" type="number" min="0" step="0.01" value={sellingPrice || ""} onChange={(e) => setSellingPrice(Number(e.target.value) || 0)} placeholder="0" required />
                 
               </div>
@@ -1321,7 +1325,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
               )}
 
               <div className="field ds-compact-pair">
-                <label>4. MRP (₹) <span className="hint">(optional)</span></label>
+                <label>4. MRP ({priceUnit}) <span className="hint">(optional)</span></label>
                 <input aria-label="Printed MRP" type="number" min="0" step="0.01" value={mrp || ""} onChange={(e) => setMrp(Number(e.target.value) || 0)} placeholder="Khali chhod sakte hain" />
                 <div className="hint">Display / discount only.</div>
               </div>
@@ -1553,10 +1557,10 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
             <StockPhotoWarning front={!!photo && !photoIsAiGenerated} back={!!photo2} />
             <div className="modal-actions" style={{ marginTop: "16px" }}>
               <button type="button" className="btn" onClick={() => runClosing(() => { resetForm(); onClose(); })}>Cancel</button>
-              <button type="submit" className="btn primary" disabled={closing || photoLoading || isScanning || !!matchingBarcode}>
+              <button type="submit" className="btn primary" disabled={saving || closing || photoLoading || isScanning || !!matchingBarcode}>
                 <CheckCircle2 size={16} /> Save Product to Catalog
               </button>
-              {!hideCostFields&&<button type="submit" value="next-model" className="btn" disabled={closing || photoLoading || isScanning || !!matchingBarcode}>Save &amp; add next model</button>}
+              {!hideCostFields&&<button type="submit" value="next-model" className="btn" disabled={saving || closing || photoLoading || isScanning || !!matchingBarcode}>Save &amp; add next model</button>}
             </div>
           </form>
         </div>

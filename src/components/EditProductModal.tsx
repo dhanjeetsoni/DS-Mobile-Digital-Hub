@@ -1,3 +1,4 @@
+import {isMeteredStock,formatStockQuantity,stockQuantityStep,METERED_WIRE_CATEGORY} from "../utils/stockUnits";
 import {WholesalerField} from "./WholesalerField";
 import React, { useEffect, useRef, useState } from "react";
 import { CheckCircle2, Lock, Barcode, ShieldCheck, Upload, Sparkles, RefreshCw, AlertCircle, Trash2, Plus, X, FileText } from "lucide-react";
@@ -42,6 +43,8 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
   const [name, setName] = useState("");
   const [brand, setBrand] = useState("");
   const [category, setCategory] = useState("");
+  const metered = isMeteredStock(product.stockUnit);
+  const priceUnit = metered ? "₹/m" : "₹";
   // Step 3.3 — 4-Tier Pricing: Original → Confidential → Selling → MRP.
   const [purchasePrice, setPurchasePrice] = useState<number>(0);
   const [costChoice, setCostChoice] = useState<string|null>(null);
@@ -396,6 +399,10 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (saveInFlight.current) return;
+    if (category.trim() === METERED_WIRE_CATEGORY && !metered) {
+      toast("Use a separate product when changing between pieces and metres.", "red");
+      return;
+    }
     if (!name.trim()) {
       toast("Product ka naam daalna zaroori hai", "red");
       return;
@@ -623,7 +630,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
 
             <div className="field">
               <label>Category</label>
-              <input value={category} onChange={(e) => setCategory(e.target.value)} />
+              <input value={category} readOnly={metered} onChange={(e) => setCategory(e.target.value)} />
             </div>
 
             {(isScreenAccessory || compatibleModels.length > 0) && (
@@ -727,7 +734,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
             </div>
 
             <div className="field ds-compact-pair">
-              <label htmlFor="edit-product-purchase-price">1. Original / Purchase Price (₹)</label>
+              <label htmlFor="edit-product-purchase-price">1. Original / Purchase Price ({priceUnit})</label>
               <input
                 id="edit-product-purchase-price" type="number" min="0" step="0.01"
                 value={purchasePrice || ""}
@@ -738,7 +745,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
             </div>
 
             <div className="field ds-compact-pair">
-              <label>2. Confidential Price (₹) <span className="hint">(optional)</span></label>
+              <label>2. Confidential Price ({priceUnit}) <span className="hint">(optional)</span></label>
               <input
                 type="number" min="0" step="0.01"
                 value={confidentialPrice || ""}
@@ -749,7 +756,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
             </div>
 
             <div className="field ds-compact-pair">
-              <label>3. Selling Price (₹) <span className="req">*</span></label>
+              <label>3. Selling Price ({priceUnit}) <span className="req">*</span></label>
               <input
                 type="number" min="0" step="0.01"
                 value={sellingPrice || ""}
@@ -760,7 +767,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
             </div>
 
             <div className="field ds-compact-pair">
-              <label>4. MRP (₹) <span className="hint">(optional)</span></label>
+              <label>4. MRP ({priceUnit}) <span className="hint">(optional)</span></label>
               <input
                 type="number" min="0" step="0.01"
                 value={mrp || ""}
@@ -776,16 +783,17 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                 disabled={saving} onChange={e=>setCostChoice(e.target.value)}>
                 <option value="">Catalog price only</option>
                 {costOptions.map(group=><option key={String(group.cost)} value={String(group.cost)}>
-                  {group.quantity} in stock at {group.cost === null ? "unrecorded cost" : inr(group.cost)}
+                  {formatStockQuantity(group.quantity, product.stockUnit)} in stock at {group.cost === null ? "unrecorded cost" : inr(group.cost)}
                 </option>)}
               </select>
-              {costToCorrect && <div className="hint">Future sales of this stock will use {inr(purchasePrice)} per unit.</div>}
+              {costToCorrect && <div className="hint">Future sales of this stock will use {inr(purchasePrice)} {metered ? "per metre" : "per unit"}.</div>}
             </div>}
 
             <div className="field ds-compact-pair">
               <label>Low-Stock Alert Below</label>
               <input
                 type="number" min="0"
+                step={stockQuantityStep(product.stockUnit)}
                 value={minStock}
                 onChange={(e) => setMinStock(Number(e.target.value) || 0)}
               />

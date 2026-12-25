@@ -1,3 +1,4 @@
+import {formatStockQuantity,isMeteredStock,lineAmount,lineSubtotal,stockQuantityStep} from "./utils/stockUnits";
 import {readAndroidCounterDraft,saveAndroidCounterDraft,type AndroidCounterDraft} from "./services/androidCounterDraft";
 import {dismissAndroidPopup} from "./utils/androidBack";
 import {sameStockBarcode} from "../supabase/functions/_shared/stockBarcode";
@@ -13,6 +14,7 @@ import React, { useState, useEffect, useLayoutEffect, useRef, useMemo } from "re
 import {
   Database,
   Product,
+  StockBatch,
   CartItem,
   Sale,
   ReturnRecord,
@@ -143,7 +145,7 @@ import { biometricCheck, authenticateBiometric, getMyStaffAccessPolicy } from ".
 import { MOBILE_LOCK_SERVICES } from "./utils/mobileLockServices";
 import { supabase, getCurrentProfile, isCloudConfigured, readStoredAuthIdentity } from "./services/supabaseClient";
 import {checkoutAcknowledgement,checkoutNeedsReplay} from "./utils/saleConfirmation";
-import {cashChange,validMoney} from "./utils/counterValidation";
+import {cashChange,validMoney,validStockQuantity} from "./utils/counterValidation";
 import { resolveCheckoutLine,submitSale,enqueueScopedCheckout,enqueueScopedCustomerPayment,enqueueScopedSupplierPayment,wakeScopedPaymentQueue,deviceId, loadCloudState, saveCloudState, flushOfflineQueue, persistLocalState, startConnectivitySync, fetchLiveStock, subscribeToLiveStock, fetchLiveCatalog, subscribeToLiveCatalog, fetchFullBackup, type LiveCatalogEntry } from "./services/repository";
 import { backfillLegacyProductPhotos, deleteProductPhotoByUrl, cleanupStaleOutOfStockPhotos } from "./services/photoStorage";
 import {applyProductPhotoMigration,clearConfirmedDeletedPhotos} from "./utils/productPhotoIntegrity";
@@ -151,7 +153,7 @@ import {readScopedSnapshot,writeScopedSnapshot} from "./services/scopedSnapshotC
 import { syncOutOfStockTimestamps } from "./utils/outOfStockTracker";
 import { sqliteList } from "./services/localSqlite";
 import { mergeStoreState, sameState } from "./services/syncMerge";
-import {scopedQueueRows, pendingScopedQueueRows, hasSnapshotReview, scopeMatches, chooseSnapshotRecovery} from "./services/scopedRecovery";
+import {scopedQueueRows, pendingScopedQueueRows, hasSnapshotReview, hasPendingInventoryTransaction, scopeMatches, chooseSnapshotRecovery} from "./services/scopedRecovery";
 import { saveSnapshotRecovery, readSnapshotRecovery, clearSnapshotRecovery, archiveSnapshotRecovery, persistBulkStock } from "./services/repository";
 import {EncryptedBackupPanel} from "./components/EncryptedBackupPanel";
 import {CounterBillStatus,type DeviceSyncResult} from "./components/CounterBillStatus";
@@ -324,13 +326,13 @@ function defaultDB(): Database {
 
 class StartupConnectionTimeout extends Error {}
 
-async function withStartupDeadline<T>(request: PromiseLike<T>): Promise<T> {
+async function withStartupDeadline<T>(request: PromiseLike<T>, timeoutMs = 4000): Promise<T> {
   let timer: number | undefined;
   try {
     return await Promise.race([
       request,
       new Promise<never>((_, reject) => {
-        timer = window.setTimeout(() => reject(new StartupConnectionTimeout("Cloud connection timed out")), 4000);
+        timer = window.setTimeout(() => reject(new StartupConnectionTimeout("Startup check timed out")), timeoutMs);
       }),
     ]);
   } finally {
@@ -344,6 +346,26 @@ function isStartupTransportError(error: unknown): boolean {
   const { name, status, message } = error as { name?: string; status?: number; message?: string };
   return name === "AuthRetryableFetchError" || [0, 408, 502, 503, 504].includes(Number(status)) ||
     (status == null && /failed to fetch|fetch failed|load failed|networkerror/i.test(message || ""));
+}
+
+const profileCacheKey = (id: string) => "dsmdh_verified_profile_v1_" + id;
+function readCloudIdentity(id: string) {
+  try { return JSON.parse(localStorage.getItem(profileCacheKey(id)) || "null"); }
+  catch { return null; }
+}
+
+function readSavedShopProfile(userId: string, androidRole: string | undefined) {
+  const profile = readCloudIdentity(userId);
+  if (profile?.id !== userId || !profile.store_id ||
+      !["owner", "manager", "staff"].includes(profile.role) ||
+      !roleAllowedInAndroidShell(androidRole, profile.role)) return null;
+  if (profile.role !== "owner" && (!profile.access_enabled || isAccessWindowExpired(profile))) return null;
+  if (profile.role === "staff") {
+    const policy = readCachedStaffSession();
+    if (!policy || policy.staffId !== userId ||
+        isOutsideDailyWindow(policy.dailyStart ?? null, policy.dailyEnd ?? null)) return null;
+  }
+  return profile;
 }
 
 export default function App() {
@@ -599,6 +621,7 @@ export default function App() {
   // anyone still running one of those old, no-longer-built APKs.)
   const APP_VARIANT = (import.meta as any).env?.VITE_APP_VARIANT || "full";
   const mobileLogin = APP_VARIANT === "mobile" || APP_VARIANT === "staff";
+  const [startupIdentity] = useState(() => mobileLogin ? readStoredAuthIdentity() : null);
   const unlockScopeRef = useRef("");
   const verifiedLogin = useRef<VerifiedStaffLogin | null>(null);
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
@@ -915,6 +938,43 @@ export default function App() {
   const [biometricBusy, setBiometricBusy] = useState(false);
   const biometricFlight = useRef(false);
   const biometricAttempt = useRef<string|null>(null);
+  const [startupFingerprintBusy, setStartupFingerprintBusy] = useState(false);
+  const startupFingerprint = useRef<{
+    scope: string;
+    storeId: string;
+    role: string;
+    result: Promise<boolean | null>;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!startupIdentity || androidSessionUnlocked(startupIdentity.scope)) return;
+    const {user, scope} = startupIdentity;
+    const profile = readSavedShopProfile(user.id, ANDROID_SHELL_ROLE);
+    if (!profile || gateAttempts.lockUntil > Date.now() || !isBiometricEnabled(user.id)) return;
+
+    if (!startupFingerprint.current) {
+      // Start the system prompt while account access, the PIN revision and
+      // shop data are checked. This result alone cannot unlock the app.
+      const result = (async () => {
+        const status = await withStartupDeadline(biometricCheck(), 750).catch(() => null);
+        if (!status?.isAvailable || readStoredAuthIdentity()?.scope !== scope || !isBiometricEnabled(user.id)) return null;
+        try {
+          await authenticateBiometric("Unlock Jai Ambey");
+          return true;
+        } catch {
+          return false;
+        }
+      })();
+      startupFingerprint.current = { scope, storeId: profile.store_id, role: profile.role, result };
+    }
+    let active = true;
+    setStartupFingerprintBusy(true);
+    void startupFingerprint.current.result.then(() => {
+      if (active) setStartupFingerprintBusy(false);
+    });
+    return () => { active = false; };
+  }, [startupIdentity, ANDROID_SHELL_ROLE]);
+
   const lockScope = cloudProfile?.id && !proPinSetup && !proPinBusy && !gateLockRemaining &&
     isBiometricEnabled(cloudProfile.id)
     ? isOwnerLoginOpen && cloudProfile.role!=="staff" ? cloudProfile.id+":"+ownerLoginPurpose
@@ -941,9 +1001,11 @@ export default function App() {
     biometricFlight.current=true;
     setBiometricBusy(true);
     try {
-      if (navigator.onLine && !offlineBootstrapRef.current) await syncPinFromServer(profile.id);
       if (currentLock.current!==challenge || !isBiometricEnabled(profile.id)) return;
-      await authenticateBiometric(`Unlock as ${profile.staff_name || profile.full_name || "yourself"}`);
+      await Promise.all([
+        authenticateBiometric(`Unlock as ${profile.staff_name || profile.full_name || "yourself"}`),
+        navigator.onLine && !offlineBootstrapRef.current ? syncPinFromServer(profile.id) : undefined,
+      ]);
       const sameAccount = (!navigator.onLine || offlineBootstrapRef.current)
         ? readStoredAuthIdentity()?.scope === unlockScopeRef.current
         : (await supabase.auth.getSession()).data.session?.user.id === profile.id;
@@ -968,6 +1030,7 @@ export default function App() {
   useEffect(()=>{
     if(!mobileLogin||!biometricAvailable||biometricBusy||biometricFlight.current||
        biometricAttempt.current===lockScope||gatePassInput)return;
+    if (lockScope.endsWith(":personalPin") && startupFingerprint.current?.scope === unlockScopeRef.current) return;
     biometricAttempt.current=lockScope;
     document.activeElement instanceof HTMLElement && document.activeElement.blur();
     void handleBiometricUnlock();
@@ -1139,12 +1202,6 @@ export default function App() {
   const [editingJobCostId, setEditingJobCostId] = useState<string | null>(null);
   const [jobCostDraft, setJobCostDraft] = useState({ estCost: 0, otherCost: 0 });
 
-  // Never restore a different account's aggregate shop cache. A cached
-  // identity is only usable offline with the same persisted Auth session.
-  const profileCacheKey=(id:string)=>"dsmdh_verified_profile_v1_"+id;
-  const readCloudIdentity=(id:string)=>{
-    try{return JSON.parse(localStorage.getItem(profileCacheKey(id))||"null");}catch{return null;}
-  };
   const cacheCloudIdentity=(profile:any)=>{
     try{localStorage.setItem("dsmdh_cloud_identity_seen","1");localStorage.setItem(profileCacheKey(profile.id),JSON.stringify(profile));}catch(error){console.warn("Profile cache unavailable",error);}
   };
@@ -1245,11 +1302,25 @@ export default function App() {
     let connecting = false;
     const signedInHere = verifiedLogin.current;
     verifiedLogin.current = null;
-    const resolvePinGate = (scope: string, needsPin: boolean) => {
+    const resolvePinGate = (scope: string, needsPin: boolean, profile: {id: string; store_id: string; role: string}) => {
       if (!active) return;
       unlockScopeRef.current = scope;
-      if (!needsPin || (mobileLogin && androidSessionUnlocked(unlockScopeRef.current))) unlockGate();
-      else setGateStage("personalPin");
+      if (!needsPin || (mobileLogin && androidSessionUnlocked(scope))) {
+        unlockGate();
+        return;
+      }
+      setGateStage("personalPin");
+      const attempt = startupFingerprint.current;
+      if (attempt?.scope !== scope || attempt.storeId !== profile.store_id || attempt.role !== profile.role) return;
+      void attempt.result.then(success => {
+        if (!active || unlockScopeRef.current !== scope || readStoredAuthIdentity()?.scope !== scope ||
+            !scopeMatches(cloudBaseRef.current, {profileId:profile.id, storeId:profile.store_id})) return;
+        if (success === false) setGatePinError("Fingerprint unlock cancelled or unavailable. Use your PIN.");
+        if (success === true && isBiometricEnabled(profile.id) && gateAttempts.lockUntil <= Date.now()) {
+          persistGateAttempts({count:0,lockUntil:0});
+          unlockGate();
+        }
+      });
     };
     const restoreCachedView=(profile:NonNullable<Awaited<ReturnType<typeof getCurrentProfile>>>, recovery:Awaited<ReturnType<typeof readCloudRecovery>>)=>{
       if(!active||!recovery.cached)return false;
@@ -1265,16 +1336,8 @@ export default function App() {
     const restoreSavedShop = async () => {
       const account = readStoredAuthIdentity();
       if (!account) return false;
-      const profile = readCloudIdentity(account.user.id);
-      if (profile?.id !== account.user.id || !profile.store_id ||
-          !["owner", "manager", "staff"].includes(profile.role) ||
-          !roleAllowedInAndroidShell(ANDROID_SHELL_ROLE, profile.role)) return false;
-      if (profile.role !== "owner" && (!profile.access_enabled || isAccessWindowExpired(profile))) return false;
-      if (profile.role === "staff") {
-        const policy = readCachedStaffSession();
-        if (!policy || policy.staffId !== profile.id ||
-            isOutsideDailyWindow(policy.dailyStart ?? null, policy.dailyEnd ?? null)) return false;
-      }
+      const profile = readSavedShopProfile(account.user.id, ANDROID_SHELL_ROLE);
+      if (!profile) return false;
       const recovery = await readCloudRecovery(profile.id, profile.store_id);
       for (const candidate of recovery.review) {
         await archiveSnapshotRecovery(candidate);
@@ -1283,7 +1346,7 @@ export default function App() {
       }
       if (readStoredAuthIdentity()?.scope !== account.scope || !restoreCachedView(profile, recovery)) return false;
       setCloudUser(account.user);setCloudProfile(profile);setOwnerMode(profile.role !== "staff");
-      resolvePinGate(account.scope, cachedPinRequired(profile.id));
+      resolvePinGate(account.scope, cachedPinRequired(profile.id), profile);
       setCloudStatus("offline");
       return true;
     };
@@ -1352,6 +1415,9 @@ export default function App() {
         }
         setCloudProfile(profile);
         if(data.user&&!profile)throw new Error("Signed-in account profile unavailable");
+        const checkingPin = !reconnecting && profile?.store_id
+          ? withStartupDeadline(syncPinFromServer(profile.id)) : Promise.resolve(false);
+        void checkingPin.catch(() => {});
         const [permission,staffPolicy] = await withStartupDeadline(Promise.all([
           profile&&profile.role!=="owner" ? supabase.rpc("current_account_allowed") : null,
           profile?.role==="staff"&&!handoff?.staffPolicy ? getMyStaffAccessPolicy() : null,
@@ -1442,7 +1508,7 @@ export default function App() {
           return remote;
         }).finally(()=>window.clearTimeout(deadline));
         void remoteRead.catch(()=>{});
-        const [recovery,needsPin]=await Promise.all([readingCache,reconnecting?false:withStartupDeadline(syncPinFromServer(profile.id))]);
+        const [recovery,needsPin]=await Promise.all([readingCache,checkingPin]);
         if(!active)return;
         let usedCache=false;
         if(mobileLogin&&!remoteReady&&recovery&&!recovery.review.length){
@@ -1453,7 +1519,7 @@ export default function App() {
             &&prior.access_granted_at===profile.access_granted_at&&prior.visibility_from===profile.visibility_from
             &&prior.force_logout_at===profile.force_logout_at;
           if(compatible&&restoreCachedView(profile,recovery)){
-            resolvePinGate(sessionScope,needsPin);
+            resolvePinGate(sessionScope,needsPin,profile);
             usedCache=true;
           }
         }
@@ -1489,7 +1555,7 @@ export default function App() {
           setLiveCatalogByClientId({...byClientId, ...catalogUpdatesByClientId});
           setLiveCatalogBySku({...bySku, ...catalogUpdatesBySku});
         }).catch(error => console.warn("Live catalog initial fetch failed", error));
-        if (!reconnecting&&!usedCache) resolvePinGate(sessionScope, needsPin);
+        if (!reconnecting&&!usedCache) resolvePinGate(sessionScope, needsPin, profile);
         if (!active) return;
         offlineBootstrapRef.current=false;
         emitSyncEvent(QUEUE_WAKE);
@@ -1613,10 +1679,10 @@ export default function App() {
         // Durable local recovery precedes every cloud attempt.
         await saveSnapshotRecovery({scope:{profileId:base.profileId,storeId:base.storeId},base:base.state,local,version:base.version,conflicts:[]});
         if(!navigator.onLine||offlineBootstrapRef.current)return;
-        // The sale RPC must post before another device sees its snapshot
-        // stock and revenue. A rejected replay remains in Bills & Sync.
+        // Other devices can only see stock and ledger edits after their
+        // inventory transactions have posted successfully.
         const queued = scopedQueueRows(await sqliteList(), base);
-        if (!active || cloudBaseRef.current !== base || queued.some(row=>row.operation==="sale")) return;
+        if (!active || cloudBaseRef.current !== base || hasPendingInventoryTransaction(queued)) return;
         let version:number;
         try{version=await saveCloudState(local,base.version,base);}
         catch(error:any){
@@ -2188,6 +2254,38 @@ export default function App() {
     }
   };
 
+  const ownsCurrentStockState = () => {
+    if (cloudProfile?.store_id) {
+      return scopeMatches(cloudBaseRef.current,{profileId:cloudProfile.id,storeId:cloudProfile.store_id});
+    }
+    return !cloudBaseRef.current && !localStorage.getItem("dsmdh_cloud_identity_seen");
+  };
+
+  const saveCreatedProduct = (product: Product, openingBatch?: StockBatch): boolean => {
+    if (!ownsCurrentStockState()) return false;
+    const latest = dbRef.current;
+    if (latest.products.some(item => item.id === product.id)) return true;
+    saveState({
+      ...latest,
+      products:[...latest.products,product],
+      stockBatches:openingBatch ? [...(latest.stockBatches || []),openingBatch] : latest.stockBatches,
+    });
+    return true;
+  };
+
+  const saveStockAdjustmentState = async (before:Database, updated:Database) => {
+    if (!ownsCurrentStockState()) throw Error("Shop account changed. Check stock on the original account.");
+    const merged = mergeStoreState(before,updated,dbRef.current);
+    if (merged.conflicts.length) {
+      const base = cloudBaseRef.current;
+      if (base) {
+        await archiveSnapshotRecovery({scope:{profileId:base.profileId,storeId:base.storeId},base:before,local:updated,version:base.version,conflicts:merged.conflicts});
+      }
+      throw Error("Stock changed during the adjustment. Check the latest stock and recovery records before retrying.");
+    }
+    saveState(merged.state);
+  };
+
   const recordDamage=async(input:StockDamageInput):Promise<StockDamage>=>{
     if(!ownerMode||cloudProfile?.role==="staff")throw Error("Owner access required.");
     if(!cloudProfile?.store_id){
@@ -2486,6 +2584,7 @@ export default function App() {
   // Cart operations
   const addToCart = (product: Product, specificImei?: string) => {
     const availableStock = stockOf(product);
+    const metered = isMeteredStock(product.stockUnit);
     const explicitImei = specificImei
       ? product.units?.find(unit => [unit.imei1, unit.imei2, unit.serialNo].includes(specificImei))?.imei1
       : undefined;
@@ -2495,6 +2594,10 @@ export default function App() {
     }
 
     const existingIdx = cart.findIndex((c) => c.productId === product.id && !c.isGift);
+    if (metered && existingIdx >= 0) {
+      document.getElementById("metered-cart-" + existingIdx)?.focus();
+      return;
+    }
     if (existingIdx >= 0) {
       const existing = cart[existingIdx];
       if (existing.qty + 1 > availableStock) {
@@ -2513,7 +2616,7 @@ export default function App() {
       setCart(newCart);
     } else {
       // Find an available IMEI if mobile phone
-      const availableImeis=allocateCartImeis(product,cart,1,[],explicitImei);
+      const availableImeis=metered ? [] : allocateCartImeis(product,cart,1,[],explicitImei);
       if(!availableImeis){showToast("No available unreserved device IMEI.","red");return;}
 
       setCart([
@@ -2522,7 +2625,8 @@ export default function App() {
           productId: product.id,
           name: product.name,
           category: product.category,
-          qty: 1,
+          stockUnit: product.stockUnit,
+          qty: metered ? 0 : 1,
           price: product.sellingPrice,
           purchasePrice: product.purchasePrice,
           warrantyEnabled: product.warrantyEnabled,
@@ -2537,7 +2641,8 @@ export default function App() {
       ]);
     }
     playScanPip();
-    showToast(`Added to cart: ${product.name}`, "green");
+    if (metered) requestAnimationFrame(()=>document.getElementById("metered-cart-" + cart.length)?.focus());
+    else showToast(`Added to cart: ${product.name}`, "green");
   };
 
   // Step 5.2 — Gifts System. Adds a product to the cart as a free (₹0),
@@ -2567,6 +2672,7 @@ export default function App() {
         productId: product.id,
         name: product.name,
         category: product.category,
+        stockUnit: product.stockUnit,
         qty: 1,
         price: 0,
         purchasePrice: product.purchasePrice,
@@ -2609,6 +2715,7 @@ export default function App() {
           productId: product.id,
           name: product.name,
           category: product.category,
+          stockUnit: product.stockUnit,
           qty: 1,
           price,
           purchasePrice: product.purchasePrice,
@@ -2718,6 +2825,10 @@ export default function App() {
 
     savingCloudRef.current = true;
     try {
+      const queued = scopedQueueRows(await sqliteList(), scope);
+      if (cloudBaseRef.current !== scope || hasPendingInventoryTransaction(queued)) {
+        throw Error("Sync pending stock changes before linking this IMEI, or leave the IMEI field blank.");
+      }
       let version: number;
       try {
         version = await saveCloudState(planned.updated, scope.version, scope);
@@ -2767,8 +2878,8 @@ export default function App() {
     }
     checkoutInFlight.current=true;setCheckoutBusy(true);
     try {
-    if(cart.some(i=>!validMoney(i.price)||!Number.isSafeInteger(i.qty)||i.qty<=0)){showToast("Invalid quantity or price.","red");return;}
-    const subtotal = cart.reduce((a, i) => a + i.price * i.qty, 0);
+    if(cart.some(i=>!validMoney(i.price)||!validStockQuantity(i.qty,stockQuantityStep(i.isService ? undefined : i.stockUnit),i.isService ? undefined : i.stockUnit))){showToast("Invalid quantity or price.","red");return;}
+    const subtotal = lineSubtotal(cart);
     if(!Number.isFinite(subtotal)||!Number.isFinite(cartDiscount)||cartDiscount<0||cartDiscount>subtotal){showToast("Invalid bill amount or discount.","red");return;}
     const { taxAmount, total } = computeSaleTotals(subtotal, cartDiscount, db.settings.gstEnabled, db.settings.gstPercent);
     if (paymentMode === "Cash" && cashReceivedInput.trim() !== "") {
@@ -2919,7 +3030,7 @@ export default function App() {
       if(!prod)continue;
       const required=cartStockQuantity(cart,prod.id),available=stockOf(prod);
       if(available<required){showToast(`${prod.name}: ${available} available, ${required} required.`,"red");return;}
-      const remaining=Math.max(0,available-required);
+      const remaining=Math.max(0,round2(available-required));
       saleCaps[prod.id]=remaining;if(prod.sku)saleCaps[skuStockKey(prod.sku)]=remaining;
     }
 
@@ -2942,7 +3053,7 @@ export default function App() {
           costTotal = fifoCostTotal(consumed);
           avgCost = round2(costTotal / item.qty);
         }
-        prod.stock -= item.qty;
+        prod.stock = round2(prod.stock - item.qty);
 
         // Mark assigned IMEIs as sold
         if (item.selectedImeis && item.selectedImeis.length > 0) {
@@ -2974,6 +3085,7 @@ export default function App() {
         productId: item.productId,
         name: item.name,
         category: item.category,
+        stockUnit: item.stockUnit,
         qty: item.qty,
         price: item.price,
         ...(!quantitiesOnly ? { purchasePrice: avgCost, cost: costTotal, batchConsumption: consumed } : {}),
@@ -2998,7 +3110,7 @@ export default function App() {
         brand: prod?.brand ?? null,
         minStock: prod?.minStock ?? 0,
         costPrice: quantitiesOnly ? undefined : prod?.purchasePrice ?? avgCost,
-        stockAtSale: prod ? prod.stock + item.qty : item.qty,
+        stockAtSale: prod ? round2(prod.stock + item.qty) : item.qty,
         stockAfterSale:prod?saleCaps[prod.id]:undefined,
       };
     });
@@ -3203,7 +3315,7 @@ export default function App() {
         amountPaid,
         dueAmount,
         shopName: db.settings.shopName || "Mobile Store Pro",
-        items: saleItems.map((i) => ({ name: i.name, qty: i.qty, price: i.price })),
+        items: saleItems.map((i) => ({ name: i.name, qty: i.qty, price: i.price, stockUnit: i.stockUnit })),
         storeId: cloudProfile?.store_id,
       })
         .then((res) => {
@@ -3438,8 +3550,10 @@ export default function App() {
       showToast("Cart is empty!", "red");
       return;
     }
+    const invalidLength = cart.find(item=>isMeteredStock(item.stockUnit)&&!validStockQuantity(item.qty,0.01,item.stockUnit));
+    if (invalidLength) { showToast(`Enter the length in metres for ${invalidLength.name}.`, "red"); return; }
     if (isSplitPayment || (paymentMode === "Cash" && cashReceivedInput.trim() !== "")) {
-      const subtotal = cart.reduce((sum, item) => sum + item.price * item.qty, 0);
+      const subtotal = lineSubtotal(cart);
       const { total } = computeSaleTotals(subtotal, cartDiscount, db.settings.gstEnabled, db.settings.gstPercent);
       if (isSplitPayment && !paymentAllocationValid(total, [splitCash, splitUpi, splitCard, splitCredit].map(Number))) {
         showToast("Split payments must be non-negative and exactly match the bill total.", "red");
@@ -3455,7 +3569,7 @@ export default function App() {
     }
 
     if (isFinanceMode) {
-      const subtotal = cart.reduce((a, i) => a + i.price * i.qty, 0);
+      const subtotal = lineSubtotal(cart);
       const { total } = computeSaleTotals(subtotal, cartDiscount, db.settings.gstEnabled, db.settings.gstPercent);
       setFinanceForm((prev) => ({
         ...prev,
@@ -4264,7 +4378,7 @@ export default function App() {
       }
 
       case "sell": {
-        const subtotal = cart.reduce((a, i) => a + i.price * i.qty, 0);
+        const subtotal = lineSubtotal(cart);
         const { taxAmount, total } = computeSaleTotals(subtotal, cartDiscount, db.settings.gstEnabled, db.settings.gstPercent);
         // Step 5.2 — "Add Gift" only makes sense once a Mobile (New) or
         // Second-Hand Mobile is actually in the bill, per the plan's own
@@ -4390,7 +4504,7 @@ export default function App() {
                           </span>
                         )}
                         <div className="hint">
-                          <span className="seller-price">{inr(p.sellingPrice)}</span> {p.mrp && p.mrp>p.sellingPrice ? <s className="product-card-mrp">{inr(p.mrp)}</s>:null}<br/>Stock: <b style={{ color: available <= p.minStock ? "var(--red)" : "var(--green)" }}>{available}</b>
+                          <span className="seller-price">{inr(p.sellingPrice)}{isMeteredStock(p.stockUnit) ? "/m" : ""}</span> {p.mrp && p.mrp>p.sellingPrice ? <s className="product-card-mrp">{inr(p.mrp)}</s>:null}<br/>Stock: <b style={{ color: available <= p.minStock ? "var(--red)" : "var(--green)" }}>{formatStockQuantity(available,p.stockUnit)}</b>
                           {p.warrantyEnabled ? ` • ${p.warrantyMonths}m Warranty` : ""}
                         </div>
                       </div>
@@ -4519,7 +4633,7 @@ export default function App() {
                           ) : (
                             <div className="cart-price-box" style={{ width: "100px" }}>
                               <input
-                                type="number" inputMode="decimal" step="0.01" aria-label={"Unit price for "+item.name}
+                                type="number" inputMode="decimal" step="0.01" aria-label={(isMeteredStock(item.stockUnit) ? "Price per metre for " : "Unit price for ")+item.name}
                                 min="0"
                                 value={item.price}
                                 onChange={(e) => updateCartPrice(idx, e.target.value)}
@@ -4537,13 +4651,25 @@ export default function App() {
                                   Min {inr(priceFloor)}
                                 </div>
                               ) : (
-                                <div className="hint" style={{ fontSize: "10px", marginTop: "2px" }}>each</div>
+                                <div className="hint" style={{ fontSize: "10px", marginTop: "2px" }}>{isMeteredStock(item.stockUnit) ? "per metre" : "each"}</div>
                               )}
                             </div>
                           )}
-                          <button className="qtybtn" aria-label={"Decrease quantity of "+item.name} onClick={() => updateCartQty(idx, -1)}>-</button>
-                          <span className="qtyval">{item.qty}</span>
-                          <button className="qtybtn" aria-label={"Increase quantity of "+item.name} onClick={() => updateCartQty(idx, 1)}>+</button>
+                          {isMeteredStock(item.stockUnit) && !item.isGift ? (
+                            <label className="hint">Metres
+                              <input id={"metered-cart-" + idx} style={{width:"4.5rem"}} type="number"
+                                aria-label={"Metres for "+item.name} min="0.01" step="0.01" inputMode="decimal"
+                                defaultValue={item.qty || ""} key={item.productId}
+                                onChange={event=>{
+                                  const metres=Number(event.target.value)||0;
+                                  setCart(current=>current.map((line,index)=>index===idx ? {...line,qty:metres} : line));
+                                }} />
+                            </label>
+                          ) : <>
+                            <button className="qtybtn" aria-label={"Decrease quantity of "+item.name} onClick={() => updateCartQty(idx, -1)}>-</button>
+                            <span className="qtyval">{formatStockQuantity(item.qty,item.stockUnit)}</span>
+                            <button className="qtybtn" aria-label={"Increase quantity of "+item.name} onClick={() => updateCartQty(idx, 1)}>+</button>
+                          </>}
                           <button className="btn sm danger" aria-label={"Remove "+item.name+" from cart"} onClick={() => removeCartLine(idx)}>
                             ✕
                           </button>
@@ -5515,7 +5641,8 @@ export default function App() {
             initialProductId={stockAdjustmentProductId}
             onOpenDamage={productId=>{setDamageProductId(productId);setCurrentPage("damagedStock");}}
             storeId={cloudProfile?.store_id}
-            onUpdate={() => saveState({ ...db })}
+            profileId={cloudProfile?.id}
+            onUpdate={updated=>saveStockAdjustmentState(db,updated)}
             toast={showToast}
           />
         );
@@ -6215,6 +6342,17 @@ export default function App() {
     );
   }
 
+  if (mobileLogin && !gateUnlocked && ((!cloudReady && (startupIdentity || cloudUser)) ||
+      (gateStage === "personalPin" && startupFingerprintBusy))) {
+    return <div className="jam-opening" role="status" aria-label="Opening Jai Ambey…">
+      <div className="jam-launch-content" aria-hidden="true">
+        <div className="jam-launch-emblem"><img src="./jai-ambey-logo.png" width="512" height="512" alt="" /></div>
+        <p className="jam-launch-greeting" lang="hi">॥ जय माता दी ॥</p>
+        <p className="jam-launch-title">Jai Ambey</p>
+      </div>
+    </div>;
+  }
+
   if (!gateUnlocked) {
     const devotionalLogin=gateStage==="staffAuth"&&(APP_VARIANT==="mobile"||APP_VARIANT==="staff");
     const locked = gateAttempts.lockUntil > Date.now();
@@ -6901,7 +7039,8 @@ export default function App() {
           onClose={() => setIsAddProductOpen(false)}
           db={db}
           storeId={cloudProfile?.store_id}
-          onCreated={() => saveState({ ...db })}
+          profileId={cloudProfile?.id}
+          onCreated={saveCreatedProduct}
           toast={showToast}
           hideCostFields={isStaffIdentity}
           onStockInward={openBarcodeInward}
@@ -6919,7 +7058,8 @@ export default function App() {
           onOpenBulkGlass={() => requireOwner(() => { setIsQuickStockAddOpen(false); setIsBulkGlassOpen(true); })}
           db={db}
           storeId={cloudProfile?.store_id}
-          onCreated={() => saveState({ ...db })}
+          profileId={cloudProfile?.id}
+          onCreated={saveCreatedProduct}
           onSaveTemplates={templates=>saveState({...dbRef.current,settings:{...dbRef.current.settings,glassStockTemplates:templates}})}
           toast={showToast}
         />
@@ -7290,7 +7430,7 @@ export default function App() {
                 const totalSpent = pastSales.reduce((sum, s) => sum + s.total, 0);
                 const isVip = totalSpent >= 20000 || pastSales.length >= 4;
 
-                const cartSubtotal = cart.reduce((a, i) => a + i.price * i.qty, 0);
+                const cartSubtotal = lineSubtotal(cart);
                 const vipDiscountAmt = Math.round(cartSubtotal * 0.05);
 
                 return (

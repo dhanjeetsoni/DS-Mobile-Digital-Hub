@@ -25,7 +25,7 @@ const checks = [
   ["No fake barcode image-data-as-SKU path", !/onScan\(result\)\s*;/.test(fs.readFileSync(path.join(root,"src/components/CameraScannerModal.tsx"),"utf8"))],
   ["FIFO has no purchase-price fallback argument", !/consumeFIFO\([^\n]+fallbackPrice/.test(fs.readFileSync(path.join(root,"src/utils/fifoEngine.ts"),"utf8"))],
   ["Server exposes health endpoint", /\/api\/health/.test(fs.readFileSync(path.join(root,"server.ts"),"utf8"))],
-  ["Server has production SPA serving", /express\.static\(dist/.test(fs.readFileSync(path.join(root,"server.ts"),"utf8"))],
+  ["Server has production SPA serving", /app\.get\("\*",[^\n]+sendFile\(path\.join\(dist, "index\.html"\)/.test(fs.readFileSync(path.join(root,"server.ts"),"utf8"))],
   ["Offline SQLite uses IndexedDB persistence", /indexedDB\.open\("ds-mobile-digital-hub"/.test(fs.readFileSync(path.join(root,"src/services/localSqlite.ts"),"utf8"))],
   ["Offline queue preserves operation id", /sqliteEnqueue\(operation, entity, \{ operationId, deviceId, payload, scope \}, operationId\)/.test(fs.readFileSync(path.join(root,"src/services/repository.ts"),"utf8"))],
   ["Offline replay retains original operation and account scope", (() => { const repo = fs.readFileSync(path.join(root,"src/services/repository.ts"),"utf8"); return repo.includes("envelope?.scope?.storeId !== profile.store_id") && repo.includes("envelope?.scope?.profileId !== profile.id") && repo.includes("envelope.operationId !== operationId") && repo.includes("ignoreDuplicates: true"); })()],

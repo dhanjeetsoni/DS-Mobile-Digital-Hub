@@ -1,5 +1,5 @@
 import {checkoutImeiFixture,exerciseCheckoutImei} from "./fixtures/checkout-imei.mjs";
-import {checkBulkGlassStock} from "./fixtures/bulk-glass-stock.mjs";
+import {checkBulkGlassStock, createBulkGlassQueueFixture} from "./fixtures/bulk-glass-stock.mjs";
 import {counterBillFixture, checkCounterBillStatus} from "./fixtures/counter-bill-status.mjs";
 import {chromium} from "playwright";
 import {execFileSync,spawn} from "node:child_process";
@@ -105,10 +105,14 @@ for(const role of ["staff","manager"]){
   assert(/^https?:\/\/(tauri\.localhost|localhost)(:\d+)?$/.test(url),"Unexpected native origin "+url);
     const state=scopedCatalog(role);
     const checkoutDevice=checkoutImeiFixture(state, role, shop);
+    const bulkGlass=createBulkGlassQueueFixture({customerName:"QA Android customer",customerRole:role});
     let nativeSalePosts=0;
     let stockPhotoScans=0,glassWrites=0;
     let signInCount=0,hasPin=false,disabled=false,serverStock=10,stockReadFailed=false,stockReadCount=0,lastStock=9,createdDemoStock=0,latePageReads=0;const unexpected=[],errors=[],rpcCalls=[];
     p.on("pageerror",e=>errors.push(e.message));
+    p.on("console",message=>{
+     if(message.text().startsWith("Background sync failed"))console.log(role,message.text());
+    });
     // Fail-safe isolation: every non-local request is intercepted, no real database,
     // credential, provider, device registration or external notification can be touched.
     await ctx.route("**/*",async route=>{
@@ -120,6 +124,8 @@ for(const role of ["staff","manager"]){
      if(req.method()==="OPTIONS")return route.fulfill({status:204,headers});
      const checkoutResponse=checkoutDevice.route(u, req, json);
      if(checkoutResponse)return checkoutResponse;
+     const bulkGlassResponse=bulkGlass.route(u,req,role,json);
+     if(bulkGlassResponse)return bulkGlassResponse;
      if(u.pathname==="/auth/v1/token"){
       signInCount++;
       const b=req.postDataJSON();
@@ -396,7 +402,11 @@ for(const role of ["staff","manager"]){
       await p.getByRole("textbox",{name:"Find a tool"}).fill("products");
       await p.locator('[data-command-key="products"]').click();
       await checkBulkGlassStock(p);
-      results.push({platform,role,feature:"bulk tempered and curved glass on native Android",status:"functional"});
+      for(let attempt=0;attempt<120&&bulkGlass.processedStockCount()<2;attempt++){
+       await new Promise(resolve=>setTimeout(resolve,250));
+      }
+      assert.equal(bulkGlass.processedStockCount(),2,"Bulk glass stock did not finish syncing before the IMEI checkout: "+JSON.stringify(bulkGlass.stockQueueStatus()));
+      results.push({platform,role,feature:"bulk tempered and curved glass with scoped catalog sync on native Android",status:"functional"});
       // Actual production-variant UI navigation, not a desktop build
       // merely resized to phone width. Mock data only, no live writes.
       for(const key of modules){

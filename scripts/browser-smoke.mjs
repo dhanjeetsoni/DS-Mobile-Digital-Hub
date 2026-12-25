@@ -27,6 +27,18 @@ try{
   assert.equal(res.status,401,"Anonymous AI API request accepted: "+route);
  }
  console.log("PASS production API health and all registered anonymous AI endpoint denials");
+ const apiUrl="http://127.0.0.1:"+apiPort;
+ const productionIndex=await fetch(apiUrl);
+ assert.equal(productionIndex.status,200,"Bundled Express did not serve the app shell");
+ const productionHtml=await productionIndex.text();
+ const scriptPath=productionHtml.match(/<script type="module"[^>]+src="([^"]+)"/)?.[1];
+ assert(scriptPath,"Production app shell has no entry script");
+ const entryResponse=await fetch(apiUrl+scriptPath);
+ assert.equal(entryResponse.status,200);
+ assert.match(entryResponse.headers.get("content-type")||"",/javascript/);
+ assert.equal((await fetch(apiUrl+"/server.mjs.map")).status,404);
+ assert.equal((await fetch(apiUrl+"/assets/missing.js")).status,404);
+ console.log("PASS bundled Express serves the app and assets, with the server source map private");
  browser=await chromium.launch({headless:true});
  // Exercise the actual IndexedDB implementation in a separate browser context.
  // Temporary CI-only file in the preview output; removed before test exit.
@@ -56,6 +68,17 @@ try{
  assert.deepEqual(recovered,{length:10000,last:"latest unsynced change",version:4,other:null});
  await recoveryContext.close();
  console.log("PASS IndexedDB durable scoped 10,000-product cache recovery after reload and cross-account isolation");
+ const firstVisit=await browser.newContext();
+ const firstPage=await firstVisit.newPage();
+ await firstPage.goto(apiUrl,{waitUntil:"load"});
+ await firstPage.waitForFunction(()=>!!navigator.serviceWorker.controller,{},{timeout:30000});
+ await firstPage.close();
+ await firstVisit.setOffline(true);
+ const coldOffline=await firstVisit.newPage();
+ await coldOffline.goto(apiUrl,{waitUntil:"domcontentloaded"});
+ await coldOffline.getByText("Owner Confidential Area",{exact:true}).first().waitFor({timeout:30000});
+ await firstVisit.close();
+ console.log("PASS production app opens offline after one online visit and a closed tab");
  const page=await browser.newPage({viewport:{width:1440,height:900}});
  const errors=[];page.on("pageerror",e=>errors.push(e.message));
  const setupLocalOwner=async p=>{
@@ -154,6 +177,59 @@ try{
  console.log("PASS actual local-only counter-service checkout, invoice and persisted payment");
  await owner.getByRole("button",{name:"Close invoice",exact:true}).click();
  await owner.locator("#print-area").waitFor({state:"detached"});
+ // Add a wire by length through the normal owner editor, then sell 2.5 m.
+ await owner.getByRole("textbox",{name:"Search tools"}).fill("products");
+ await owner.locator('[data-tool-key="products"]').click();
+ await owner.getByRole("button",{name:/Add New Item/}).click();
+ const wireEditor=owner.locator(".ds-product-editor");
+ await wireEditor.getByRole("button",{name:"Enter manually",exact:true}).click();
+ await wireEditor.getByPlaceholder("Search model or product").fill("CI Copper Wire");
+ await wireEditor.getByPlaceholder("Brand name").fill("CI Wire Brand");
+ await wireEditor.getByRole("combobox",{name:"Product category",exact:true}).selectOption("Wire (per metre)");
+ await wireEditor.getByLabel("Stock length (m)").fill("6.35");
+ await wireEditor.getByLabel(/Selling Price.*₹\/m/).fill("20.01");
+ await wireEditor.locator(".field").filter({hasText:"Original / Purchase Price"}).locator("input").fill("10.01");
+ await wireEditor.getByRole("button",{name:"Save Product to Catalog",exact:true}).click();
+ await wireEditor.waitFor({state:"detached"});
+ await owner.getByText("Sales / New Bill",{exact:true}).first().click();
+ await owner.getByLabel("Search products to sell").fill("CI Copper");
+ await owner.locator(".seller-product").filter({hasText:"CI Copper Wire"}).getByRole("button",{name:"Add to Bill"}).click();
+ const metres=owner.getByRole("spinbutton",{name:"Metres for CI Copper Wire"});
+ assert.equal(await metres.inputValue(),"");
+ await metres.fill("2.5");
+ await owner.getByRole("button",{name:/Complete Checkout & Print Bill/}).click();
+ await owner.getByRole("button",{name:"Generate & Print Invoice"}).click();
+ await owner.getByText("2.5 m",{exact:true}).first().waitFor();
+ const wireBill=await owner.evaluate(()=>{
+   const db=JSON.parse(localStorage.getItem("dsmdh_cache_v4")||localStorage.getItem("dsmdh_db_v2"));
+   const product=db.products.find(p=>p.name==="CI Copper Wire");
+   const bill=db.sales.find(s=>s.items.some(i=>i.productId===product.id));
+   return {stock:product.stock,total:bill.total,qty:bill.items[0].qty,cost:bill.items[0].cost};
+ });
+ assert.deepEqual(wireBill,{stock:3.85,total:50.03,qty:2.5,cost:25.03});
+ await owner.getByRole("button",{name:"Close invoice",exact:true}).click();
+ console.log("PASS owner wire setup, fractional checkout, invoice unit, FIFO cost and remaining length");
+ await owner.getByRole("textbox",{name:"Search tools"}).fill("stockadjust");
+ await owner.locator('[data-tool-key="stockadjust"]').click();
+ const productSelect=owner.getByLabel("Select Product to Adjust");
+ const wireOption=productSelect.getByRole("option",{name:/CI Copper Wire/});
+ await productSelect.selectOption(await wireOption.getAttribute("value"));
+ await owner.getByLabel("Adjustment Mode").selectOption("SUBTRACT");
+ await owner.getByLabel("Adjustment Quantity (m)").fill("4");
+ await owner.getByRole("button",{name:"Save Stock Adjustment",exact:true}).click();
+ await owner.getByText("The adjustment exceeds available stock.",{exact:true}).waitFor();
+ assert.equal(await productSelect.inputValue(),await wireOption.getAttribute("value"));
+ await owner.getByLabel("Adjustment Quantity (m)").fill("0.25");
+ await owner.getByRole("button",{name:"Save Stock Adjustment",exact:true}).click();
+ await owner.getByText("Stock for CI Copper Wire updated: 3.85 ➔ 3.6",{exact:true}).waitFor();
+ const adjustedWire=await owner.evaluate(()=>{
+   const db=JSON.parse(localStorage.getItem("dsmdh_cache_v4")||localStorage.getItem("dsmdh_db_v2"));
+   const product=db.products.find(p=>p.name==="CI Copper Wire");
+   return {stock:product.stock,remaining:db.stockBatches.filter(b=>b.productId===product.id).reduce((sum,b)=>sum+b.remainingQty,0),
+     adjustments:db.stockAdjustments.filter(a=>a.productId===product.id).map(a=>a.delta)};
+ });
+ assert.deepEqual(adjustedWire,{stock:3.6,remaining:3.6,adjustments:[-0.25]});
+ console.log("PASS stock adjustment rejects an overdraw and records fractional FIFO and history together");
  // Exercise the one-tap cybercafe entry as a distinct sale source, not a POS duplicate.
  await owner.getByRole("textbox",{name:"Search tools"}).fill("xeroxGrid");
  await owner.locator('[data-tool-key="xeroxGrid"]').click();

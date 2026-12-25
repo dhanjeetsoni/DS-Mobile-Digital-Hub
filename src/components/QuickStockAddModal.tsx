@@ -11,7 +11,7 @@ import {getPriceSuggestion,type PriceSuggestion} from "../utils/aiOcr";
 import {compressImageForScan,compressImageToDataUrl} from "../utils/imageCompress";
 import {uploadProductPhotoOrFallback} from "../services/photoStorage";
 import {isCloudConfigured} from "../services/supabaseClient";
-import {queueOfflineOperation,upsertProductCatalog} from "../services/repository";
+import {saveNewCatalogProduct} from "../services/repository";
 import {LatestDraft,validMoney,validStockQuantity} from "../utils/counterValidation";
 import {GLASS_CATEGORY,GLASS_QUALITIES,glassPrice,glassStockName,productKey,type GlassQuality} from "../utils/glassStock";
 import {detectBrandFromModel} from "../utils/phoneModelCatalog";
@@ -27,15 +27,18 @@ interface QuickStockAddModalProps {
   onClose:()=>void;
   db:Database;
   storeId?:string;
-  onCreated:(product:Product)=>void;
+  profileId?:string;
+  onCreated:(product:Product,openingBatch:StockBatch)=>boolean;
   onSaveTemplates:(templates:GlassStockTemplate[])=>void;
   toast:(msg:string,type?:"green"|"red"|"amber")=>void;
 }
 
-export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,onOpenBulkGlass,onStockInward,db,storeId,onCreated,onSaveTemplates,toast}:QuickStockAddModalProps) {
+export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,onOpenBulkGlass,onStockInward,db,storeId,profileId,onCreated,onSaveTemplates,toast}:QuickStockAddModalProps) {
   const fileInput=useRef<HTMLInputElement>(null);
   const backInput=useRef<HTMLInputElement>(null);
   const readingFlight=useRef(false);
+  const savingFlight=useRef(false);
+  const [saving,setSaving]=useState(false);
   const generation=useRef(new LatestDraft());
   const [quality,setQuality]=useState<GlassQuality|"">("");
   const [line,setLine]=useState("");
@@ -161,8 +164,8 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,onOpenBulkGl
     toast("Glass prices and wholesaler saved as a template.","green");
   };
 
-  const save=()=>{
-    if(readingFlight.current||matchingBarcode)return;
+  const save=async()=>{
+    if(readingFlight.current||matchingBarcode||savingFlight.current)return;
     if(!validStockQuantity(qty,1)){toast("Enter a whole stock quantity.","amber");return;}
     if(!validPrices())return;
     const compatibleModels=splitModels(models);
@@ -188,12 +191,20 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,onOpenBulkGl
       id:uid("batch"),productId:product.id,qty,remainingQty:qty,purchasePrice:purchase??0,
       date:todayStr(),supplier:supplier.trim(),source:"opening-stock",ref:product.id,createdAt:product.createdAt,
     };
-    db.products.push(product);(db.stockBatches??=[]).push(opening);
-    onCreated(product);
-    if(isCloudConfigured&&storeId){
-      void upsertProductCatalog(storeId,product)
-        .catch(()=>queueOfflineOperation("product","products",{product},crypto.randomUUID()))
-        .catch(()=>toast("Draft saved locally. Cloud sync needs a retry.","amber"));
+    savingFlight.current=true;
+    setSaving(true);
+    try {
+      if (isCloudConfigured && storeId) {
+        if (!profileId) throw Error("Wait for the shop account to load.");
+        await saveNewCatalogProduct(product,{profileId,storeId});
+      }
+      if (!onCreated(product,opening)) throw Error("Shop account changed. Reopen it to check the saved stock.");
+    } catch (error) {
+      toast(error instanceof Error ? error.message : "Could not safely save this product.","red");
+      return;
+    } finally {
+      savingFlight.current=false;
+      setSaving(false);
     }
     setSessionCount(n=>n+1);reset(Boolean(quality&&repeat));toast("Item saved in Stock Review Queue.","green");
   };
@@ -261,6 +272,6 @@ export function QuickStockAddModal({isOpen,onClose,onOpenBillReview,onOpenBulkGl
     </div>}
     <StockPhotoWarning front={!!photo} back={!!backPhoto} />
     <div className="modal-actions"><button className="btn" type="button" onClick={onClose}>Done</button>
-      <button className="btn primary" type="button" disabled={reading||!!matchingBarcode} onClick={save}>Save pending &amp; add next</button></div>
+      <button className="btn primary" type="button" disabled={reading||!!matchingBarcode||saving} onClick={save}>Save pending &amp; add next</button></div>
   </section></div>;
 }

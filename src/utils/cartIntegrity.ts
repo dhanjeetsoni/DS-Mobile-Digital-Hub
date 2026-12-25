@@ -1,8 +1,12 @@
+import {isMeteredStock} from "./stockUnits";
+import {validStockQuantity} from "./counterValidation";
+import {round2} from "./indianCurrency";
 import type {CartItem,Product} from "../types";
 import {isPhoneProduct} from "./checkoutImeis";
-export function cartStockQuantity(cart:CartItem[],productId:string,excludeIndex=-1){return cart.reduce((n,i,index)=>index!==excludeIndex&&i.productId===productId&&!i.isService?n+i.qty:n,0);}
+export function cartStockQuantity(cart:CartItem[],productId:string,excludeIndex=-1){return round2(cart.reduce((n,i,index)=>index!==excludeIndex&&i.productId===productId&&!i.isService?n+i.qty:n,0));}
 export function allocateCartImeis(product:Product,cart:CartItem[],quantity:number,existing:string[]=[],specific?:string,excludeIndex=-1):string[]|null{
- if(!Number.isSafeInteger(quantity)||quantity<1)return null;
+ if(isMeteredStock(product.stockUnit))return !specific&&!product.units?.length&&validStockQuantity(quantity,0.01,product.stockUnit)?[]:null;
+ if(!validStockQuantity(quantity,1))return null;
  const used=new Set(cart.flatMap((i,n)=>n===excludeIndex?[]:i.selectedImeis||[]));
  const units=product.units||[];
  // Staff projections and legacy products may not expose registered units.

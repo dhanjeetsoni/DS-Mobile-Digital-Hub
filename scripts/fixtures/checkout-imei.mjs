@@ -215,9 +215,28 @@ export async function exerciseCheckoutImei(page, role, fixture, { reload = false
     await input.fill(imei);
   }
   await checkLayout?.();
+  // The app's checkout messages are transient. Keep them for failures
+  // even when the invoice timeout is longer than the toast is visible.
+  await page.evaluate(() => {
+    const messages = new Set();
+    const observer = new MutationObserver(() => {
+      for (const toast of document.querySelectorAll(".toast")) messages.add(toast.textContent);
+    });
+    observer.observe(document.body, {subtree:true, childList:true, characterData:true});
+    window.readCheckoutTestMessages = () => {
+      observer.disconnect();
+      return [...messages];
+    };
+  });
   await submit.click();
   const close=page.getByRole("button",{name:"Close invoice",exact:true});
-  await close.waitFor({timeout:30000});
+  try {
+    await close.waitFor({timeout:30000});
+  } catch (error) {
+    const messages = await page.evaluate(() => window.readCheckoutTestMessages());
+    throw new Error("Invoice did not open after submitting checkout. App messages: " + JSON.stringify(messages), {cause:error});
+  }
+  await page.evaluate(() => window.readCheckoutTestMessages());
   await page.getByText(receipt,{exact:true}).first().waitFor();
   await page.getByText("Bill photos",{exact:true}).click();
   await page.getByAltText("Saved bill photo 1",{exact:true}).waitFor();

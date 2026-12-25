@@ -1,9 +1,17 @@
-import {describe,it,expect} from "vitest";import {scopeMatches,scopedQueueRows,pendingScopedQueueRows,hasSnapshotReview,chooseSnapshotRecovery} from "./scopedRecovery";import type {Database} from "../types";
+import {describe,it,expect} from "vitest";import {scopeMatches,scopedQueueRows,pendingScopedQueueRows,hasSnapshotReview,hasPendingInventoryTransaction,chooseSnapshotRecovery} from "./scopedRecovery";import type {Database} from "../types";
 const scope={profileId:"owner",storeId:"shop"},other={profileId:"staff",storeId:"shop"};
 const db=(a:number,b:number)=>({products:[{id:"a",n:a},{id:"b",n:b}],settings:{}} as unknown as Database);
 const prior=(local:Database,base=db(1,1))=>({scope,base,local,version:2,conflicts:[]});
 const cache=(local:Database,base=db(1,1))=>({...scope,base,local,version:2,savedAt:10});
 describe("account-scoped local recovery",()=>{
+ it("holds inventory snapshots until each queued transaction is confirmed in the same shop account",()=>{
+  const row=(operation:string,account=scope)=>[operation,operation,"inventory",JSON.stringify({scope:account})];
+  for(const operation of ["sale","purchase","stock_adjustment","product","return","exchange"]){
+   expect(hasPendingInventoryTransaction(scopedQueueRows([row(operation)],scope))).toBe(true);
+   expect(hasPendingInventoryTransaction(scopedQueueRows([row(operation,other)],scope))).toBe(false);
+  }
+  expect(hasPendingInventoryTransaction(scopedQueueRows([row("snapshot_recovery"),row("supplier")],scope))).toBe(false);
+ });
  it("never displays or exports another account, another shop, or unscoped entries",()=>{const row=(id:string,s:any)=>[id,"sale","invoice",JSON.stringify({scope:s})];expect(scopedQueueRows([row("a",scope),row("b",other),row("c",{...scope,storeId:"other"}),row("d",null),["bad","sale","invoice","{"]],scope).map(x=>x.id)).toEqual(["a"]);expect(scopeMatches(null,scope)).toBe(false);});
  it("stops counting a recovery only after the confirmed state contains its edit", () => {
   const applied = ["a","snapshot_conflict","store_state",JSON.stringify({...prior(db(2,1)),conflicts:["products[a]"]})];

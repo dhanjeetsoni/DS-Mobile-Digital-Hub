@@ -1,5 +1,5 @@
 import {syncBillPhotos} from "./saleBillPhotos";
-import {checkoutAcknowledgement,requireReceiptReference} from "../utils/saleConfirmation";
+import {checkoutAcknowledgement,checkoutNeedsReplay,requireReceiptReference} from "../utils/saleConfirmation";
 import { supabase, getCurrentProfile } from "./supabaseClient";
 import type { Database,Product,Sale,SaleItem } from "../types";
 import {collectCatalogRows,stockMapFromRows} from "../utils/liveCatalogPagination";
@@ -276,7 +276,7 @@ export function subscribeToLiveCatalog(storeId: string, onChange: (clientId: str
  * blob stays the app's fast read cache.
  */
 export async function upsertProductCatalog(storeId: string, product: any): Promise<string> {
-  const { data, error } = await supabase.rpc("upsert_product_catalog", {
+  const result = await supabase.rpc(product.stockUnit==="meter" ? "upsert_meter_product_catalog" : "upsert_product_catalog", {
     p_store_id: storeId,
     p_local_id: String(product.id),
     p_sku: product.sku ?? null,
@@ -334,8 +334,7 @@ export async function upsertProductCatalog(storeId: string, product: any): Promi
     // caller regardless of what's sent here (defense in depth).
     p_review_status: product.reviewStatus === "pending_review" ? "pending_review" : "live",
   });
-  if (error) throw error;
-  return data as string;
+  return checkoutAcknowledgement(result);
 }
 
 /**
@@ -457,9 +456,12 @@ async function readOfflineQueueScope(): Promise<{ storeId: string; profileId: st
 // This operation is bound to the already verified caller's account before
 // awaiting disk I/O, rather than resolving a potentially changed login later.
 export async function enqueueScopedCheckout(scope:{profileId:string;storeId:string},operation:"sale"|"customer",payload:unknown,operationId:string){
+ await enqueueScopedOperation(scope,operation,operation==="sale"?"sales":"customers",payload,operationId);
+}
+async function enqueueScopedOperation(scope:{profileId:string;storeId:string},operation:string,entity:string,payload:unknown,operationId:string){
  const {profileId,storeId}=scope;
- if(!profileId||!storeId||!operationId)throw Error("Verified checkout account required.");
- await sqliteEnqueue(operation,operation==="sale"?"sales":"customers",{operationId,deviceId,payload,scope:{profileId,storeId}},operationId);
+ if(!profileId||!storeId||!operationId)throw Error("Verified shop account required.");
+ await sqliteEnqueue(operation,entity,{operationId,deviceId,payload,scope:{profileId,storeId}},operationId);
  emitSyncEvent(QUEUE_CHANGED);
  emitSyncEvent(QUEUE_WAKE);
 }
@@ -476,8 +478,13 @@ export async function queueOfflineOperation(
   operation: SyncOperation | string,
   entity: string,
   payload: unknown,
-  operationId = crypto.randomUUID()
+  operationId: string = crypto.randomUUID(),
+  expectedScope?: {profileId: string; storeId: string},
 ) {
+  if (expectedScope) {
+    await enqueueScopedOperation(expectedScope,operation,entity,payload,operationId);
+    return operationId;
+  }
   const profile = typeof navigator!=="undefined"&&!navigator.onLine?null:await getCurrentProfile().catch(() => null);
   const scope = profile?.store_id ? { storeId: String(profile.store_id), profileId: String(profile.id) } : await readOfflineQueueScope();
   if (profile?.store_id) rememberOfflineQueueScope(String(profile.id), String(profile.store_id));
@@ -508,6 +515,19 @@ export async function queueOfflineOperation(
   return operationId;
 }
 
+export async function saveNewCatalogProduct(product: Product, scope: {profileId: string; storeId: string}) {
+  if (navigator.onLine) {
+    try {
+      await assertReplayScope({id:scope.profileId,store_id:scope.storeId});
+      await upsertProductCatalog(scope.storeId, product);
+      return;
+    } catch (error) {
+      if (!checkoutNeedsReplay(error)) throw error;
+    }
+  }
+  await queueOfflineOperation("product", "products", {product}, crypto.randomUUID(), scope);
+}
+
 type QueueScope={store_id:string;id:string};
 async function assertReplayScope(scope:QueueScope){
   const {data,error}=await supabase.auth.getSession();
@@ -527,13 +547,24 @@ async function removeMatchingLocal(operationId:string,scope:QueueScope){
   try{const e=JSON.parse(String(local[3]));if(e.scope?.storeId===scope.store_id&&e.scope?.profileId===scope.id&&e.deviceId===deviceId&&e.operationId===operationId){await sqliteRemove(operationId);emitSyncEvent(QUEUE_CHANGED);}}catch(e){console.warn("Local queue cleanup deferred",e);}
 }
 
-type CheckoutLine = Pick<SaleItem,"productId"|"qty"|"price"|"name"|"category"|"warrantyEnabled"|"warrantyMonths"|"warrantyStart"|"warrantyEnd"|"selectedImeis"|"imeiOmitted"|"isGift"|"isService"|"customQuote"|"purchasePrice"> & {
+type CheckoutLine = Pick<SaleItem,"productId"|"qty"|"price"|"name"|"category"|"warrantyEnabled"|"warrantyMonths"|"warrantyStart"|"warrantyEnd"|"selectedImeis"|"imeiOmitted"|"isGift"|"isService"|"customQuote"|"purchasePrice"|"stockUnit"> & {
   sku?:string | null;
   brand?:string | null;
   minStock?:number;
   costPrice?:number | null;
   stockAtSale?:number;
 };
+
+export async function resolveMeterProductId(storeId:string, productId:string):Promise<string> {
+  // The generic resolver can create a pieces-based product. Wait for the
+  // metered catalogue registration before posting its first transaction.
+  if (isUuid(productId)) return productId;
+  const {data,error}=await supabase.from("products_staff_view").select("id").eq("store_id",storeId)
+    .eq("client_id",productId).maybeSingle();
+  if (error) throw error;
+  if (!data?.id) throw Error("Metered catalogue sync pending. Retry after product registration.");
+  return data.id;
+}
 
 // The split-sale idempotency check compares the entire line payload. Use the
 // same defaults when the counter first sends it and when the queue retries it.
@@ -543,14 +574,16 @@ export async function resolveCheckoutLine(storeId: string, item: CheckoutLine) {
     service_note:item.customQuote ?? null, quantity:item.qty, unit_price:item.price,
   };
 
-  const resolution = await supabase.rpc("resolve_product_for_sale", {
+  const resolution = item.stockUnit==="meter" ? null : await supabase.rpc("resolve_product_for_sale", {
     p_store_id:storeId, p_local_id:String(item.productId), p_sku:item.sku ?? null,
     p_model:item.name ?? null, p_brand:item.brand ?? null, p_category:item.category ?? null,
     p_cost_price:item.costPrice ?? item.purchasePrice ?? 0, p_selling_price:item.price,
     p_stock_qty:item.stockAtSale ?? 0, p_min_stock:item.minStock ?? 0,
   });
   return {
-    product_id:checkoutAcknowledgement(resolution), quantity:item.qty, unit_price:item.price,
+    product_id:resolution ? checkoutAcknowledgement(resolution) : await resolveMeterProductId(storeId,item.productId),
+    quantity:item.qty, unit_price:item.price,
+    ...(item.stockUnit ? {stock_unit:item.stockUnit} : {}),
     selected_imeis:Array.isArray(item.selectedImeis) ? item.selectedImeis : [],
     ...(item.imeiOmitted === true ? { imei_omitted: true } : {}),
     is_gift:item.isGift ?? false, warranty_enabled:item.warrantyEnabled,
@@ -632,6 +665,10 @@ async function processOperation(row: any, storeId: string) {
     // Same class of bug as "sale"/"stock_adjustment" above — a queued
     // purchase's items only ever carry the client-local product id.
     const resolvedItems = await Promise.all((purchase.items || []).map(async (item: any) => {
+      if(item.stockUnit==="meter") return {
+        product_id:await resolveMeterProductId(storeId,String(item.productId)),
+        quantity:item.qty,purchase_price:item.purchasePrice,stock_unit:"meter",
+      };
       const { data: realId, error: resolveError } = await supabase.rpc("resolve_product_for_sale", {
         p_store_id: storeId,
         p_local_id: String(item.productId),
@@ -672,7 +709,7 @@ async function processOperation(row: any, storeId: string) {
     // syntax for type uuid" on every single retry (one queued row hit 311
     // attempts, all identical failures) and never actually adjusted stock.
     // Resolve/find-or-create the real product uuid first, same as "sale".
-    const { data: realProductId, error: resolveError } = await supabase.rpc("resolve_product_for_sale", {
+    const resolution=adj.stockUnit==="meter" ? null : await supabase.rpc("resolve_product_for_sale", {
       p_store_id: storeId,
       p_local_id: String(adj.productId),
       p_sku: adj.sku ?? null,
@@ -684,7 +721,8 @@ async function processOperation(row: any, storeId: string) {
       p_stock_qty: adj.stockQty ?? 0,
       p_min_stock: adj.minStock ?? 0,
     });
-    if (resolveError) throw resolveError;
+    if (resolution?.error) throw resolution.error;
+    const realProductId=resolution ? resolution.data : await resolveMeterProductId(storeId,String(adj.productId));
 
     const { data: movementId, error } = await supabase.rpc("atomic_apply_stock_adjustment_checked", {
       p_store_id: storeId,

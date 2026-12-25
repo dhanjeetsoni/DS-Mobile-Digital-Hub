@@ -1,3 +1,5 @@
+import {validStockQuantity} from "./counterValidation";
+import {stockQuantityStep} from "./stockUnits";
 import type {Database, Product, StockDamage} from "../types";
 import {consumeFIFO,fifoCostTotal,getBatchesForProduct,nowTimeStr,todayStr} from "./fifoEngine";
 import {round2} from "./indianCurrency";
@@ -25,8 +27,7 @@ export function writeOffLocalDamage(db:Database,input:StockDamageInput) {
   const unit=units.find(item=>item.imei1===input.imei);
   if(input.imei&&(!unit||input.quantity!==1))throw Error("Select one available IMEI.");
   if(!input.imei&&input.quantity>product.stock-units.length)throw Error("Select the damaged IMEI for tracked stock.");
-  if(!Number.isFinite(input.quantity)||input.quantity<=0||input.quantity>product.stock
-    ||Math.abs(input.quantity-round2(input.quantity))>1e-8||!input.reason.trim())throw Error("Enter a valid quantity and reason.");
+  if(!validStockQuantity(input.quantity,stockQuantityStep(product.stockUnit),product.stockUnit)||input.quantity>product.stock||!input.reason.trim())throw Error("Enter a valid quantity and reason.");
   const originalCost=unit?.costPrice;
   if(unit&&(originalCost===undefined||!Number.isFinite(originalCost)||originalCost<0)){
     throw Error("Verify the original purchase cost of this IMEI first.");

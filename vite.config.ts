@@ -1,6 +1,7 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import path from 'path';
 import {defineConfig,type Plugin} from 'vite';
 
@@ -18,9 +19,33 @@ const purchaseReaderNotices:Plugin={
   },
 };
 
+const offlineAppShell: Plugin = {
+  name: 'offline-app-shell',
+  apply: 'build',
+  enforce: 'post',
+  generateBundle: {
+    order: 'post',
+    handler(_options, bundle) {
+      const assets = Object.keys(bundle).filter(file => file.startsWith('assets/')).sort();
+      const worker = readFileSync(path.resolve(__dirname, 'public/sw.js'), 'utf8');
+      const fingerprint = createHash('sha256').update(worker).update(JSON.stringify(assets));
+      for (const file of ['index.html', 'public/manifest.json', 'public/jai-ambey-logo.png', 'public/jai-ambey-portrait.webp']) {
+        fingerprint.update(readFileSync(path.resolve(__dirname, file)));
+      }
+      const buildId = fingerprint.digest('hex').slice(0, 16);
+      this.emitFile({
+        type: 'asset',
+        fileName: 'sw.js',
+        source: worker.replace('"development"', JSON.stringify(buildId))
+          .replace('/* build assets */ []', JSON.stringify(assets.map(file => '/' + file))),
+      });
+    },
+  },
+};
+
 export default defineConfig(() => {
   return {
-    plugins: [react(), tailwindcss(), purchaseReaderNotices],
+    plugins: [react(), tailwindcss(), purchaseReaderNotices, offlineAppShell],
     worker: {format:'es'},
     build: {
       rollupOptions: {

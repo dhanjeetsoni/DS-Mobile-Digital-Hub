@@ -1,10 +1,11 @@
+import {formatStockQuantity,isMeteredStock,lineAmount,stockQuantityStep} from "../utils/stockUnits";
 import React, { useRef, useState } from "react";
 import { Receipt, Plus, Search, CheckCircle2, Download, Package, Truck, Printer } from "lucide-react";
 import { Database, PurchaseRecord, StockBatch, Product } from "../types";
-import { inr } from "../utils/indianCurrency";
+import { inr, round2 } from "../utils/indianCurrency";
 import { todayStr, uid } from "../utils/fifoEngine";
 import { supabase, isCloudConfigured } from "../services/supabaseClient";
-import { queueOfflineOperation } from "../services/repository";
+import { resolveMeterProductId, queueOfflineOperation } from "../services/repository";
 import {PurchaseInvoiceScanner} from "./PurchaseInvoiceScanner";
 import {purchaseInwardIssue} from "../utils/purchaseInwardGuard";
 import {LandedCostPanel} from "./LandedCostPanel";
@@ -63,6 +64,8 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
   const [notes, setNotes] = useState("");
   const [isPdfPreviewOpen, setIsPdfPreviewOpen] = useState(false);
 
+  const inwardUnit = db.products.find(product => product.id === selectedProductId)?.stockUnit;
+  const inwardMetered = isMeteredStock(inwardUnit);
   const totalPurchasesAmount = (db.purchases || []).reduce((a, p) => a + p.total, 0);
 
   const [isSavingPurchase, setIsSavingPurchase] = useState(false);
@@ -83,7 +86,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
     purchaseInFlight.current=true;
     setIsSavingPurchase(true);
     try {
-      const total = qty * Math.round(purchasePrice*100)/100;
+      const total = lineAmount(qty,purchasePrice);
       const resolvedSupplier = supplierName.trim() || product.supplier || "General Distributor";
       const idempotencyKey = crypto.randomUUID();
       const resolvedInvoiceRef = invoiceRef.trim() || "INWARD-"+idempotencyKey.toUpperCase();
@@ -112,7 +115,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
           invoiceRef: resolvedInvoiceRef,
           notes,
           paymentStatus,
-          items: [{ productId: product.id, qty, purchasePrice, sku:product.sku, name:product.name, brand:product.brand, category:product.category, sellingPrice:product.sellingPrice, minStock:product.minStock }],
+          items: [{ productId: product.id, qty, purchasePrice, sku:product.sku, name:product.name, brand:product.brand, category:product.category, stockUnit:product.stockUnit, sellingPrice:product.sellingPrice, minStock:product.minStock }],
         };
         try {
           // BUG FIX (2026-09-06, Phase 1): same class of bug already fixed in
@@ -124,7 +127,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
           // the RPC body (and isBusinessRejection()) ever runs. Resolve/
           // find-or-create the real product uuid first, exactly like the
           // sale flow and stock adjustments already do.
-          const { data: realProductId, error: resolveError } = await supabase.rpc("resolve_product_for_sale", {
+          const resolution = product.stockUnit==="meter" ? null : await supabase.rpc("resolve_product_for_sale", {
             p_store_id: storeId,
             p_local_id: String(product.id),
             p_sku: product.sku || null,
@@ -136,7 +139,8 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
             p_stock_qty: product.stock ?? 0,
             p_min_stock: product.minStock ?? 0,
           });
-          if (resolveError) throw resolveError;
+          if (resolution?.error) throw resolution.error;
+          const realProductId=resolution ? resolution.data : await resolveMeterProductId(storeId,product.id);
 
           const { error } = await supabase.rpc("atomic_complete_purchase", {
             p_store_id: storeId,
@@ -146,7 +150,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
             p_notes: purchasePayload.notes,
             p_payment_status: purchasePayload.paymentStatus,
             p_idempotency_key: idempotencyKey,
-            p_items: [{ product_id: realProductId, quantity: qty, purchase_price: purchasePrice }],
+            p_items: [{ product_id: realProductId, quantity: qty, purchase_price: purchasePrice, ...(product.stockUnit ? {stock_unit:product.stockUnit} : {}) }],
           });
           if (error) throw error;
         } catch (err: any) {
@@ -202,7 +206,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
       db.purchases.push(newPurchase);
 
       // Increase Product Stock & Update Cost Price
-      product.stock += qty;
+      product.stock = round2(product.stock + qty);
       product.purchasePrice = purchasePrice;
 
       // Record StockBatch for FIFO Engine
@@ -222,7 +226,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
       db.stockBatches.push(newBatch);
 
       onUpdate();
-      toast(`Inward recorded: +${qty} units of ${product.name}`, "green");
+      toast(`Inward recorded: +${formatStockQuantity(qty,product.stockUnit)} of ${product.name}`, "green");
       closeInward();
 
       // Reset Form
@@ -448,18 +452,19 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
                 </div>
 
                 <div className="field">
-                  <label htmlFor="purchase-inward-qty">Quantity Inward (Units)</label>
+                  <label htmlFor="purchase-inward-qty">{inwardMetered ? "Length received (m)" : "Quantity Inward (Units)"}</label>
                   <input id="purchase-inward-qty"
                     type="number"
-                    min="1"
-                    value={qty}
-                    onChange={(e) => setQty(Number(e.target.value) || 1)}
+                    min={stockQuantityStep(inwardUnit)}
+                    step={stockQuantityStep(inwardUnit)}
+                    value={qty || ""}
+                    onChange={(e) => setQty(Number(e.target.value))}
                     required
                   />
                 </div>
 
                 <div className="field">
-                  <label htmlFor="purchase-inward-cost">Purchase / Cost Price Per Unit (₹)</label>
+                  <label htmlFor="purchase-inward-cost">{inwardMetered ? "Purchase / Cost Price (₹/m)" : "Purchase / Cost Price Per Unit (₹)"}</label>
                   <input id="purchase-inward-cost"
                     type="number"
                     min="0"
@@ -509,7 +514,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
                     Total Inward Bill Value:
                   </span>
                   <div style={{ fontSize: "18px", fontWeight: 800, color: "var(--blue)" }}>
-                    {inr(qty * Math.round(purchasePrice*100)/100)}
+                    {inr(lineAmount(qty,purchasePrice))}
                   </div>
                 </div>
 

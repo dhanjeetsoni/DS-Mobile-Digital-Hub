@@ -1,3 +1,4 @@
+import {formatStockQuantity,lineAmount} from "../utils/stockUnits";
 // Phase 4 — Bluetooth/USB thermal printer support.
 //
 // WHY THIS EXISTS: the app already had a browser `window.print()` "thermal"
@@ -123,6 +124,7 @@ export interface ReceiptShop {
 
 export interface ReceiptItem {
   name: string;
+  stockUnit?: "meter";
   qty: number;
   price: number;
   isGift?: boolean;
@@ -176,8 +178,8 @@ export function buildEscPosReceipt(shop: ReceiptShop, sale: ReceiptSale, width: 
   for (const item of sale.items) {
     const nameLines = wrapText(item.name, cols);
     nameLines.forEach((ln, i) => r.line(i === 0 ? ln : "  " + ln));
-    const lineTotal = item.isGift ? "FREE" : money(item.price * item.qty);
-    r.twoCol(`  ${item.qty} x ${item.isGift ? "FREE" : money(item.price)}`, lineTotal);
+    const lineTotal = item.isGift ? "FREE" : money(lineAmount(item.qty,item.price));
+    r.twoCol(`  ${formatStockQuantity(item.qty,item.stockUnit)} x ${item.isGift ? "FREE" : money(item.price)}`, lineTotal);
   }
   r.rule();
 

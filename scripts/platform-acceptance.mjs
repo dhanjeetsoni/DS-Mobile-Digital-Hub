@@ -371,6 +371,7 @@ try{
       await p.waitForFunction(()=>document.querySelector("#jam-launch img")?.naturalWidth===512);
       assert.equal(await launch.locator(".jam-launch-greeting").count(),1);
       assert.equal(await launch.evaluate(el=>getComputedStyle(el).position),"fixed");
+      if(mobile)assert.equal(await launch.locator("img").evaluate(el=>getComputedStyle(el).animationName),"none");
      }finally{loadBundle();}
      await p.locator("#jam-launch").waitFor({state:"detached"});
      results.push({platform,role,feature:"devotional cold start with local mark and handoff",status:"functional"});
@@ -600,24 +601,71 @@ try{
       }finally{await offlineDevice.close();}
       await p.evaluate(profileId=>localStorage.setItem("dsmdh_biometric_enabled_v1_"+profileId,"1"),ids[role]);
       const biometricPage=await ctx.newPage();
-      try{
-       await biometricPage.addInitScript(()=>{
+      const cancelledPage=await ctx.newPage();
+      const stalledSensorPage=await ctx.newPage();
+      const setupFingerprint=async(page,mode)=>{
+       await page.addInitScript(outcome=>{
+        window.startupLoginFlashed=false;
+        const login="#staff-gate-password";
+        new MutationObserver(records=>{
+         for(const record of records){
+          for(const node of record.addedNodes){
+           if(node instanceof Element&&(node.matches(login)||node.querySelector(login)))window.startupLoginFlashed=true;
+          }
+         }
+        }).observe(document,{subtree:true,childList:true});
         window.__TAURI_INTERNALS__={invoke:async command=>{
-         if(command==="plugin:biometric|status")return {isAvailable:true,biometryType:1};
-         if(command==="plugin:biometric|authenticate"){window.biometricPrompts=(window.biometricPrompts||0)+1;return;}
+         if(command==="plugin:biometric|status")return outcome==="stall" ? new Promise(()=>{}) : {isAvailable:true,biometryType:1};
+         if(command==="plugin:biometric|authenticate"){
+          window.biometricPrompts=(window.biometricPrompts||0)+1;
+          performance.mark("fingerprint-requested");
+          if(outcome==="cancel")throw Error("Fingerprint cancelled");
+          return;
+         }
          throw Error("Native fixture command unavailable: "+command);
         }};
-       });
+       },mode);
+       await page.goto(url,{waitUntil:"domcontentloaded"});
+      };
+      let releaseAuth;
+      const authHold=new Promise(resolve=>{releaseAuth=resolve;});
+      await biometricPage.route("**/auth/v1/user",async route=>{
+       if(route.request().method()!=="OPTIONS")await authHold;
+       await route.fallback();
+      });
+      try{
        const pinCalls=rpcCalls.filter(name=>name==="verify_own_pin").length;
-       await biometricPage.goto(url);
-       await biometricPage.waitForFunction(()=>window.biometricPrompts===1);
+       await setupFingerprint(biometricPage,"allow");
+       await biometricPage.waitForFunction(()=>window.biometricPrompts===1,null,{timeout:3000});
+       assert.equal(await biometricPage.locator("#app").count(),0,"Biometric success alone revealed the shop");
+       assert.equal(await biometricPage.evaluate(()=>window.startupLoginFlashed),false,"Password form flashed during session restore");
+       releaseAuth();
        await biometricPage.locator("#app").waitFor();
        assert.equal(rpcCalls.filter(name=>name==="verify_own_pin").length,pinCalls);
+       assert.equal(await biometricPage.evaluate(()=>window.biometricPrompts),1);
+       console.log("Saved Android login requested fingerprint before cloud verification",role,
+        Math.round(await biometricPage.evaluate(()=>performance.getEntriesByName("fingerprint-requested")[0].startTime))+" ms");
+
+       await setupFingerprint(cancelledPage,"cancel");
+       await cancelledPage.getByPlaceholder("Enter your 4-digit PIN",{exact:true}).waitFor();
+       assert.equal(await cancelledPage.evaluate(()=>window.startupLoginFlashed),false);
+       assert.equal(await cancelledPage.evaluate(()=>window.biometricPrompts),1,"Cancelled fingerprint retriggered");
+       assert.equal(await cancelledPage.locator("#app").count(),0);
+       await cancelledPage.getByPlaceholder("Enter your 4-digit PIN",{exact:true}).fill("5826");
+       await cancelledPage.getByRole("button",{name:"Unlock",exact:true}).click();
+       await cancelledPage.locator("#app").waitFor();
+       await setupFingerprint(stalledSensorPage,"stall");
+       await stalledSensorPage.getByPlaceholder("Enter your 4-digit PIN",{exact:true}).waitFor({timeout:4000});
+       assert.equal(await stalledSensorPage.evaluate(()=>window.startupLoginFlashed),false);
+       assert.equal(await stalledSensorPage.locator("#app").count(),0);
       }finally{
+       releaseAuth();
        await biometricPage.close();
+       await cancelledPage.close();
+       await stalledSensorPage.close();
        await p.evaluate(profileId=>localStorage.removeItem("dsmdh_biometric_enabled_v1_"+profileId),ids[role]);
       }
-      results.push({platform,role,feature:"Android default biometric unlock before PIN",status:"functional"});
+      results.push({platform,role,feature:"Android fingerprint prompt starts before cloud verification without flashing Login, and cancelled prompt falls back to PIN",status:"functional"});
       hasPin=false;
       results.push({platform,role,feature:"personal unlock survives open Android window only",status:"functional"});
      }

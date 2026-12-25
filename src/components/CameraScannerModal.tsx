@@ -1,4 +1,3 @@
-import { BrowserMultiFormatReader } from "@zxing/browser";
 import React, { useEffect, useRef, useState } from "react";
 import { Camera, X, RefreshCw, Upload, CheckCircle2 } from "lucide-react";
 import { useAnimatedClose } from "../hooks/useAnimatedClose";
@@ -88,7 +87,9 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
       setCameraActive(true);
       let native:any=null;
       try{if("BarcodeDetector" in window)native=new (window as any).BarcodeDetector({formats:["code_128","code_39","ean_13","ean_8","qr_code","upc_a","upc_e"]});}catch{}
-      const decoder=new BrowserMultiFormatReader(),canvas=document.createElement("canvas");
+      const decoder=native?null:new (await import("@zxing/browser")).BrowserMultiFormatReader();
+      const canvas=decoder?document.createElement("canvas"):null;
+      if(!lifecycle.current.isCurrent(token))return;
       const loop=async()=>{
         if(!lifecycle.current.isCurrent(token))return;
         const video=videoRef.current;
@@ -96,7 +97,7 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
           try{
             let raw="";
             if(native){const results=await native.detect(video);raw=results?.[0]?.rawValue||"";}
-            else{
+            else if(decoder&&canvas){
               const ratio=Math.min(1,1280/Math.max(video.videoWidth,video.videoHeight));
               canvas.width=Math.max(1,Math.round(video.videoWidth*ratio));canvas.height=Math.max(1,Math.round(video.videoHeight*ratio));
               const ctx=canvas.getContext("2d",{willReadFrequently:true});if(ctx){ctx.drawImage(video,0,0,canvas.width,canvas.height);raw=decoder.decodeFromCanvas(canvas)?.getText()||"";}
@@ -128,6 +129,8 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
     const token=lifecycle.current.begin();releaseCamera();setCameraActive(false);
     const url=URL.createObjectURL(file);
     try{
+      const {BrowserMultiFormatReader}=await import("@zxing/browser");
+      if(!lifecycle.current.isCurrent(token))return;
       const decoded=await new BrowserMultiFormatReader().decodeFromImageUrl(url);
       const raw=decoded?.getText();if(!raw)throw Error("No barcode");
       complete(token,raw,true);

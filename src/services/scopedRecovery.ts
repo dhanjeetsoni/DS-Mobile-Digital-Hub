@@ -19,6 +19,12 @@ export function scopedQueueRows(rows:readonly (readonly unknown[])[],scope:Scope
   }catch{return [];}
  });
 }
+const inventoryTransactions = new Set(["sale", "purchase", "stock_adjustment", "product", "return", "exchange"]);
+
+export function hasPendingInventoryTransaction(rows: readonly {operation: string}[]): boolean {
+  return rows.some(row => inventoryTransactions.has(row.operation));
+}
+
 export function pendingScopedQueueRows(rows:readonly (readonly unknown[])[], scope:Scope, confirmed?:Database) {
   return scopedQueueRows(rows, scope).filter(row => {
     if (!confirmed || (row.operation !== "snapshot_conflict" && row.operation !== "snapshot_recovery")) return true;

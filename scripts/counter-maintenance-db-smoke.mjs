@@ -17,10 +17,10 @@ const assertStock=async (id,qty)=>{await db.exec("reset role");assert.equal(awai
 try{
   await db.exec(`
     create role anon; create role authenticated;
-    create schema auth; create schema ds_recovery;
+    create schema auth; create schema ds_recovery; create schema ds_accounting;
     create function auth.uid() returns uuid language sql stable as $$select current_setting('test.actor')::uuid$$;
     create function public.current_account_allowed() returns boolean language sql stable as $$select true$$;
-    create table public.profiles(id uuid,store_id uuid,role text);
+    create table public.profiles(id uuid,store_id uuid,role text,access_enabled boolean,access_mode text,access_expires_at timestamptz);
     create table public.store_state(store_id uuid primary key,state jsonb,version bigint,updated_at timestamptz,updated_by uuid);
     grant select on public.store_state to authenticated;
     create table public.products(id uuid primary key,store_id uuid,client_id text,model text,sku text,brand text,category text,
@@ -31,14 +31,26 @@ try{
     create table public.stock_movements(store_id uuid,product_id uuid,movement_type text,quantity numeric,reference text,
       created_by uuid,idempotency_key text,unique(store_id,idempotency_key));
     create table public.sales(id uuid primary key,store_id uuid,invoice_no text,idempotency_key text,status text,total numeric,
-      amount_paid numeric,due_amount numeric,payment_method text,finance_loan_amount numeric,customer_name text,customer_phone text,subtotal numeric,discount numeric,tax numeric,created_by uuid,created_at timestamptz default now());
+      amount_paid numeric,due_amount numeric,payment_method text,finance_loan_amount numeric,finance_net_receivable numeric,customer_name text,customer_phone text,subtotal numeric,discount numeric,tax numeric,created_by uuid,created_at timestamptz default now());
     create table public.sale_items(id uuid primary key default gen_random_uuid(),sale_id uuid,product_id uuid,quantity numeric,cost_price numeric,service_name text,unit_price numeric,
-      warranty_enabled boolean,warranty_months numeric,warranty_start date,warranty_end date);
+      warranty_enabled boolean,warranty_months numeric,warranty_start date,warranty_end date,is_gift boolean,imei_omitted boolean);
     create table public.invoices(store_id uuid,sale_id uuid,invoice_no text);
-    create table public.returns(sale_id uuid);
-    create table public.exchanges(sale_id uuid);
+    create table public.returns(id uuid default gen_random_uuid(),store_id uuid,sale_id uuid,product_id uuid,quantity numeric,refund_amount numeric,
+      return_no text,refund_method text,created_at timestamptz default now());
+    create table public.exchanges(id uuid default gen_random_uuid(),store_id uuid,sale_id uuid,exchange_no text,customer_id uuid,
+      returned_value numeric,replacement_value numeric,difference_amount numeric,settlement_method text,reason text,idempotency_key text,created_by uuid,created_at timestamptz default now());
+    create table public.exchange_items(exchange_id uuid,kind text,product_id uuid,quantity numeric,unit_price numeric,purchase_price numeric);
+    create table public.purchases(id uuid,store_id uuid,supplier text,supplier_id uuid,invoice_ref text,notes text,payment_status text,
+      total numeric,created_by uuid,idempotency_key text);
+    create table public.purchase_items(purchase_id uuid,product_id uuid,quantity numeric,purchase_price numeric);
     create table public.warranty_claims(sale_id uuid);
     create table public.return_approval_requests(sale_id uuid,status text);
+    create table ds_accounting.pos_events(id bigint generated always as identity,store_id uuid,source_kind text,source_id uuid,
+      invoice_no text,event_kind text,effective_date date,reverses_id bigint,recorded_by uuid,lines jsonb);
+    create function ds_accounting.payment_account(method text) returns text language sql as $$select case when method='Cash' then 'Cash' end$$;
+    create function ds_accounting.balanced(lines jsonb) returns boolean language sql as $$
+      select sum((line->>'debit')::numeric)=sum((line->>'credit')::numeric) from jsonb_array_elements(lines) line
+    $$;
     create table public.audit_logs(store_id uuid,user_id uuid,action text,details jsonb);
     create table ds_recovery.sale_imei_reservations(store_id uuid,sale_id uuid,product_id uuid,imei text,released_at timestamptz);
     create function public.save_store_state(p_state jsonb,p_expected_version bigint) returns bigint language sql as $$
@@ -63,16 +75,27 @@ try{
       return v_state;
     end $$;
   `);
-  const initialSale = await readFile(new URL("../supabase/migrations/20260830072152_warranty_tracking_normalized_v19.sql",import.meta.url),"utf8");
-  const start = initialSale.indexOf("create or replace function public.atomic_complete_sale(");
-  const end = initialSale.indexOf("$function$;",start);
-  assert(start>=0&&end>start);
-  await db.exec(initialSale.slice(start,end+"$function$;".length)
-    .replace("v_take * coalesce(v_batch.purchase_price,0)","v_take * v_batch.purchase_price"));
+  const loadOriginalFunction = async (file,name,patch = source=>source) => {
+    const source = await readFile(new URL("../supabase/migrations/"+file,import.meta.url),"utf8");
+    const start = source.indexOf("create or replace function public."+name+"(");
+    const end = source.indexOf("$function$;",start);
+    assert(start>=0&&end>start);
+    await db.exec(patch(source.slice(start,end+"$function$;".length)));
+  };
+  await loadOriginalFunction("20260830072152_warranty_tracking_normalized_v19.sql","atomic_complete_sale",
+    source=>source.replace("v_take * coalesce(v_batch.purchase_price,0)","v_take * v_batch.purchase_price")
+      .replace("  v_subtotal numeric := 0;", "  v_subtotal numeric := 0; v_floor_total numeric:=0; v_floor numeric:=0;")
+      .replace("    v_subtotal := v_subtotal", "    v_floor_total:=v_floor_total+v_floor*v_qty;\n    v_subtotal := v_subtotal")
+      .replace("warranty_start, warranty_end)","warranty_start, warranty_end, is_gift, imei_omitted)")
+      .replace("nullif(v_item->>'warranty_end','')::date","nullif(v_item->>'warranty_end','')::date,false,v_item->'imei_omitted' = 'true'::jsonb"));
+  await loadOriginalFunction("20260830071314_purchase_ui_atomic_normalized_v17.sql","atomic_complete_purchase");
+  await loadOriginalFunction("20260830080846_returns_exchanges_warranty_normalization_v19_full.sql","record_exchange");
+  await migration("20261126053712_return_exchange_financial_integrity.sql");
   await migration("20261125065716_atomic_invoice_correction_and_cancellation.sql");
   await migration("20261222045501_counter_returns_and_damaged_stock.sql");
   await migration("20261223025535_correct_counter_fifo.sql");
   await migration("20261223080543_correct_on_hand_stock_cost.sql");
+
   await sql("insert into public.profiles values($1,$3,'owner'),($2,$3,'staff')",[owner,staff,store]);
   await sql("insert into public.products(id,store_id,client_id,model,sku,stock_qty,pending_cost,review_status) values ($1,$3,'glass','QA Glass','G1',5,false,'live'),($2,$3,'phone','QA Phone','P1',2,false,'live')",[product,phone,store]);
   await sql("insert into public.stock_batches(store_id,product_id,qty,remaining_qty,purchase_price,created_at) values ($1,$2,2,2,15.50,now()-interval '1 day'),($1,$2,3,3,20,now()),($1,$3,1,1,800,now()-interval '1 day'),($1,$3,1,1,1000,now())",[store,product,phone]);
@@ -227,6 +250,58 @@ try{
   await assertStock(mixer,0);
   assert.equal(await scalar("select status result from public.sales where id=$1",[originalSale]),"Cancelled");
   console.log("PASS corrected returned stock at ₹1,650 yields ₹450 on a new ₹2,100 sale and preserves cancelled history and other cost lots.");
+
+  // Exercise the restored production migration's ledger and refund stages.
+  // The scoped fixture does not install the separate catalogue and OCR RPCs.
+  const meterMigration=await readFile(new URL("../supabase/migrations/20261223094100_meter_based_wire_billing.sql",import.meta.url),"utf8");
+  const columns=meterMigration.slice(0,meterMigration.indexOf("-- Keep the older"));
+  await db.exec(columns);
+  const paidSaleMigration=await readFile(new URL("../supabase/migrations/20261125060901_hardening_atomic_sale_payment_details.sql",import.meta.url),"utf8");
+  await db.exec(paidSaleMigration.slice(paidSaleMigration.indexOf("CREATE OR REPLACE FUNCTION public.atomic_complete_sale_v2(")));
+  const ledger=meterMigration.slice(meterMigration.indexOf("do $wire_ledger$"),meterMigration.indexOf("-- These callers"));
+  await db.exec(ledger.slice(0,ledger.indexOf("  select pg_get_functiondef('public.set_product_review_status"))+"end $wire_ledger$;");
+  await loadOriginalFunction("20260830080846_returns_exchanges_warranty_normalization_v19_full.sql","record_return",
+    source=>source.replace("coalesce((v_item->>'refund_amount')::numeric, 0)","coalesce((v_item->>'refund_amount')::numeric,0)"));
+  await db.exec(meterMigration.slice(meterMigration.indexOf("create function ds_recovery.meter_refund_amount"),meterMigration.indexOf("do $wire_receipts$")));
+  const wire = "00000000-0000-4000-8000-000000000013";
+  await sql("insert into public.products(id,store_id,client_id,model,category,stock_qty,stock_unit) values($1,$2,'qa-wire','QA Wire','Wire (per metre)',0,'meter')",[wire,store]);
+  const purchaseWire = (quantity, key) => scalar("select public.atomic_complete_purchase($1,'CI Supplier',null,$2,'','Paid Cash',$2,$3) result",
+    [store,key,JSON.stringify([{product_id:wire,quantity,purchase_price:10.01}])]);
+  await assert.rejects(()=>purchaseWire(2.501,"wire-precision"),/invalid quantity/);
+  const wirePurchase = await purchaseWire(4.5,"wire-inward");
+  assert.equal(await purchaseWire(4.5,"wire-inward"),wirePurchase);
+  assert.equal(Number(await scalar("select total result from public.purchases where id=$1",[wirePurchase])),45.05);
+  await assertStock(wire,4.5);
+  const salePayload = (product_id,quantity) => JSON.stringify([{product_id,quantity,unit_price:20.01,stock_unit:"meter"}]);
+  const sellQuantity = (id,quantity,paid,key) => scalar("select public.atomic_complete_sale_v2($1,$2,'CI','','Cash',0,0,$2,$3,$4,0,null,null) result",
+    [store,key,salePayload(id,quantity),paid]);
+  await assert.rejects(()=>sellQuantity(product,0.5,10.01,"invalid-piece"),/invalid quantity/);
+  await assert.rejects(()=>sellQuantity(wire,2.501,50.05,"invalid-wire"),/invalid quantity/);
+  const wireSale = await sellQuantity(wire,2.5,50.03,"wire-sale");
+  assert.equal(await sellQuantity(wire,2.5,50.03,"wire-sale"),wireSale);
+  assert.equal(Number(await scalar("select total result from public.sales where id=$1",[wireSale])),50.03);
+  assert.equal(await scalar("select stock_unit result from public.sale_items where sale_id=$1",[wireSale]),"meter");
+  await assertStock(wire,2);
+  const exchangeLine = quantity=>({product_id:wire,quantity,unit_price:20.01,purchase_price:10.01});
+  const exchanged = await scalar("select public.record_exchange($1,$2,'wire-exchange',null,$3,$4,10.01,20.02,10.01,'Cash','CI exchange','wire-exchange') result",
+    [store,wireSale,JSON.stringify([exchangeLine(0.5)]),JSON.stringify([exchangeLine(0.5),exchangeLine(0.5)])]);
+  assert.ok(exchanged);
+  await assertStock(wire,1.5);
+  assert.equal(Number(await scalar("select sum(remaining_qty) result from public.stock_batches where product_id=$1",[wire])),1.5);
+  assert.equal(Number(await scalar("select ds_recovery.meter_refund_amount($1,$2,$3,0.5) result",[store,wireSale,wire])),10);
+  console.log("PASS fractional wire inward, FIFO sale, exchange, paise rounding and repeat safety.");
+  const journalMigration=await readFile(new URL("../supabase/migrations/20261127085748_return_exchange_journal_postings.sql",import.meta.url),"utf8");
+  await db.exec(journalMigration.slice(journalMigration.indexOf("CREATE OR REPLACE FUNCTION ds_accounting.reconcile_trade_adjustment(")));
+  await migration("20261225040000_reconcile_metered_refund_paise.sql");
+  await sql("insert into ds_accounting.pos_events(store_id,source_kind,source_id,event_kind) values($1,'pos',$2,'posting')",[store,wireSale]);
+  const posted = (kind,reference) => scalar("select ds_accounting.reconcile_trade_adjustment($1,$2,$3,$4) result",[store,kind,reference,owner]);
+  assert.equal((await posted("exchange",exchanged)).status,"posted");
+  const refundId=await scalar("insert into public.returns(store_id,sale_id,product_id,quantity,refund_amount,refund_method) values ($1,$2,$3,0.5,10,'Cash') returning id result",[store,wireSale,wire]);
+  assert.equal((await posted("return",refundId)).status,"posted");
+  assert.equal((await posted("return",refundId)).status,"unchanged");
+  await sql("update public.returns set refund_amount=9.99 where id=$1",[refundId]);
+  assert.equal((await posted("return",refundId)).status,"review");
+  console.log("PASS posted journal accepts cumulative metered refunds and rounds exchange lines before summing.");
 }catch(error){
   console.error(error.message, error.detail||"",error.where||"",error.position||"");
   process.exitCode=1;

@@ -1,8 +1,9 @@
+import {formatStockQuantity,isMeteredStock,lineAmount,refundLineAmount,stockQuantityStep} from "../utils/stockUnits";
 import {WarrantyFollowup} from "./WarrantyFollowup";
 import React, { useState, useEffect } from "react";
 import { RotateCcw, Search, CheckCircle2, ArrowRight, Printer, AlertTriangle, RefreshCw, ShieldCheck, Clock } from "lucide-react";
 import { Database, Sale, ReturnRecord, ExchangeRecord, ReturnItem, ReturnDisposition, WarrantyClaim, Product } from "../types";
-import { inr } from "../utils/indianCurrency";
+import { inr, round2 } from "../utils/indianCurrency";
 import {returnSelectionIssue,markVerifiedReturnedDevice,needsReturnedDeviceImei} from "../utils/returnIntegrity";
 import { todayStr, nowTimeStr, uid, addStockBatch, consumeFIFO } from "../utils/fifoEngine";
 import { supabase, isCloudConfigured } from "../services/supabaseClient";
@@ -37,7 +38,7 @@ interface ReturnsExchangesViewProps {
 // offline queue forever. Only network/availability errors get queued for
 // the background worker. Same rule as StockAdjustView.
 function isBusinessRejection(message: string): boolean {
-  return /invalid stock disposition|invalid quantity|not authorized|unknown product|insufficient inventory|over.return|invalid sale|staff return requires|invalid warranty|invalid payment amount|IMEI reservation|refund amount|already returned|constraint/i.test(message);
+  return /invalid stock disposition|invalid quantity|not authorized|unknown product|insufficient inventory|over.return|invalid sale|staff return requires|invalid warranty|invalid payment amount|IMEI reservation|refund amount|original meter invoice|already returned|constraint/i.test(message);
 }
 
 // Local ids (sale.id / customerId) are only real cloud UUIDs once that
@@ -77,6 +78,7 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
   const [exchangeReturnItems, setExchangeReturnItems] = useState<{ [productId: string]: number }>({});
   const [exchangeReplacementId, setExchangeReplacementId] = useState("");
   const [exchangeReplacementQty, setExchangeReplacementQty] = useState(1);
+  const replacementUnit = db.products.find(product=>product.id===exchangeReplacementId)?.stockUnit;
   const [exchangeReason, setExchangeReason] = useState("Model mismatch / customer preference");
   const [exchangePaymentMethod, setExchangePaymentMethod] = useState("Cash");
 
@@ -196,8 +198,11 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
     return taken;
   };
 
-  const returnableQty = (item: { productId: string; qty: number }) =>
-    Math.max(0, item.qty - alreadyReturnedQty(item.productId));
+  const returnableQty = (item: { productId: string; qty: number; returnedQty?: number }) =>
+    Math.max(0, round2(item.qty - Math.max(item.returnedQty ?? 0, alreadyReturnedQty(item.productId))));
+
+  const refundFor = (item:Sale["items"][number], quantity:number) =>
+    refundLineAmount(quantity,item.price,round2(item.qty-returnableQty(item)),item.stockUnit);
 
   const calculateReturnRefund = () => {
     if (!foundSale) return 0;
@@ -205,10 +210,10 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
     foundSale.items.forEach((item) => {
       const q = selectedReturnItems[item.productId] || 0;
       if (q > 0) {
-        sum += item.price * q;
+        sum += refundFor(item,q);
       }
     });
-    return sum;
+    return round2(sum);
   };
 
   const [isSavingReturn, setIsSavingReturn] = useState(false);
@@ -286,7 +291,7 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
           qty: q,
           price: item.price,
           purchasePrice: item.purchasePrice,
-          refund: item.price * q,
+          refund: refundFor(item,q),
           disposition: returnConditions[item.productId] ?? "damaged",
           ...(verifiedImeis[item.productId]?{imei:verifiedImeis[item.productId]}:{}),
         });
@@ -417,7 +422,7 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
         const p = db.products.find((prod) => prod.id === it.productId);
         const sellable=it.disposition==="sellable";
         if (p && sellable) {
-          p.stock += it.qty;
+          p.stock = round2(p.stock + it.qty);
           addStockBatch(db, p.id, it.qty, it.purchasePrice || 0, todayStr(), {
             source: "return",
             ref: foundSale.invoiceNo,
@@ -427,7 +432,7 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
         // be returned again beyond what was actually sold.
         if(sellable&&it.imei)markVerifiedReturnedDevice(db,it.productId,it.imei,foundSale.invoiceNo);
         const saleItem = foundSale.items.find((si) => si.productId === it.productId);
-        if (saleItem) saleItem.returnedQty = (saleItem.returnedQty || 0) + it.qty;
+        if (saleItem) saleItem.returnedQty = round2((saleItem.returnedQty || 0) + it.qty);
       });
 
       const newRecord: ReturnRecord = {
@@ -475,7 +480,7 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
 
   const handleProcessExchange = async () => {
     if (!foundSale || isSavingExchange) return;
-    if(foundSale.status==="Cancelled"||!Number.isSafeInteger(exchangeReplacementQty)||exchangeReplacementQty<=0){toast("Select an active invoice and valid replacement quantity.","red");return;}
+    if(foundSale.status==="Cancelled"){toast("Select an active invoice and valid replacement quantity.","red");return;}
     const replacementProd = db.products.find((p) => p.id === exchangeReplacementId);
     if (!replacementProd) {
       toast("Catalog se replacement product chunein", "red");
@@ -494,7 +499,7 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
       const q = exchangeReturnItems[item.productId] || 0;
       const maxQ = returnableQty(item);
       if (q > 0 && q <= maxQ) {
-        returnedVal += item.price * q;
+        returnedVal += refundFor(item,q);
         returnedItemsList.push({
           productId: item.productId,
           name: item.name,
@@ -511,8 +516,9 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
       return;
     }
 
-    const replacementVal = replacementProd.sellingPrice * exchangeReplacementQty;
-    const diff = replacementVal - returnedVal;
+    const replacementVal = lineAmount(exchangeReplacementQty,replacementProd.sellingPrice);
+    returnedVal = round2(returnedVal);
+    const diff = round2(replacementVal - returnedVal);
     if(!Number.isFinite(returnedVal)||returnedVal<0||!Number.isFinite(replacementVal)||replacementVal<0||!Number.isFinite(diff)){toast("Invalid exchange amounts.","red");return;}
     const exchangeNo = `EXC-${String((db.exchangeSeq || 1)).padStart(4, "0")}`;
     const replacementItemsList = [
@@ -602,19 +608,19 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
         // sale item can't be given back again beyond its billed quantity.
         const p = db.products.find((prod) => prod.id === it.productId);
         if (p) {
-          p.stock += it.qty;
+          p.stock = round2(p.stock + it.qty);
           addStockBatch(db, p.id, it.qty, it.purchasePrice || 0, todayStr(), {
             source: "exchange",
             ref: foundSale.invoiceNo,
           });
         }
         const saleItem = foundSale.items.find((si) => si.productId === it.productId);
-        if (saleItem) saleItem.returnedQty = (saleItem.returnedQty || 0) + it.qty;
+        if (saleItem) saleItem.returnedQty = round2((saleItem.returnedQty || 0) + it.qty);
       });
 
       // Deduct replacement stock via FIFO too, mirroring how a normal sale consumes it.
       consumeFIFO(db, replacementProd.id, exchangeReplacementQty);
-      replacementProd.stock -= exchangeReplacementQty;
+      replacementProd.stock = round2(replacementProd.stock - exchangeReplacementQty);
 
       const excRecord: ExchangeRecord = {
         id: uid("exc"),
@@ -947,13 +953,19 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
                     <div className="nm">
                       <b className="truncate" title={item.name}>{item.name}</b> <span className="hint">({item.category})</span>
                       <div className="hint">
-                        Billed Qty: {item.qty} • Rate: {inr(item.price)}
+                        Billed Qty: {formatStockQuantity(item.qty,item.stockUnit)} • Rate: {inr(item.price)}{isMeteredStock(item.stockUnit) ? "/m" : ""}
                         {(item.returnedQty || 0) > 0 && ` • Already returned: ${item.returnedQty}`}
                       </div>
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                       <span style={{ fontSize: "12px", fontWeight: 700 }}>Return Qty:</span>
-                      <select
+                      {isMeteredStock(item.stockUnit) || maxQ > 100 ? (
+                        <input type="number" aria-label={(isMeteredStock(item.stockUnit) ? "Return metres of " : "Return quantity of ")+item.name}
+                          style={{width:"5rem"}} min="0" step={stockQuantityStep(item.stockUnit)} max={maxQ}
+                          disabled={maxQ===0} value={selectedReturnItems[item.productId] || ""}
+                          onChange={event=>setSelectedReturnItems(current=>({...current,[item.productId]:Number(event.target.value)}))} />
+                      ) : (
+                        <select
                         style={{ width: "70px", padding: "4px" }}
                         value={selectedReturnItems[item.productId] || 0}
                         disabled={maxQ === 0}
@@ -970,6 +982,7 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
                           </option>
                         ))}
                       </select>
+                      )}
                       {(selectedReturnItems[item.productId]||0)>0&&<label className="field">
                         Condition
                         <select value={returnConditions[item.productId]??"damaged"}
@@ -1075,11 +1088,17 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
                       <div className="nm">
                         <b className="truncate" title={item.name}>{item.name}</b>
                         <div className="hint">
-                          {inr(item.price)} each
+                          {inr(item.price)} {isMeteredStock(item.stockUnit) ? "/m" : "each"}
                           {(item.returnedQty || 0) > 0 && ` • Already returned: ${item.returnedQty}`}
                         </div>
                       </div>
-                      <select
+                      {isMeteredStock(item.stockUnit) || maxQ > 100 ? (
+                        <input type="number" aria-label={(isMeteredStock(item.stockUnit) ? "Return metres of " : "Return quantity of ")+item.name}
+                          style={{width:"5rem"}} min="0" step={stockQuantityStep(item.stockUnit)} max={maxQ}
+                          disabled={maxQ===0} value={exchangeReturnItems[item.productId] || ""}
+                          onChange={event=>setExchangeReturnItems(current=>({...current,[item.productId]:Number(event.target.value)}))} />
+                      ) : (
+                        <select
                         style={{ width: "65px", padding: "4px" }}
                         value={exchangeReturnItems[item.productId] || 0}
                         disabled={maxQ === 0}
@@ -1094,6 +1113,7 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
                           <option key={i} value={i}>{i}</option>
                         ))}
                       </select>
+                      )}
                     </div>
                     );
                   })}
@@ -1120,10 +1140,11 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
                   </div>
 
                   <div className="field" style={{ marginTop: "8px" }}>
-                    <label>Quantity</label>
+                    <label>{isMeteredStock(replacementUnit) ? "Replacement length (m)" : "Quantity"}</label>
                     <input
                       type="number"
-                      min="1"
+                      min={stockQuantityStep(replacementUnit)}
+                      step={stockQuantityStep(replacementUnit)}
                       value={exchangeReplacementQty}
                       onChange={(e) => setExchangeReplacementQty(Number(e.target.value) || 1)}
                     />

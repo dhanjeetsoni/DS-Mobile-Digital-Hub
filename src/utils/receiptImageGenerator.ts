@@ -1,3 +1,4 @@
+import {formatStockQuantity,lineAmount} from "./stockUnits";
 // High-Resolution Canvas Digital Invoice Card Generator
 // Creates a clean, branded, readable PNG card for direct 1-tap WhatsApp sharing without PDF viewer friction
 
@@ -140,13 +141,13 @@ export async function generateReceiptImageCard({
     ctx.textAlign = "center";
     ctx.fillStyle = "#334155";
     ctx.font = "12px system-ui, -apple-system, sans-serif";
-    ctx.fillText(String(item.qty), padding + contentWidth - 140, y + 22);
+    ctx.fillText(formatStockQuantity(item.qty,item.stockUnit), padding + contentWidth - 140, y + 22);
 
     ctx.textAlign = "right";
     ctx.fillText(inr(item.price), padding + contentWidth - 75, y + 22);
     ctx.fillStyle = "#0f172a";
     ctx.font = "bold 12px system-ui, -apple-system, sans-serif";
-    ctx.fillText(inr(item.price * item.qty), padding + contentWidth - 10, y + 22);
+    ctx.fillText(inr(lineAmount(item.qty,item.price)), padding + contentWidth - 10, y + 22);
 
     y += 36;
 

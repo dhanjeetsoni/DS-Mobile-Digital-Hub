@@ -121,6 +121,7 @@ export interface Product {
   id: string;
   name: string;
   category: string;
+  stockUnit?: "meter";
   brand: string;
   sku: string;
   // Scannable barcode value. Generated once (AddProductModal "Generate
@@ -231,6 +232,7 @@ export interface CartItem {
   isService?: boolean;
   name: string;
   category: string;
+  stockUnit?: "meter";
   qty: number;
   price: number;
   purchasePrice: number | null;
@@ -265,6 +267,7 @@ export interface SaleItem {
   isService?: boolean;
   name: string;
   category: string;
+  stockUnit?: "meter";
   qty: number;
   price: number;
   purchasePrice: number;

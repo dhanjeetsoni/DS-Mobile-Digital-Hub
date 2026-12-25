@@ -1,3 +1,4 @@
+import {isMeteredStock,stockQuantityStep} from "../utils/stockUnits";
 import {useMemo,useRef,useState,type FormEvent} from "react";
 import {PackageX,Search} from "lucide-react";
 import type {Database,Product,StockDamage} from "../types";
@@ -77,7 +78,7 @@ export function DamagedStockView({db,products,initialProductId,onRecord}:Props){
             <option value="">Stock without an assigned IMEI</option>
             {units.map(unit=><option key={unit.id} value={unit.imei1}>{unit.imei1}{unit.costPrice!=null?` · ${inr(unit.costPrice)}`:""}</option>)}
           </select></label>}
-          <label className="field">Quantity<input type="number" min="0.01" max={limitForSelection} step="0.01" value={quantity} onChange={e=>setQuantity(e.target.value)} disabled={busy||Boolean(imei)} required/></label>
+          <label className="field">{isMeteredStock(product.stockUnit) ? "Damaged length (m)" : "Quantity"}<input type="number" min={stockQuantityStep(product.stockUnit)} max={limitForSelection} step={stockQuantityStep(product.stockUnit)} value={quantity} onChange={e=>setQuantity(e.target.value)} disabled={busy||Boolean(imei)} required/></label>
           <label className="field">Reason<select value={reason} disabled={busy} onChange={e=>setReason(e.target.value)}><option>Damaged / broken</option><option>Defective in stock</option><option>Display damage</option><option>Other damage</option></select></label>
           <label className="field">Notes<input value={notes} maxLength={600} disabled={busy} onChange={e=>setNotes(e.target.value)}/></label>
         </div>

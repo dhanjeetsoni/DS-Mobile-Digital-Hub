@@ -1,9 +1,12 @@
+import {stockQuantityStep,isMeteredStock} from "../utils/stockUnits";
+import {validStockQuantity} from "../utils/counterValidation";
+import {round2} from "../utils/indianCurrency";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Wrench, Plus, CheckCircle2, AlertTriangle, ArrowUpDown, History, Stethoscope } from "lucide-react";
 import { Database, Product } from "../types";
 import { todayStr, nowTimeStr, uid, addStockBatch, consumeFIFO, findStockMismatches, StockMismatch } from "../utils/fifoEngine";
 import { supabase, isCloudConfigured } from "../services/supabaseClient";
-import { queueOfflineOperation } from "../services/repository";
+import { resolveMeterProductId, queueOfflineOperation } from "../services/repository";
 
 interface StockAdjustViewProps {
   db: Database;
@@ -59,8 +62,8 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
   const calculateNewStock = () => {
     if (!selectedProduct) return 0;
     if (adjustType === "SET_EXACT") return Math.max(0, quantityInput);
-    if (adjustType === "ADD") return currentStock + Math.max(0, quantityInput);
-    if (adjustType === "SUBTRACT") return Math.max(0, currentStock - Math.max(0, quantityInput));
+    if (adjustType === "ADD") return round2(currentStock + Math.max(0, quantityInput));
+    if (adjustType === "SUBTRACT") return Math.max(0, round2(currentStock - Math.max(0, quantityInput)));
     return currentStock;
   };
 
@@ -78,7 +81,7 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
   // Check fix, so a mismatch reconciliation is recorded exactly the same way
   // (and shows up in the same audit log) as any other adjustment.
   const applyAdjustment = async (product: Product, newStock: number, reason: string, notes: string,previousStock:number) => {
-    const delta = newStock - previousStock;
+    const delta = round2(newStock - previousStock);
     if (delta === 0) return;
 
     const idempotencyKey = crypto.randomUUID();
@@ -96,7 +99,7 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
         // seen with 311 failed attempts). Resolve/find-or-create the real
         // product uuid first, exactly like the sale flow already does via
         // resolve_product_for_sale.
-        const { data: realProductId, error: resolveError } = await supabase.rpc("resolve_product_for_sale", {
+        const resolution = product.stockUnit==="meter" ? null : await supabase.rpc("resolve_product_for_sale", {
           p_store_id: storeId,
           p_local_id: String(product.id),
           p_sku: product.sku || null,
@@ -108,7 +111,8 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
           p_stock_qty: previousStock,
           p_min_stock: product.minStock ?? 0,
         });
-        if (resolveError) throw resolveError;
+        if (resolution?.error) throw resolution.error;
+        const realProductId=resolution ? resolution.data : await resolveMeterProductId(storeId,product.id);
 
         const { error } = await supabase.rpc("atomic_apply_stock_adjustment_checked", {
           p_store_id: storeId,
@@ -131,7 +135,7 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
             "stock_movements",
             {
               adjustment: {
-                productId: product.id,
+                productId: product.id, stockUnit:product.stockUnit,
                 delta,
                 reason,
                 // Needed by repository.ts's offline replay to resolve the
@@ -177,7 +181,7 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
 
     const adjustmentEntry = {
       id: uid("adj"),
-      productId: product.id,
+      productId: product.id, stockUnit:product.stockUnit,
       productName: product.name,
       previousStock,
       newStock,
@@ -246,10 +250,11 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
       return;
     }
 
+    if(!validStockQuantity(quantityInput,0,selectedProduct.stockUnit)||!validStockQuantity(calculateNewStock(),0,selectedProduct.stockUnit)){toast("Enter a valid stock amount.","red");return;}
     if(cloudCountChanged){toast("Stock changed on another device. Reselect product and verify count.","amber");return;}
     const previousStock = currentStock;
     const newStock = calculateNewStock();
-    const delta = newStock - previousStock;
+    const delta = round2(newStock - previousStock);
 
     if (delta === 0) {
       toast("Stock quantity mein koi badlaav nahi hai", "amber");
@@ -420,12 +425,13 @@ export const StockAdjustView: React.FC<StockAdjustViewProps> = ({
 
                 <div className="field">
                   <label htmlFor="adjust-stock-quantity">
-                    {adjustType === "SET_EXACT" ? "Actual Physical Count in Shop" : "Adjustment Quantity"}
+                    {adjustType === "SET_EXACT" ? "Actual Physical Count in Shop" : "Adjustment Quantity"}{isMeteredStock(selectedProduct?.stockUnit) ? " (m)" : ""}
                   </label>
                   <input
                     id="adjust-stock-quantity"
                     type="number"
                     min="0"
+                    step={stockQuantityStep(selectedProduct?.stockUnit)}
                     value={quantityInput}
                     onChange={(e) => setQuantityInput(Number(e.target.value) || 0)}
                     required

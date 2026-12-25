@@ -7,6 +7,7 @@ import { EditProductModal } from "./EditProductModal";
 import {GlassPricingEditor} from "./GlassPricingEditor";
 import {productKey,type GlassPrices} from "../utils/glassStock";
 import {boundedPage} from "../utils/boundedPage";
+import {stockQuantityStep} from "../utils/stockUnits";
 import {validMoney,validStockQuantity} from "../utils/counterValidation";
 
 interface StockReviewQueueViewProps {
@@ -41,7 +42,7 @@ function pendingFields(product:Product){
   if(/^Tempered Glass · (?:.+ · )?(Standard|Premium)$/.test(product.name)&&!product.compatibleModels?.length)issues.push("Phone model");
   if(product.pendingCost||!validMoney(product.purchasePrice))issues.push("Purchase cost");
   if(!validMoney(product.sellingPrice)||product.sellingPrice<=0||product.sellingPrice<Number(product.purchasePrice))issues.push("Selling price");
-  if(!validStockQuantity(product.stock,1))issues.push("Quantity");
+  if(!validStockQuantity(product.stock,stockQuantityStep(product.stockUnit),product.stockUnit))issues.push("Quantity");
   return issues;
 }
 

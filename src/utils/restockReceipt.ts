@@ -1,6 +1,9 @@
+import {validStockQuantity} from "./counterValidation";
+import {stockQuantityStep} from "./stockUnits";
+import {round2} from "./indianCurrency";
 import type {PurchaseRecord,RestockPurchaseOrder,Sale} from "../types";
 import {shiftDay,validDay} from "./businessPeriod";
-export function billedVelocity(sales:Sale[],today:string){const start=shiftDay(today,-14),qty:Record<string,number>=Object.create(null);for(const s of sales){if(s.status==="Cancelled"||!validDay(s.date)||s.date<start||s.date>today)continue;for(const i of s.items||[]){if(i.isGift||i.isService||!i.productId||!Number.isSafeInteger(i.qty)||i.qty<=0)continue;qty[i.productId]=(qty[i.productId]||0)+i.qty;}}return qty;}
+export function billedVelocity(sales:Sale[],today:string){const start=shiftDay(today,-14),qty:Record<string,number>=Object.create(null);for(const s of sales){if(s.status==="Cancelled"||!validDay(s.date)||s.date<start||s.date>today)continue;for(const i of s.items||[]){if(i.isGift||i.isService||!i.productId||!validStockQuantity(i.qty,stockQuantityStep(i.stockUnit),i.stockUnit))continue;qty[i.productId]=round2((qty[i.productId]||0)+i.qty);}}return qty;}
 const norm=(s:string)=>s.trim().toLowerCase();
 export function reviewOrderReceipts(po:RestockPurchaseOrder,orders:RestockPurchaseOrder[],purchases:PurchaseRecord[],refs:string[]){
  if(po.status==="Cancelled")throw Error("Cancelled purchase order.");

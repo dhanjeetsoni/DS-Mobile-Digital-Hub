@@ -1,5 +1,7 @@
-const CACHE_NAME = "ds-mobile-runtime-v3";
-const CORE_ASSETS = ["/", "/index.html", "/manifest.json"];
+const CACHE_PREFIX = "ds-mobile-runtime-";
+const CACHE_NAME = CACHE_PREFIX + "development";
+const BUILD_ASSETS = /* build assets */ [];
+const CORE_ASSETS = ["/", "/index.html", "/manifest.json", "/jai-ambey-logo.png", "/jai-ambey-portrait.webp", ...BUILD_ASSETS];
 const EMBEDDED_ASSETS = self.location.hostname === "tauri.localhost";
 
 // Step 3.5 — Offline-First Data Sync ("Download Area"). Product photos live
@@ -14,22 +16,20 @@ const PHOTO_CACHE_NAME = "ds-mobile-photos-v1";
 const STORAGE_OBJECT_PATH = "/storage/v1/object/public/";
 
 self.addEventListener("install", (event) => {
-  if (!EMBEDDED_ASSETS) {
-    event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE_ASSETS).catch(() => {})));
-  }
-  self.skipWaiting();
+  if (EMBEDDED_ASSETS) return;
+  // Seed the whole release, including the first page's already-loaded scripts.
+  // A failed installation leaves the previous offline release in service.
+  event.waitUntil(caches.open(CACHE_NAME).then(cache =>
+    cache.addAll(CORE_ASSETS.map(path => new Request(new URL(path, self.location.origin), {cache:"reload"})))
+  ));
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) =>
-      // Keep the photo cache across activations — it's the whole point of
-      // "download once, works offline forever" — only clean up stale
-      // *runtime* asset caches from previous app versions.
-      Promise.all(keys.filter((k) => k !== CACHE_NAME && k !== PHOTO_CACHE_NAME).map((k) => caches.delete(k)))
-    )
-  );
-  self.clients.claim();
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter(key => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME).map(key => caches.delete(key)));
+    await self.clients.claim();
+  })());
 });
 
 function isPhotoRequest(url) {
@@ -51,15 +51,15 @@ self.addEventListener("fetch", (event) => {
   // (photoStorage.ts always writes a new, timestamped path per upload, so
   // a cached object never goes stale — safe to serve without revalidating).
   if (url.origin !== self.location.origin) {
-    if (!isPhotoRequest(url)) return;
+    if (!isPhotoRequest(url) || event.request.headers.has("authorization") || event.request.credentials === "include") return;
     event.respondWith((async () => {
-      const cached = await caches.match(event.request);
+      const cache = await caches.open(PHOTO_CACHE_NAME);
+      const cached = await cache.match(event.request);
       if (cached) return cached;
       try {
         const response = await fetch(event.request);
         if (response.ok) {
-          const cache = await caches.open(PHOTO_CACHE_NAME);
-          cache.put(event.request, response.clone()).catch(() => {});
+          await cache.put(event.request, response.clone()).catch(() => {});
         }
         return response;
       } catch {
@@ -69,28 +69,27 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // WebView2 serves packaged assets itself. Fetching them again from a
-  // service worker can bypass Tauri's local protocol handler after an upgrade.
+  // Packaged Tauri shells own their local assets.
   if (EMBEDDED_ASSETS) return;
+  const navigation = event.request.mode === "navigate" && !url.pathname.startsWith("/api/");
+  const asset = CORE_ASSETS.includes(url.pathname) || url.pathname.startsWith("/assets/");
+  if (!navigation && !asset) return;
 
   event.respondWith((async () => {
-    const cached = await caches.match(event.request);
+    const cache = await caches.open(CACHE_NAME);
+    const cached = await cache.match(event.request);
+    if (cached) return cached;
+    if (navigation) {
+      const shell = await cache.match("/index.html");
+      if (shell) return shell;
+    }
     try {
+      // Keep each installed shell paired with its own compiled assets.
       const response = await fetch(event.request);
-      if (response.ok && (url.pathname.startsWith("/assets/") ||
-          url.pathname.endsWith(".js") || url.pathname.endsWith(".css") ||
-          url.pathname.endsWith(".html") || url.pathname.endsWith(".json") ||
-          url.pathname.endsWith(".wasm") || url.pathname.endsWith(".png") ||
-          url.pathname.endsWith(".svg") || url.pathname.endsWith(".ico"))) {
-        const cache = await caches.open(CACHE_NAME);
-        cache.put(event.request, response.clone()).catch(() => {});
-      }
+      if (!response.ok) return response;
+      if (asset) await cache.put(event.request, response.clone()).catch(() => {});
       return response;
     } catch {
-      if (cached) return cached;
-      if (event.request.headers.get("accept")?.includes("text/html")) {
-        return (await caches.match("/index.html")) || Response.error();
-      }
       return Response.error();
     }
   })());

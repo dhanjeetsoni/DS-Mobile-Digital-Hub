@@ -1,3 +1,4 @@
+import {formatStockQuantity,isMeteredStock,lineAmount} from "../utils/stockUnits";
 import {supabase} from "../services/supabaseClient";
 import {QUEUE_CHANGED} from "../services/syncWake";
 import {confirmedOfflineInvoice} from "../utils/saleConfirmation";
@@ -140,7 +141,7 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
         payment: sale.payment,
         customerName: sale.customer?.name,
         customerPhone: sale.customer?.phone,
-        items: sale.items.map((i) => ({ name: i.name, qty: i.qty, price: i.price, isGift: i.isGift })),
+        items: sale.items.map((i) => ({ name: i.name, qty: i.qty, price: i.price, stockUnit: i.stockUnit, isGift: i.isGift })),
         subtotal: sale.subtotal,
         discount: sale.discount,
         taxAmount: sale.taxAmount,
@@ -448,9 +449,9 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
                             )}
                           </td>
                           <td>{i.category}</td>
-                          <td>{i.qty}</td>
+                          <td>{formatStockQuantity(i.qty,i.stockUnit)}</td>
                           <td>{i.isGift ? "FREE" : inr(i.price)}</td>
-                          <td>{i.isGift ? "FREE" : inr(i.price * i.qty)}</td>
+                          <td>{i.isGift ? "FREE" : inr(lineAmount(i.qty,i.price))}</td>
                           <td>
                             {i.warrantyEnabled
                               ? `${i.warrantyMonths}m (${i.warrantyEnd || "From date"})`
@@ -617,8 +618,8 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
                         <td>{idx + 1}</td>
                         <td><b>{i.name}</b></td>
                         <td>{i.category}</td>
-                        <td>{i.qty}</td>
-                        <td>{inr(i.price)}</td>
+                        <td>{formatStockQuantity(i.qty,i.stockUnit)}</td>
+                        <td>{inr(i.price)}{isMeteredStock(i.stockUnit) ? "/m" : ""}</td>
                         <td>{inr(i.refund)}</td>
                       </tr>
                     ))}
@@ -682,7 +683,7 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
                   <tbody>
                     {exchange.returnedItems.map((i, idx) => (
                       <tr key={idx}>
-                        <td>{i.name}</td><td>{i.category}</td><td>{i.qty}</td><td>{inr(i.price)}</td><td>{inr(i.price * i.qty)}</td>
+                        <td>{i.name}</td><td>{i.category}</td><td>{formatStockQuantity(i.qty,i.stockUnit)}</td><td>{inr(i.price)}{isMeteredStock(i.stockUnit) ? "/m" : ""}</td><td>{inr(lineAmount(i.qty,i.price))}</td>
                       </tr>
                     ))}
                     <tr><td colSpan={4} style={{ textAlign: "right" }}>Returned Items Credit</td><td><b>{inr(exchange.returnedValue)}</b></td></tr>
@@ -697,7 +698,7 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
                   <tbody>
                     {exchange.replacementItems.map((i, idx) => (
                       <tr key={idx}>
-                        <td>{i.name}</td><td>{i.category}</td><td>{i.qty}</td><td>{inr(i.price)}</td><td>{inr(i.price * i.qty)}</td>
+                        <td>{i.name}</td><td>{i.category}</td><td>{formatStockQuantity(i.qty,i.stockUnit)}</td><td>{inr(i.price)}{isMeteredStock(i.stockUnit) ? "/m" : ""}</td><td>{inr(lineAmount(i.qty,i.price))}</td>
                       </tr>
                     ))}
                     <tr><td colSpan={4} style={{ textAlign: "right" }}>Replacement Items Total</td><td><b>{inr(exchange.replacementValue)}</b></td></tr>

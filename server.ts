@@ -31,7 +31,7 @@ const supabaseAdmin = (process.env.SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY)
 const app = express();
 app.set("trust proxy", process.env.TRUST_PROXY === "true" ? 1 : false);
 const PORT = Number(process.env.PORT || 3000);
-const isProduction = process.env.NODE_ENV === "production";
+const isProduction = process.env.NODE_ENV === "production" || path.basename(__dirname) === "dist";
 
 app.disable("x-powered-by");
 app.use((req, res, next) => {
@@ -1628,12 +1628,30 @@ async function start() {
     const vite = await createViteServer({ server: { middlewareMode: true }, appType: "spa" });
     app.use(vite.middlewares);
   } else {
-    const dist = path.resolve(__dirname, "dist");
-    app.use(express.static(dist, { maxAge: "1y", index: false }));
-    app.get("*", (_req, res) => res.sendFile(path.join(dist, "index.html")));
+    const dist = path.basename(__dirname) === "dist" ? __dirname : path.resolve(__dirname, "dist");
+    // Limit static serving to the browser build. The bundled server lives
+    // alongside these directories and must stay outside the static roots.
+    app.use("/assets", express.static(path.join(dist, "assets"), {
+      index: false,
+      fallthrough: false,
+      setHeaders(response, filename) {
+        if (/[-][a-z0-9_-]{8}\.[^.]+$/i.test(path.basename(filename))) {
+          response.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+        }
+      },
+    }));
+    app.use("/licenses", express.static(path.join(dist, "licenses"), { index: false, fallthrough: false }));
+    const publicFiles = ["/index.html", "/sw.js", "/manifest.json", "/jai-ambey-logo.png", "/jai-ambey-portrait.webp"];
+    app.get(publicFiles, (req, res) => res.sendFile(path.basename(req.path), { root: dist, headers: {"Cache-Control":"no-cache"} }));
+    app.use((req, res, next) => {
+      if (req.path.startsWith("/api/") || path.extname(req.path)) return res.sendStatus(404);
+      next();
+    });
+    app.get("*", (_req, res) => res.sendFile(path.join(dist, "index.html"), { headers: {"Cache-Control":"no-cache"} }));
   }
 
   app.use((error: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    if (error?.status === 404 && !res.headersSent) { res.sendStatus(404); return; }
     console.error("Unhandled server error", error);
     if (!res.headersSent) res.status(500).json({ error: "Internal server error." });
   });

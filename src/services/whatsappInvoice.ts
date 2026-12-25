@@ -1,3 +1,4 @@
+import {formatStockQuantity,lineAmount} from "../utils/stockUnits";
 import { openWhatsApp } from "./whatsapp";
 import { inr } from "../utils/indianCurrency";
 
@@ -9,7 +10,7 @@ export interface SendWhatsAppInvoiceParams {
   amountPaid: number;
   dueAmount: number;
   shopName: string;
-  items: { name: string; qty: number; price: number }[];
+  items: { name: string; qty: number; price: number; stockUnit?: "meter" }[];
   storeId?: string;
 }
 
@@ -26,7 +27,7 @@ export async function sendInvoiceWhatsApp(params: SendWhatsAppInvoiceParams): Pr
       `📅 *Date:* ${new Date().toLocaleDateString("en-IN")}`,
       `--------------------------------`,
       `🛍️ *Items:*`,
-      ...items.map((i, idx) => `${idx + 1}. ${i.name} (Qty: ${i.qty}) — ${inr(i.price * i.qty)}`),
+      ...items.map((i, idx) => `${idx + 1}. ${i.name} (Qty: ${formatStockQuantity(i.qty,i.stockUnit)}) — ${inr(lineAmount(i.qty,i.price))}`),
       `--------------------------------`,
       `💰 *Total Amount:* ${inr(total)}`,
       `✅ *Paid:* ${inr(amountPaid)}`,

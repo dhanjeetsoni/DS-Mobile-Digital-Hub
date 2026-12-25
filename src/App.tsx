@@ -1,3 +1,4 @@
+import {formatStockQuantity,isMeteredStock,lineAmount,lineSubtotal,stockQuantityStep} from "./utils/stockUnits";
 import {readAndroidCounterDraft,saveAndroidCounterDraft,type AndroidCounterDraft} from "./services/androidCounterDraft";
 import {dismissAndroidPopup} from "./utils/androidBack";
 import {sameStockBarcode} from "../supabase/functions/_shared/stockBarcode";
@@ -143,7 +144,7 @@ import { biometricCheck, authenticateBiometric, getMyStaffAccessPolicy } from ".
 import { MOBILE_LOCK_SERVICES } from "./utils/mobileLockServices";
 import { supabase, getCurrentProfile, isCloudConfigured, readStoredAuthIdentity } from "./services/supabaseClient";
 import {checkoutAcknowledgement,checkoutNeedsReplay} from "./utils/saleConfirmation";
-import {cashChange,validMoney} from "./utils/counterValidation";
+import {cashChange,validMoney,validStockQuantity} from "./utils/counterValidation";
 import { resolveCheckoutLine,submitSale,enqueueScopedCheckout,enqueueScopedCustomerPayment,enqueueScopedSupplierPayment,wakeScopedPaymentQueue,deviceId, loadCloudState, saveCloudState, flushOfflineQueue, persistLocalState, startConnectivitySync, fetchLiveStock, subscribeToLiveStock, fetchLiveCatalog, subscribeToLiveCatalog, fetchFullBackup, type LiveCatalogEntry } from "./services/repository";
 import { backfillLegacyProductPhotos, deleteProductPhotoByUrl, cleanupStaleOutOfStockPhotos } from "./services/photoStorage";
 import {applyProductPhotoMigration,clearConfirmedDeletedPhotos} from "./utils/productPhotoIntegrity";
@@ -2486,6 +2487,7 @@ export default function App() {
   // Cart operations
   const addToCart = (product: Product, specificImei?: string) => {
     const availableStock = stockOf(product);
+    const metered = isMeteredStock(product.stockUnit);
     const explicitImei = specificImei
       ? product.units?.find(unit => [unit.imei1, unit.imei2, unit.serialNo].includes(specificImei))?.imei1
       : undefined;
@@ -2495,6 +2497,10 @@ export default function App() {
     }
 
     const existingIdx = cart.findIndex((c) => c.productId === product.id && !c.isGift);
+    if (metered && existingIdx >= 0) {
+      document.getElementById("metered-cart-" + existingIdx)?.focus();
+      return;
+    }
     if (existingIdx >= 0) {
       const existing = cart[existingIdx];
       if (existing.qty + 1 > availableStock) {
@@ -2513,7 +2519,7 @@ export default function App() {
       setCart(newCart);
     } else {
       // Find an available IMEI if mobile phone
-      const availableImeis=allocateCartImeis(product,cart,1,[],explicitImei);
+      const availableImeis=metered ? [] : allocateCartImeis(product,cart,1,[],explicitImei);
       if(!availableImeis){showToast("No available unreserved device IMEI.","red");return;}
 
       setCart([
@@ -2522,7 +2528,8 @@ export default function App() {
           productId: product.id,
           name: product.name,
           category: product.category,
-          qty: 1,
+          stockUnit: product.stockUnit,
+          qty: metered ? 0 : 1,
           price: product.sellingPrice,
           purchasePrice: product.purchasePrice,
           warrantyEnabled: product.warrantyEnabled,
@@ -2537,7 +2544,8 @@ export default function App() {
       ]);
     }
     playScanPip();
-    showToast(`Added to cart: ${product.name}`, "green");
+    if (metered) requestAnimationFrame(()=>document.getElementById("metered-cart-" + cart.length)?.focus());
+    else showToast(`Added to cart: ${product.name}`, "green");
   };
 
   // Step 5.2 — Gifts System. Adds a product to the cart as a free (₹0),
@@ -2567,6 +2575,7 @@ export default function App() {
         productId: product.id,
         name: product.name,
         category: product.category,
+        stockUnit: product.stockUnit,
         qty: 1,
         price: 0,
         purchasePrice: product.purchasePrice,
@@ -2609,6 +2618,7 @@ export default function App() {
           productId: product.id,
           name: product.name,
           category: product.category,
+          stockUnit: product.stockUnit,
           qty: 1,
           price,
           purchasePrice: product.purchasePrice,
@@ -2767,8 +2777,8 @@ export default function App() {
     }
     checkoutInFlight.current=true;setCheckoutBusy(true);
     try {
-    if(cart.some(i=>!validMoney(i.price)||!Number.isSafeInteger(i.qty)||i.qty<=0)){showToast("Invalid quantity or price.","red");return;}
-    const subtotal = cart.reduce((a, i) => a + i.price * i.qty, 0);
+    if(cart.some(i=>!validMoney(i.price)||!validStockQuantity(i.qty,stockQuantityStep(i.isService ? undefined : i.stockUnit),i.isService ? undefined : i.stockUnit))){showToast("Invalid quantity or price.","red");return;}
+    const subtotal = lineSubtotal(cart);
     if(!Number.isFinite(subtotal)||!Number.isFinite(cartDiscount)||cartDiscount<0||cartDiscount>subtotal){showToast("Invalid bill amount or discount.","red");return;}
     const { taxAmount, total } = computeSaleTotals(subtotal, cartDiscount, db.settings.gstEnabled, db.settings.gstPercent);
     if (paymentMode === "Cash" && cashReceivedInput.trim() !== "") {
@@ -2919,7 +2929,7 @@ export default function App() {
       if(!prod)continue;
       const required=cartStockQuantity(cart,prod.id),available=stockOf(prod);
       if(available<required){showToast(`${prod.name}: ${available} available, ${required} required.`,"red");return;}
-      const remaining=Math.max(0,available-required);
+      const remaining=Math.max(0,round2(available-required));
       saleCaps[prod.id]=remaining;if(prod.sku)saleCaps[skuStockKey(prod.sku)]=remaining;
     }
 
@@ -2942,7 +2952,7 @@ export default function App() {
           costTotal = fifoCostTotal(consumed);
           avgCost = round2(costTotal / item.qty);
         }
-        prod.stock -= item.qty;
+        prod.stock = round2(prod.stock - item.qty);
 
         // Mark assigned IMEIs as sold
         if (item.selectedImeis && item.selectedImeis.length > 0) {
@@ -2974,6 +2984,7 @@ export default function App() {
         productId: item.productId,
         name: item.name,
         category: item.category,
+        stockUnit: item.stockUnit,
         qty: item.qty,
         price: item.price,
         ...(!quantitiesOnly ? { purchasePrice: avgCost, cost: costTotal, batchConsumption: consumed } : {}),
@@ -2998,7 +3009,7 @@ export default function App() {
         brand: prod?.brand ?? null,
         minStock: prod?.minStock ?? 0,
         costPrice: quantitiesOnly ? undefined : prod?.purchasePrice ?? avgCost,
-        stockAtSale: prod ? prod.stock + item.qty : item.qty,
+        stockAtSale: prod ? round2(prod.stock + item.qty) : item.qty,
         stockAfterSale:prod?saleCaps[prod.id]:undefined,
       };
     });
@@ -3203,7 +3214,7 @@ export default function App() {
         amountPaid,
         dueAmount,
         shopName: db.settings.shopName || "Mobile Store Pro",
-        items: saleItems.map((i) => ({ name: i.name, qty: i.qty, price: i.price })),
+        items: saleItems.map((i) => ({ name: i.name, qty: i.qty, price: i.price, stockUnit: i.stockUnit })),
         storeId: cloudProfile?.store_id,
       })
         .then((res) => {
@@ -3438,8 +3449,10 @@ export default function App() {
       showToast("Cart is empty!", "red");
       return;
     }
+    const invalidLength = cart.find(item=>isMeteredStock(item.stockUnit)&&!validStockQuantity(item.qty,0.01,item.stockUnit));
+    if (invalidLength) { showToast(`Enter the length in metres for ${invalidLength.name}.`, "red"); return; }
     if (isSplitPayment || (paymentMode === "Cash" && cashReceivedInput.trim() !== "")) {
-      const subtotal = cart.reduce((sum, item) => sum + item.price * item.qty, 0);
+      const subtotal = lineSubtotal(cart);
       const { total } = computeSaleTotals(subtotal, cartDiscount, db.settings.gstEnabled, db.settings.gstPercent);
       if (isSplitPayment && !paymentAllocationValid(total, [splitCash, splitUpi, splitCard, splitCredit].map(Number))) {
         showToast("Split payments must be non-negative and exactly match the bill total.", "red");
@@ -3455,7 +3468,7 @@ export default function App() {
     }
 
     if (isFinanceMode) {
-      const subtotal = cart.reduce((a, i) => a + i.price * i.qty, 0);
+      const subtotal = lineSubtotal(cart);
       const { total } = computeSaleTotals(subtotal, cartDiscount, db.settings.gstEnabled, db.settings.gstPercent);
       setFinanceForm((prev) => ({
         ...prev,
@@ -4264,7 +4277,7 @@ export default function App() {
       }
 
       case "sell": {
-        const subtotal = cart.reduce((a, i) => a + i.price * i.qty, 0);
+        const subtotal = lineSubtotal(cart);
         const { taxAmount, total } = computeSaleTotals(subtotal, cartDiscount, db.settings.gstEnabled, db.settings.gstPercent);
         // Step 5.2 — "Add Gift" only makes sense once a Mobile (New) or
         // Second-Hand Mobile is actually in the bill, per the plan's own
@@ -4390,7 +4403,7 @@ export default function App() {
                           </span>
                         )}
                         <div className="hint">
-                          <span className="seller-price">{inr(p.sellingPrice)}</span> {p.mrp && p.mrp>p.sellingPrice ? <s className="product-card-mrp">{inr(p.mrp)}</s>:null}<br/>Stock: <b style={{ color: available <= p.minStock ? "var(--red)" : "var(--green)" }}>{available}</b>
+                          <span className="seller-price">{inr(p.sellingPrice)}{isMeteredStock(p.stockUnit) ? "/m" : ""}</span> {p.mrp && p.mrp>p.sellingPrice ? <s className="product-card-mrp">{inr(p.mrp)}</s>:null}<br/>Stock: <b style={{ color: available <= p.minStock ? "var(--red)" : "var(--green)" }}>{formatStockQuantity(available,p.stockUnit)}</b>
                           {p.warrantyEnabled ? ` • ${p.warrantyMonths}m Warranty` : ""}
                         </div>
                       </div>
@@ -4519,7 +4532,7 @@ export default function App() {
                           ) : (
                             <div className="cart-price-box" style={{ width: "100px" }}>
                               <input
-                                type="number" inputMode="decimal" step="0.01" aria-label={"Unit price for "+item.name}
+                                type="number" inputMode="decimal" step="0.01" aria-label={(isMeteredStock(item.stockUnit) ? "Price per metre for " : "Unit price for ")+item.name}
                                 min="0"
                                 value={item.price}
                                 onChange={(e) => updateCartPrice(idx, e.target.value)}
@@ -4537,13 +4550,25 @@ export default function App() {
                                   Min {inr(priceFloor)}
                                 </div>
                               ) : (
-                                <div className="hint" style={{ fontSize: "10px", marginTop: "2px" }}>each</div>
+                                <div className="hint" style={{ fontSize: "10px", marginTop: "2px" }}>{isMeteredStock(item.stockUnit) ? "per metre" : "each"}</div>
                               )}
                             </div>
                           )}
-                          <button className="qtybtn" aria-label={"Decrease quantity of "+item.name} onClick={() => updateCartQty(idx, -1)}>-</button>
-                          <span className="qtyval">{item.qty}</span>
-                          <button className="qtybtn" aria-label={"Increase quantity of "+item.name} onClick={() => updateCartQty(idx, 1)}>+</button>
+                          {isMeteredStock(item.stockUnit) && !item.isGift ? (
+                            <label className="hint">Metres
+                              <input id={"metered-cart-" + idx} style={{width:"4.5rem"}} type="number"
+                                aria-label={"Metres for "+item.name} min="0.01" step="0.01" inputMode="decimal"
+                                defaultValue={item.qty || ""} key={item.productId}
+                                onChange={event=>{
+                                  const metres=Number(event.target.value)||0;
+                                  setCart(current=>current.map((line,index)=>index===idx ? {...line,qty:metres} : line));
+                                }} />
+                            </label>
+                          ) : <>
+                            <button className="qtybtn" aria-label={"Decrease quantity of "+item.name} onClick={() => updateCartQty(idx, -1)}>-</button>
+                            <span className="qtyval">{formatStockQuantity(item.qty,item.stockUnit)}</span>
+                            <button className="qtybtn" aria-label={"Increase quantity of "+item.name} onClick={() => updateCartQty(idx, 1)}>+</button>
+                          </>}
                           <button className="btn sm danger" aria-label={"Remove "+item.name+" from cart"} onClick={() => removeCartLine(idx)}>
                             ✕
                           </button>
@@ -7290,7 +7315,7 @@ export default function App() {
                 const totalSpent = pastSales.reduce((sum, s) => sum + s.total, 0);
                 const isVip = totalSpent >= 20000 || pastSales.length >= 4;
 
-                const cartSubtotal = cart.reduce((a, i) => a + i.price * i.qty, 0);
+                const cartSubtotal = lineSubtotal(cart);
                 const vipDiscountAmt = Math.round(cartSubtotal * 0.05);
 
                 return (

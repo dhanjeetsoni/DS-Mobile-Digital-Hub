@@ -1,3 +1,4 @@
+import {formatStockQuantity} from "../utils/stockUnits";
 import React, { useState } from "react";
 import { Download, Eye } from "lucide-react";
 import { Database, Sale } from "../types";
@@ -236,7 +237,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                       </td>
                       <td>
                         <div style={{ maxWidth: "240px", fontSize: "12px" }}>
-                          {s.items.map((i) => `${i.name} (x${i.qty})`).join(", ")}
+                          {s.items.map((i) => `${i.name} (x${formatStockQuantity(i.qty,i.stockUnit)})`).join(", ")}
                         </div>
                       </td>
                       <td>
@@ -286,7 +287,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                     <b>{s.invoiceNo}</b>
                     <span className="hint">{s.customer?.name || "Walk-in"} • {s.date} {s.time}</span>
                     <span className="hint" style={{ maxWidth: "220px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {s.items.map((i) => `${i.name} (x${i.qty})`).join(", ")}
+                      {s.items.map((i) => `${i.name} (x${formatStockQuantity(i.qty,i.stockUnit)})`).join(", ")}
                     </span>
                   </div>
                   <div className="dash-mobile-row-side">

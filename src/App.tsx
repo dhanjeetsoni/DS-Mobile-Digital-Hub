@@ -37,9 +37,10 @@ import {appendRepairStatus,REPAIR_STAGES,REPAIR_PAYMENT_METHODS,repairMoneyValid
 import {shiftCalendarMonths} from "./utils/businessPeriod";
 import {applyRepaymentDraft,type RepaymentInput,type RepaymentResult} from "./utils/repaymentDraft";
 import {supplierPaymentIssue,supplierBalanceAfterPayment} from "./utils/supplierPaymentGuard";
-import {catalogProductModels,normalizeCatalogSearch,searchCatalogProducts} from "./utils/catalogIdentitySearch";
+import {catalogProductModels,createCatalogSearch,normalizeCatalogSearch} from "./utils/catalogIdentitySearch";
 import { Sidebar, PRIMARY_NAV_ITEMS, SECONDARY_NAV_ITEMS } from "./components/Sidebar";
 import { RetailCommandBar, RetailQuickRail } from "./components/RetailCommandBar";
+import { CatalogSearchBar } from "./components/CatalogSearchBar";
 import {findWorkspaceRecords,type RecordHit} from "./utils/workspaceSearch";
 import BottomTabBar from "./components/BottomTabBar";
 import { RetailHero } from "./components/RetailHero";
@@ -485,6 +486,7 @@ export default function App() {
   // for a component that mutates db.products in place (e.g. AddProductModal,
   // SecondHandKycModal, ImeiAuditView, StockAdjustView, PurchasesView,
   // ReturnsExchangesView all do — they keep the real `db` prop).
+  const catalogSearch = useMemo(() => createCatalogSearch<Product>(catalogProducts), [catalogProducts]);
   const catalogDb = useMemo(() => ({ ...db, products: catalogProducts }), [db, catalogProducts]);
   const [cloudReady, setCloudReady] = useState(false);
   const [cloudStatus, setCloudStatus] = useState("offline");
@@ -561,7 +563,7 @@ export default function App() {
   const [customerFocusRevision,setCustomerFocusRevision]=useState(0);
   const [inventoryCategory,setInventoryCategory]=useState("");
   const [inventoryStock,setInventoryStock]=useState("all");
-  const [inventorySort,setInventorySort]=useState("name");
+  const [inventorySort,setInventorySort]=useState("relevance");
   const [inventoryPage,setInventoryPage]=useState(1),[invoicePage,setInvoicePage]=useState(1),[sellPage,setSellPage]=useState(1);
   useEffect(()=>setInventoryPage(1),[inventorySearchKey,inventoryCategory,inventoryStock,inventorySort]);
   // Phase 7: dedicated product detail page — set to a product id to show
@@ -1064,12 +1066,11 @@ export default function App() {
   // New Sale POS states
   const [sellSearchQuery, setSellSearchQuery] = useState("");
   const sellSearchKey = normalizeCatalogSearch(sellSearchQuery);
-  const sellMatches = useMemo(() => currentPage === "sell" && sellSearchKey
-    ? searchCatalogProducts<Product>(catalogProducts, sellSearchKey)
-    : [], [catalogProducts, currentPage, sellSearchKey]);
+  const sellResults = currentPage === "sell" && sellSearchKey
+    ? catalogSearch(sellSearchKey, true, true) : {products:[], related:false};
   // Search matching is local. Offer cloud suggestions for text with no
   // catalog match, while model numbers and scanned codes stay deterministic.
-  const canSuggestSellProducts = sellMatches.length === 0 && sellSearchKey.length >= 2 && !/\d/.test(sellSearchKey);
+  const canSuggestSellProducts = sellResults.products.length === 0 && sellSearchKey.length >= 2 && !/\d/.test(sellSearchKey);
   const aiScope=JSON.stringify([cloudProfile?.store_id||"local",cloudProfile?.id||"local",ownerMode]);
   const [aiSearchResult,setAiSearchResult]=useState<{query:string;scope:string;ids:string[]}|null>(null);
   const aiSearchMatchIds=aiSearchResult?.query===sellSearchKey&&aiSearchResult.scope===aiScope?aiSearchResult.ids:[];
@@ -1088,8 +1089,17 @@ export default function App() {
     return () => { cancelled = true; clearTimeout(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sellSearchKey,aiScope,gateUnlocked,currentPage,canSuggestSellProducts]);
-  const [sellCategoryFilter, setSellCategoryFilter] = useState<string>("ALL");
-  useEffect(()=>setSellPage(1),[sellSearchKey,sellCategoryFilter]);
+  const [sellCategoryFilter, setSellCategoryFilter] = useState("ALL");
+  const [sellSearchCategory, setSellSearchCategory] = useState("ALL");
+  const [sellOnlyAvailable, setSellOnlyAvailable] = useState(false);
+  useEffect(()=>setSellPage(1),[sellSearchKey,sellCategoryFilter,sellSearchCategory,sellOnlyAvailable]);
+  const updateSellSearch = (value: string) => {
+    setSellSearchQuery(value);
+    if (!value.trim()) {
+      setSellSearchCategory("ALL");
+      setSellOnlyAvailable(false);
+    }
+  };
   // Step 4.2: the old flat, unconstrained "Discount (₹)" cart field has been
   // removed entirely — there is no manual discount override anywhere in the
   // app anymore. Whatever final price staff/owner types into a cart line IS
@@ -2576,6 +2586,8 @@ export default function App() {
       setCurrentPage("sell");
       showToast(`Added ${prodBySku.name} to cart!`, "green");
     } else {
+      setSellSearchCategory("ALL");
+      setSellOnlyAvailable(false);
       setSellSearchQuery(clean);
       setCurrentPage("sell");
     }
@@ -4401,19 +4413,19 @@ export default function App() {
         ];
 
         const searchQuery = sellSearchKey;
+        const activeCategory = searchQuery ? sellSearchCategory : sellCategoryFilter;
+        const selectCategory = searchQuery ? setSellSearchCategory : setSellCategoryFilter;
+        const matchesCategory = (product: Product) => activeCategory === "ALL" || product.category === activeCategory
+          || (activeCategory === "Cyber & Xerox" && product.category === "Services")
+          || (activeCategory === "Smartphones" && isPhoneProduct(product));
         const aiIds = new Set(canSuggestSellProducts ? aiSearchMatchIds : []);
-        const filteredProds = searchQuery && sellMatches.length ? sellMatches : catalogProducts.filter(p => {
-          if (searchQuery) return aiIds.has(p.id);
-          if (stockOf(p) <= 0) return false;
-          if (sellCategoryFilter !== "ALL") {
-            if (sellCategoryFilter === "Cyber & Xerox") {
-              if (p.category !== "Cyber & Xerox" && p.category !== "Services") return false;
-            } else if (p.category !== sellCategoryFilter) {
-              return false;
-            }
-          }
-          return true;
-        });
+        const searchProducts = sellResults.products.length ? sellResults.products : catalogProducts.filter(p => aiIds.has(p.id));
+        const shownStock = (p: Product) => p.stock > 0;
+        const filteredProds = (searchQuery ? searchProducts : catalogProducts)
+          .filter(p => matchesCategory(p) && ((searchQuery && !sellOnlyAvailable) || shownStock(p)));
+        const hiddenByFilters = Boolean(searchQuery && searchProducts.length && !filteredProds.length);
+        const categoryOptions = [...CATEGORY_TABS, ...[...new Set(catalogProducts.map(p=>p.category).filter(Boolean))]
+          .filter(category=>!CATEGORY_TABS.some(tab=>tab.id===category)).sort().map(category=>({id:category,label:category}))];
 
         const sellSlice=boundedPage<Product>(filteredProds,sellPage,60);
         const recent=!searchQuery&&sellCategoryFilter==="ALL"?recentCounterProducts<Product>(visibleSales,catalogProducts.filter(p=>stockOf(p)>0),6):[];
@@ -4432,51 +4444,28 @@ export default function App() {
             {/* Catalog Selection */}
             <div className="section seller-catalog">
               <div className="section-head ds-pos-catalog-head"><h2>Product Catalog</h2></div>
-              <div className="ds-pos-search-row">
-                <label className="searchbar seller-search">
-                  <Search size={18} aria-hidden="true"/>
-                  <input aria-label="Search products to sell" placeholder="Search products"
-                    value={sellSearchQuery} onChange={e=>setSellSearchQuery(e.target.value)} autoFocus={!mobileLogin}/>
-                  {sellSearchQuery&&<button className="btn sm" type="button" aria-label="Clear product search" onClick={()=>setSellSearchQuery("")}>×</button>}
-                </label>
-                <select className="ds-pos-category-select" aria-label="Filter by product category"
-                  value={searchQuery?"ALL":sellCategoryFilter} disabled={Boolean(searchQuery)} onChange={e=>setSellCategoryFilter(e.target.value)}>
-                  {CATEGORY_TABS.map(cat=><option value={cat.id} key={cat.id}>{cat.label}</option>)}
+              <CatalogSearchBar mode="sell" label="Search products to sell" clearLabel="Clear product search"
+                query={sellSearchQuery} onQuery={updateSellSearch} autoFocus={!mobileLogin}
+                results={sellResults.related || !sellResults.products.length ? [] : filteredProds.filter(shownStock)}
+                onSelect={product=>addToCart(product)}/>
+              <div className="catalog-search-controls">
+                <select aria-label="Filter by product category"
+                  value={activeCategory} onChange={event=>selectCategory(event.target.value)}>
+                  {categoryOptions.map(category=><option value={category.id} key={category.id}>{category.label}</option>)}
                 </select>
+                {searchQuery && <button type="button" className="catalog-filter-toggle" aria-pressed={sellOnlyAvailable}
+                  onClick={()=>setSellOnlyAvailable(value=>!value)}>In stock only</button>}
               </div>
-
-              {/* 1-Tap Category Filter Chips */}
-              <div className="hscroll-fade seller-categories" style={{ display: "flex", gap: "6px", overflowX: "auto", paddingBottom: "8px", marginBottom: "8px" }}>
-                {CATEGORY_TABS.map((cat) => {
-                  // While actively searching, results span every category
-                  // (see filteredProds above) -- show "ALL" as the visually
-                  // active tab instead of whichever one was picked before,
-                  // so the highlighted tab never contradicts what's on
-                  // screen. The real sellCategoryFilter is left untouched,
-                  // so clearing the search restores the previous tab.
-                  const displayedFilter = searchQuery ? "ALL" : sellCategoryFilter;
-                  return (
-                  <button
-                    key={cat.id}
-                    onClick={() => setSellCategoryFilter(cat.id)}
-                    style={{
-                      padding: "5px 10px",
-                      borderRadius: "999px",
-                      fontSize: "11.5px",
-                      fontWeight: 700,
-                      border: "1px solid",
-                      cursor: "pointer",
-                      whiteSpace: "nowrap",
-                      background: displayedFilter === cat.id ? "var(--accent)" : "var(--paper)",
-                      color: displayedFilter === cat.id ? "#ffffff" : "var(--ink)",
-                      borderColor: displayedFilter === cat.id ? "var(--accent)" : "var(--line)",
-                    }}
-                  >
-                    {cat.label}
-                  </button>
-                  );
-                })}
-              </div>
+              {!searchQuery && <div className="hscroll-fade seller-categories catalog-category-chips">
+                {CATEGORY_TABS.map(category=><button type="button" key={category.id} className="catalog-filter-toggle"
+                  aria-pressed={activeCategory===category.id} onClick={()=>selectCategory(category.id)}>{category.label}</button>)}
+              </div>}
+              {searchQuery && sellResults.related && filteredProds.length > 0 &&
+                <p className="catalog-search-notice" role="status">Similar products · Check the model or size before adding.</p>}
+              {hiddenByFilters && <div className="catalog-search-notice" role="status">
+                {searchProducts.length} {searchProducts.length===1?"match":"matches"} outside your filters
+                <button type="button" className="btn sm" onClick={()=>{setSellSearchCategory("ALL");setSellOnlyAvailable(false);}}>Clear search filters</button>
+              </div>}
 
               {(favorites.length>0||recent.length>0)&&<details className="ds-pos-shortcuts" open={!mobileLogin} data-collapsible={mobileLogin}>
                 <summary>Recent &amp; favorite products</summary>
@@ -4486,7 +4475,8 @@ export default function App() {
               <RetailPageNav page={sellSlice} onChange={setSellPage} label="POS catalog" compact/>
               <div className={`seller-product-grid${searchQuery ? " seller-search-results" : ""}`}>
                 {filteredProds.length === 0 ? (
-                  <div className="empty">{searchQuery ? "No matching products." : "No in-stock products."}</div>
+                  <div className="empty">{hiddenByFilters ? "No products match these filters." : searchQuery
+                    ? "No products found. Try a shorter name, model, size or SKU." : "No in-stock products."}</div>
                 ) : (
                   sellSlice.rows.map((p) => {
                     const isAiOnlyMatch = !!searchQuery && aiIds.has(p.id);
@@ -5034,13 +5024,12 @@ export default function App() {
         const orderProducts = (x: Product, y: Product) => inventorySort === "priceLow" ? x.sellingPrice - y.sellingPrice
           : inventorySort === "priceHigh" ? y.sellingPrice - x.sellingPrice
           : inventorySort === "stock" ? stockOf(y) - stockOf(x) : x.name.localeCompare(y.name);
-        const candidates=catalogProducts.filter(p=>(!inventoryCategory||p.category===inventoryCategory)&&
-          (inventoryStock==="all"||(inventoryStock==="available"&&stockOf(p)>0)||(inventoryStock==="low"&&stockOf(p)>0&&stockOf(p)<=p.minStock)||(inventoryStock==="out"&&stockOf(p)<=0)))
-          .sort(orderProducts);
-        const filteredMatches = searchCatalogProducts<Product>(candidates,query);
-        const otherMatches = query && !filteredMatches.length && candidates.length < catalogProducts.length
-          ? searchCatalogProducts<Product>(catalogProducts.slice().sort(orderProducts),query) : [];
-        const shown = otherMatches.length ? otherMatches : filteredMatches;
+        const matches = query ? catalogSearch(query, true, true) : {products:catalogProducts, related:false};
+        const filteredMatches = matches.products.filter(p=>(!inventoryCategory||p.category===inventoryCategory)&&
+          (inventoryStock==="all"||(inventoryStock==="available"&&p.stock>0)||(inventoryStock==="low"&&p.stock>0&&p.stock<=p.minStock)||(inventoryStock==="out"&&p.stock<=0)));
+        const outsideFilters = Boolean(query && !filteredMatches.length && matches.products.length);
+        const shown = outsideFilters ? [...matches.products] : filteredMatches;
+        if (!query || inventorySort !== "relevance") shown.sort(orderProducts);
         const inventorySlice=boundedPage<Product>(shown,inventoryPage,48);
         return (
           <div>
@@ -5084,13 +5073,17 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="retail-catalog-filters">
-                <label className="retail-catalog-search"><Search size={19}/><input aria-label="Search inventory" placeholder="Search product, brand, SKU, barcode, IMEI…" value={inventoryQuery} onChange={e=>setInventoryQuery(e.target.value)}/>{inventoryQuery&&<button type="button" className="btn sm" aria-label="Clear inventory search" onClick={()=>setInventoryQuery("")}>×</button>}</label>
+              <CatalogSearchBar mode="inventory" label="Search inventory" clearLabel="Clear inventory search"
+                query={inventoryQuery} onQuery={setInventoryQuery} results={matches.related ? [] : shown}
+                onSelect={product=>setViewingProductId(product.id)}/>
+              <div className="retail-catalog-filters catalog-inventory-filters">
                 <label>Category<select aria-label="Inventory category" value={inventoryCategory} onChange={e=>setInventoryCategory(e.target.value)}><option value="">All categories</option>{categories.map(k=><option key={k} value={k}>{k}</option>)}</select></label>
                 <label>Stock<select aria-label="Inventory stock filter" value={inventoryStock} onChange={e=>setInventoryStock(e.target.value)}><option value="all">All stock</option><option value="available">In stock</option><option value="low">Low stock</option><option value="out">Out of stock</option></select></label>
-                <label>Sort<select aria-label="Inventory sort" value={inventorySort} onChange={e=>setInventorySort(e.target.value)}><option value="name">Name A–Z</option><option value="priceLow">Price: low to high</option><option value="priceHigh">Price: high to low</option><option value="stock">Stock: highest first</option></select></label>
+                <label>Sort<select aria-label="Inventory sort" value={inventorySort} onChange={e=>setInventorySort(e.target.value)}><option value="relevance">{query?"Best match":"Default"}</option><option value="name">Name A–Z</option><option value="priceLow">Price: low to high</option><option value="priceHigh">Price: high to low</option><option value="stock">Stock: highest first</option></select></label>
               </div>
-              <div className="retail-catalog-count" role="status">{shown.length} of {catalogProducts.length} products{otherMatches.length > 0 && " · Matches outside your filters"} <button className="btn sm" onClick={()=>{setInventoryQuery("");setInventoryCategory("");setInventoryStock("all");setInventorySort("name");}}>Reset filters</button></div>
+              <div className="retail-catalog-count" role="status">{shown.length} of {catalogProducts.length} products{matches.related && " · Similar products"}{outsideFilters && " · Matches outside your filters"}
+                <button type="button" className="btn sm" onClick={()=>{setInventoryQuery("");setInventoryCategory("");setInventoryStock("all");setInventorySort("relevance");}}>Reset filters</button>
+              </div>
               <RetailPageNav page={inventorySlice} onChange={setInventoryPage} label="Inventory"/>
               {/* Phase 7 — Amazon/Flipkart-style photo-forward card grid,
                   now the DEFAULT product-list experience (not just a
@@ -6639,10 +6632,10 @@ export default function App() {
   const canOpenBills=privateSearch||(isStaffIdentity&&staffAllowedSections?.includes("billHistory"));
   const canViewReceipt=canOpenBills||(!billRegisterOpen&&!!viewingSale&&viewingSale.id===justSoldReceipt.current);
 
-  const searchRecords=(query:string)=>findWorkspaceRecords(query,{products:catalogProducts,customers:privateSearch?db.customers:[],sales:privateSearch?visibleSales:[],imei:privateSearch?[...(db.imeiRegistry||[]),...db.products.flatMap(p=>p.units||[])]:[]},allowedRecordRoutes,privateSearch);
+  const searchRecords=(query:string)=>findWorkspaceRecords(query,{products:catalogProducts, findProducts:(q, includeDevices)=>catalogSearch(q, includeDevices).products,customers:privateSearch?db.customers:[],sales:privateSearch?visibleSales:[],imei:privateSearch?[...(db.imeiRegistry||[]),...db.products.flatMap(p=>p.units||[])]:[]},allowedRecordRoutes,privateSearch);
   const openRecord=(hit:RecordHit)=>{
     if(!allowedRecordRoutes.has(hit.route))return;
-    if(hit.kind==="product"){const p=catalogProducts.find(x=>x.id===hit.id);if(!p)return;if(hit.route==="products"){setCurrentPage("products");setViewingProductId(p.id);}else{setSellSearchQuery(p.sku||p.name);setSellCategoryFilter("ALL");setCurrentPage("sell");}}
+    if(hit.kind==="product"){const p=catalogProducts.find(x=>x.id===hit.id);if(!p)return;if(hit.route==="products"){setCurrentPage("products");setViewingProductId(p.id);}else{setSellSearchQuery(p.sku||p.name);setSellSearchCategory("ALL");setSellOnlyAvailable(false);setSellCategoryFilter("ALL");setCurrentPage("sell");}}
     else if(privateSearch){if(hit.kind==="customer"){setFocusCustomerId(hit.id);setCustomerFocusRevision(v=>v+1);setCurrentPage("customerDirectory");}else if(hit.kind==="invoice"){const sale=visibleSales.find(s=>s.id===hit.id);if(sale){setViewingSale(sale);setIsInvoiceViewerOpen(true);}}else if(hit.kind==="imei"){setFocusImei({query:hit.label,revision:Date.now()});setCurrentPage("imeiTracker");}}
     setIsMobileNavOpen(false);
   };

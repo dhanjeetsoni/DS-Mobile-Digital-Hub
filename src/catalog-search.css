@@ -1,0 +1,149 @@
+.catalog-search {
+  min-width: 0;
+  margin: 10px 0;
+}
+
+.catalog-search-field {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 48px;
+  padding: 0 6px 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--accent);
+}
+
+.catalog-search-field:focus-within {
+  border-color: var(--accent);
+  outline: 2px solid color-mix(in srgb, var(--accent) 34%, transparent);
+}
+
+#app .catalog-search-field input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  min-height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  outline: none;
+  box-shadow: none;
+  font-size: 16px;
+}
+
+.catalog-search-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 2px;
+}
+
+.catalog-search-actions button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  min-height: 44px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.catalog-search-actions button[aria-expanded="true"] {
+  background: var(--surface-2);
+  color: var(--accent);
+}
+
+.catalog-search-quick {
+  display: grid;
+  gap: 1px;
+  margin-top: 6px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+}
+
+.catalog-search-quick > button {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 9px;
+  min-height: 52px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.catalog-search-quick > button:disabled { cursor: default; opacity: .65; }
+.catalog-search-quick > button:hover:not(:disabled) { background: var(--surface-2); }
+.catalog-search :is(button):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.catalog-search-product, .catalog-search-availability { display: grid; gap: 2px; min-width: 0; }
+.catalog-search-product strong { overflow-wrap: anywhere; }
+.catalog-search-product small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.catalog-search-product strong, .catalog-search-availability strong { font-size: 13px; }
+.catalog-search-quick small { color: var(--ink-soft); font-size: 11px; }
+.catalog-search-availability { text-align: right; white-space: nowrap; }
+
+.catalog-search-controls, .catalog-category-chips, .catalog-search-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.catalog-search-controls select {
+  flex: 1;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--card);
+  color: var(--ink);
+  font-size: 14px;
+}
+.catalog-category-chips { overflow-x: auto; }
+.catalog-filter-toggle {
+  flex-shrink: 0;
+  min-height: 44px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--card);
+  color: var(--ink);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.catalog-filter-toggle[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--card));
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.catalog-search-notice {
+  flex-wrap: wrap;
+  padding: 6px 9px;
+  border-left: 3px solid var(--accent);
+  background: var(--surface-2);
+  color: var(--ink-soft);
+  font-size: 13px;
+}
+
+#app .catalog-inventory-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width:380px) {
+  .catalog-search-quick > button { grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; padding-inline: 4px; }
+  .catalog-search-quick > button > svg { display: none; }
+  #app .catalog-inventory-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

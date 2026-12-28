@@ -326,7 +326,6 @@ html[data-retail-motion=quiet] .jam-login-medallion::before { animation:none; }
 .ds-damage-history summary { padding-block: 4px; cursor: pointer; }
 .ds-damage-history details p { margin: 4px 0; }
 .privacy-shield-active .ds-private-value { filter: blur(6px); user-select: none; }
-.ds-pos-category-select { display: none; }
 .ds-pos-shortcuts { margin-block: 4px; }
 .ds-pos-shortcuts summary { min-height: 36px; padding: 8px 2px; color: var(--ink-soft); cursor: pointer; font-weight: 650; }
 .ds-pos-shortcuts[data-collapsible="false"] > summary { display: none; }
@@ -372,22 +371,6 @@ html[data-retail-motion=quiet] .jam-login-medallion::before { animation:none; }
   #app #page .jam-pos-actions .btn { min-height: 44px; padding: 6px; white-space: normal; word-break: normal; }
   #app #page .seller-marketplace { gap: 8px !important; }
   #app #page .seller-catalog { padding: 8px; }
-  #app #page .ds-pos-search-row { display: grid; grid-template-columns: minmax(0,1.65fr) minmax(0,1fr); align-items: center; gap: 6px; }
-  #app #page .seller-search { min-width: 0; margin: 0; padding: 0 6px; min-height: 44px; gap: 4px; }
-  #app #page .seller-search input { min-width: 0; min-height: 42px; padding: 0 2px; font-size: 16px; }
-  #app #page .seller-search .btn { min-height: 40px; padding: 0 5px; }
-  #app #page .ds-pos-category-select {
-    display: block;
-    width: 100%;
-    min-width: 0;
-    min-height: 44px;
-    padding-inline: 5px;
-    border: 1px solid var(--line);
-    border-radius: 9px;
-    background: var(--paper);
-    color: var(--ink);
-    font-size: 13px;
-  }
   #app #page .ds-pos-shortcuts .ds-recent-products { flex-wrap: wrap; overflow: visible; }
   #app #page .ds-pos-shortcuts .ds-recent-products .btn { max-width: 100%; white-space: normal; }
   #app #page .ds-compact-pagination { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; margin: 3px 0 6px; }

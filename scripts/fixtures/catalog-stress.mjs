@@ -58,6 +58,31 @@ export async function checkPosGaugeSearch(page){
  await search.blur();
 }
 
+export async function checkCatalogSearchControls(page){
+ const search=page.getByRole("textbox",{name:"Search products to sell",exact:true});
+ await search.fill("0.75");
+ await page.getByRole("combobox",{name:"Filter by product category",exact:true}).selectOption("Chargers & Cables");
+ await page.getByRole("status").filter({hasText:"1 match outside your filters"}).waitFor();
+ await page.getByRole("button",{name:"Clear search filters",exact:true}).click();
+ const card=page.locator(".seller-search-results").getByText(gaugeName,{exact:true});
+ await card.waitFor();
+ await search.press("ArrowDown");
+ const quick=page.getByRole("group",{name:"Quick product results",exact:true}).getByRole("button").filter({hasText:gaugeName});
+ await quick.waitFor();
+ assert(await quick.evaluate(button=>button===document.activeElement),"Arrow Down must focus the first quick result");
+ await quick.press("Enter");
+ const line=page.locator(".cart-line").filter({hasText:gaugeName});
+ await line.waitFor();
+ await line.getByRole("button",{name:"Remove "+gaugeName+" from cart",exact:true}).click();
+ await line.waitFor({state:"detached"});
+ await search.fill("0.75 white wire premium");
+ await page.getByText(/Similar products.*Check the model or size/).waitFor();
+ await card.waitFor();
+ assert.equal(await page.getByRole("button",{name:"Quick product results",exact:true}).count(),0);
+ await search.fill("");
+ await search.blur();
+}
+
 export async function checkInventoryGaugeSearch(page){
  const search=page.getByRole("textbox",{name:"Search inventory",exact:true});
  const category=page.getByLabel("Inventory category",{exact:true});

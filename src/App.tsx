@@ -5082,7 +5082,7 @@ export default function App() {
                 <label>Sort<select aria-label="Inventory sort" value={inventorySort} onChange={e=>setInventorySort(e.target.value)}><option value="relevance">{query?"Best match":"Default"}</option><option value="name">Name A–Z</option><option value="priceLow">Price: low to high</option><option value="priceHigh">Price: high to low</option><option value="stock">Stock: highest first</option></select></label>
               </div>
               <div className="retail-catalog-count" role="status">{shown.length} of {catalogProducts.length} products{matches.related && " · Similar products"}{outsideFilters && " · Matches outside your filters"}
-                <button type="button" className="btn sm" onClick={()=>{setInventoryCategory("");setInventoryStock("all");setInventorySort("relevance");}}>Reset filters</button>
+                <button type="button" className="btn sm" onClick={()=>{setInventoryQuery("");setInventoryCategory("");setInventoryStock("all");setInventorySort("relevance");}}>Reset filters</button>
               </div>
               <RetailPageNav page={inventorySlice} onChange={setInventoryPage} label="Inventory"/>
               {/* Phase 7 — Amazon/Flipkart-style photo-forward card grid,

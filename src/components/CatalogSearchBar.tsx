@@ -60,7 +60,7 @@ export function CatalogSearchBar({label,clearLabel,query,onQuery,results,onSelec
     else buttons[Math.min(next,buttons.length - 1)]?.focus();
   }
 
-  return <div className="catalog-search" role="search" aria-label={label} onKeyDown={onKeyDown}
+  return <div className="catalog-search" role="search" aria-label={mode==="sell" ? "Billing product lookup" : "Inventory product lookup"} onKeyDown={onKeyDown}
     onBlur={event=>{if (!event.currentTarget.contains(event.relatedTarget)) setExpanded(false);}}>
     <div className="catalog-search-field">
       <Search size={20} aria-hidden="true"/>

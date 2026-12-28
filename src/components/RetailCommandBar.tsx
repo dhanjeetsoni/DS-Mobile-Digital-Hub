@@ -32,6 +32,15 @@ export function RetailCommandBar({tools,currentPage,onNavigate,scope="local",fin
     <div ref={dialog} className="retail-command-dialog" role="dialog" aria-modal="true" aria-label="Global tool search" onKeyDown={e=>{
       if(e.key==="Escape"){e.stopPropagation();close();}
       if(e.key==="Tab"){const f=Array.from(dialog.current?.querySelectorAll("button:not(:disabled),input")||[]) as HTMLElement[];if(f.length&&e.shiftKey&&document.activeElement===f[0]){e.preventDefault();f[f.length-1].focus();}else if(f.length&&!e.shiftKey&&document.activeElement===f[f.length-1]){e.preventDefault();f[0].focus();}}
+      if (!e.nativeEvent.isComposing && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+        const choices = Array.from(dialog.current?.querySelectorAll("[data-command-key], [data-record-kind]") ?? []) as HTMLButtonElement[];
+        const current = choices.indexOf(e.target as HTMLButtonElement);
+        if (!choices.length || (e.target !== input.current && current < 0)) return;
+        e.preventDefault();
+        const next = current + (e.key === "ArrowDown" ? 1 : -1);
+        if (next < 0) input.current?.focus();
+        else choices[Math.min(next, choices.length - 1)].focus();
+      }
     }}>
       <div className="retail-command-input"><Search size={22}/><input ref={input} aria-label="Find a tool" placeholder="Find billing, stock, reports…" value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"){if(results.length)go(results[0].key);else if(recordHits.length)goRecord(recordHits[0]);}}}/><button type="button" className="retail-icon-button" aria-label="Close global search" onClick={close}><X size={20}/></button></div>
       <div className="retail-command-hint"><History size={14}/> {normalized?resultCount+(resultCount===1?" result":" results"):"Favorites and recent tools first"}<span><Command size={12}/> K</span></div>

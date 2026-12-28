@@ -56,8 +56,8 @@ export function expandSearchTerms(query: string): string[] {
   trimmed.split(/\s+/).forEach((w) => {
     if (!w) return;
     terms.add(w);
-    (COLOR_SYNONYMS[w] || []).forEach((s) => terms.add(s));
-    (COMMON_TYPOS[w] || []).forEach((s) => terms.add(s));
+    if (Object.hasOwn(COLOR_SYNONYMS, w)) COLOR_SYNONYMS[w].forEach(s => terms.add(s));
+    if (Object.hasOwn(COMMON_TYPOS, w)) COMMON_TYPOS[w].forEach(s => terms.add(s));
   });
   return Array.from(terms);
 }
@@ -77,6 +77,9 @@ export function normalizeSearchNumbers(value: string): string {
 function tokenize(value: string): string[] {
   const words = normalizeSearchNumbers(value.normalize("NFKC").toLowerCase())
     .replace(/\b(?:1|one)\s*\+/g, "oneplus")
+    .replace(/\b(?:usb|type?)[\s\p{Pd}]+c\b/gu, "usbc")
+    .replace(/\btypec\b/g, "usbc")
+    .replace(/\bmicro[\s\p{Pd}]+usb\b/gu, "microusb")
     .replace(/(?<![\d.,])(?:\d+\s*[.·]\s*\d+|\d+,\d+|(?<![\p{L}\p{N}])\.\d+)/gu, size => {
       const [whole, fraction] = size.replace(/\s+/g, "").split(/[.,·]/);
       const integer = whole.replace(/^0+(?=\d)/, "") || "0";
@@ -137,34 +140,45 @@ function wordScore(term: string, aliases: readonly string[], word: string): numb
   return 0;
 }
 
-export function createNaturalScorer(query: string, matchWireGaugeUnits = false): (haystack: string) => number {
+export function prepareNaturalText(haystack: string) {
+  const words = tokenize(haystack);
+  const combined = words.flatMap((word, i) => {
+    const next = words[i + 1];
+    return next && !(HAS_DIGIT.test(word) && HAS_DIGIT.test(next)) ? [word + next] : [];
+  });
+  return { words, combined };
+}
+
+export function createPreparedNaturalScorer(query: string, options: {
+  wireGaugeUnits?: boolean;
+  related?: boolean;
+} = {}) {
   const tokens = tokenize(query);
   const meaningful = tokens.filter(term => !FILLER.has(term));
   const queryWords = meaningful.length ? meaningful : tokens;
-  const matchBothUnits = matchWireGaugeUnits && queryWords.some(term => DECIMAL.test(term));
-  const terms = queryWords.map(term => {
+  const matchBothUnits = options.wireGaugeUnits && queryWords.some(term => DECIMAL.test(term));
+  const allowMissingWord = options.related && new Set(queryWords).size >= 3;
+  const terms = queryWords.map((term, index) => {
     const aliases = expandSearchTerms(term).filter(alias => alias !== term);
     if (matchBothUnits && term === "mm") aliases.push("sqmm");
     if (matchBothUnits && term === "sqmm") aliases.push("mm");
-    return {term, aliases, scores: new Map<string, number>()};
+    const modelPrefix = options.related && index === queryWords.length - 1 && /^[a-z]{1,3}\d$/.test(term);
+    return {term, aliases, modelPrefix, scores: new Map<string, number>()};
   });
   if (!terms.length) return () => query.trim() ? 0 : 1;
 
-  return (haystack: string) => {
-    const words = tokenize(haystack || "");
+  return ({words,combined}: ReturnType<typeof prepareNaturalText>) => {
     if (!words.length) return 0;
-    const combined = words.flatMap((word, i) => {
-      const next = words[i + 1];
-      return next && !(HAS_DIGIT.test(word) && HAS_DIGIT.test(next)) ? [word + next] : [];
-    });
     let weakest = 100;
     let total = 0;
-    for (const [i, {term, aliases, scores}] of terms.entries()) {
+    let missing = 0;
+    for (const [i, {term, aliases, modelPrefix, scores}] of terms.entries()) {
       let best = 0;
       for (const word of words) {
         let score = scores.get(word);
         if (score === undefined) {
           score = wordScore(term, aliases, word);
+          if (!score && modelPrefix && word.startsWith(term) && /\d/.test(word[term.length] ?? "")) score = 55;
           if (scores.size < 4096) scores.set(word, score);
         }
         best = Math.max(best, score);
@@ -182,13 +196,24 @@ export function createNaturalScorer(query: string, matchWireGaugeUnits = false):
           for (const word of words) best = Math.max(best, Math.min(68, wordScore(joined, [], word)));
         }
       }
-      if (!best) return 0;
+      if (!best) {
+        // All digits stay mandatory. One extra descriptive word is only
+        // ignored in the separately labelled suggestion path.
+        if (!allowMissingWord || missing || term.length < 4 || !ALPHA.test(term)) return 0;
+        missing++;
+        continue;
+      }
       weakest = Math.min(weakest, best);
       total += best;
     }
     // A fully literal match outranks any match which requires a typo.
-    return weakest * 1000 + Math.round(total / terms.length);
+    return weakest * 1000 + Math.round(total / (terms.length - missing)) - missing * 12_000;
   };
+}
+
+export function createNaturalScorer(query: string, matchWireGaugeUnits = false): (haystack: string) => number {
+  const score = createPreparedNaturalScorer(query, {wireGaugeUnits:matchWireGaugeUnits});
+  return text => score(prepareNaturalText(text || ""));
 }
 
 export function createNaturalMatcher(query: string): (haystack: string) => boolean {

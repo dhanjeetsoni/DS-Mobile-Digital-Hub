@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Product } from "../types";
-import { normalizeCatalogSearch, searchCatalogProducts } from "./catalogIdentitySearch";
+import { createCatalogSearch, normalizeCatalogSearch, searchCatalogProducts } from "./catalogIdentitySearch";
 
 const items = [
   { name: "CI Product 001", sku: "CI-1" },
@@ -112,5 +112,37 @@ describe("catalog product search", () => {
     expect(searchCatalogProducts([{name:"Samsung A5 5G"}],"a55")).toEqual([]);
     expect(searchCatalogProducts([{name:"Samsung A550",sku:"SKU-A550"}],"A55")).toEqual([]);
     expect(searchCatalogProducts([{name:"Samsung A550",sku:"SKU-A550"}],"A 550")).toHaveLength(1);
+  });
+
+  it("finds USB-C across common connector spellings and puts available items first on a relevance tie", () => {
+    const soldOut = {name:"Braided USB-C cable", stock:0};
+    const available = {...soldOut, stock:8};
+    const micro = {name:"Braided micro-USB cable", stock:5};
+    const search = createCatalogSearch([soldOut,micro,available]);
+    expect(search("braided type c cable").products).toEqual([available,soldOut]);
+    expect(search("braided typ c cable").products).toEqual([available,soldOut]);
+    expect(search("USB C cable").products).toEqual([available,soldOut]);
+    expect(search("microusb cable").products).toEqual([micro]);
+    expect(search("constructor").products).toEqual([]);
+  });
+
+  it("offers related catalog hits with a short model prefix or an extra word, while retaining complete sizes", () => {
+    const phone = {name:"Samsung Galaxy A55"};
+    const phoneVariant = {name:"Samsung Galaxy A550"};
+    const wire = {name:"Copper Wire 0.75 MM"};
+    const otherGauge = {name:"Copper Wire 0.075 MM"};
+    const search = createCatalogSearch([phoneVariant, phone, otherGauge, wire]);
+    expect(search("Samsung A5",true,true)).toEqual({products:[phoneVariant,phone],related:true});
+    expect(search("Samsung A55",true,true)).toEqual({products:[phone],related:false});
+    expect(search("Samsung A54 bonus",true,true).products).toEqual([]);
+    expect(search("copper wire 0.75 premium",true,true)).toEqual({products:[wire],related:true});
+    expect(search("copper wire 0.73 premium",true,true).products).toEqual([]);
+  });
+
+  it("keeps device identifiers private when switching between scoped searches", () => {
+    const phone = {name:"Samsung phone", units:[{serialNo:"DEVICE-123-SECRET"}]};
+    const search = createCatalogSearch([phone]);
+    expect(search("DEVICE-123-SECRET").products).toEqual([phone]);
+    expect(search("DEVICE-123-SECRET",false).products).toEqual([]);
   });
 });

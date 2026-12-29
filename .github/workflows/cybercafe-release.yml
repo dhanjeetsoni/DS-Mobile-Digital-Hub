@@ -126,17 +126,31 @@ jobs:
           mkdir -p release
           cp "${apks[0]}" release/Jai-Ambey-CyberCafe.apk
           BUILD_TOOLS="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
-          "$BUILD_TOOLS/apksigner" verify --verbose release/Jai-Ambey-CyberCafe.apk
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs release/Jai-Ambey-CyberCafe.apk | tee "$RUNNER_TEMP/cybercafe-signature.txt"
+          ! grep -Fq "CN=Android Debug" "$RUNNER_TEMP/cybercafe-signature.txt"
           "$BUILD_TOOLS/aapt" dump badging release/Jai-Ambey-CyberCafe.apk | grep -F "package: name='com.jaiambey.cybercafe'"
           python - <<'PY'
-          import zipfile
+          import zipfile, re, pathlib
+          from html.parser import HTMLParser
+          class Entrypoint(HTMLParser):
+              def __init__(self):
+                  super().__init__(); self.refs=[]
+              def handle_starttag(self, tag, attrs):
+                  a=dict(attrs); u=a.get("src") if tag=="script" else a.get("href") if tag=="link" else None
+                  if u and u.startswith("./assets/"): self.refs.append(u[2:])
+          parser=Entrypoint(); parser.feed(pathlib.Path("dist/index.html").read_text())
+          assert parser.refs and all(pathlib.Path("dist",x).is_file() for x in parser.refs)
+          keys=["index.html",*parser.refs,"ocr-assets/eng.traineddata.gz","ocr-assets/hin.traineddata.gz","face-assets/face.js"]
           with zipfile.ZipFile('release/Jai-Ambey-CyberCafe.apk') as z:
               files=z.namelist()
-              assert any(x.startswith('assets/') and x.endswith('/index.html') for x in files) or 'assets/index.html' in files
-              assert any(x.endswith('eng.traineddata.gz') for x in files)
-              assert any(x.endswith('hin.traineddata.gz') for x in files)
-              assert any(x.startswith('lib/arm64-v8a/') and x.endswith('.so') for x in files)
-              assert any(x.startswith('lib/x86_64/') and x.endswith('.so') for x in files)
+              libs=[n for n in files if re.fullmatch(r"lib/[^/]+/libjai_ambey_cybercafe_lib\.so",n)]
+              assert {"arm64-v8a","armeabi-v7a","x86","x86_64"} == {n.split("/")[1] for n in libs}, libs
+              for lib in libs:
+                  data=z.read(lib)
+                  assert data[:4]==b"\x7fELF"
+                  missing=[name for name in keys if name.encode() not in data]
+                  assert not missing, (lib,missing)
+              assert any(b"Lcom/jaiambey/cybernative/CyberNativePlugin;" in z.read(n) for n in files if re.fullmatch(r"classes(?:[0-9]+)?\.dex",n))
           PY
           sha256sum release/Jai-Ambey-CyberCafe.apk
       - uses: actions/upload-artifact@v6

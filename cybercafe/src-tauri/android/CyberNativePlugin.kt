@@ -36,7 +36,8 @@ class Payload {
 
 @TauriPlugin
 class CyberNativePlugin(private val host: Activity) : Plugin(host) {
-    private fun jobKey(id: PrintJobId): String {
+    private fun jobKey(id: PrintJobId?): String? {
+        if (id == null) return null
         val parcel=Parcel.obtain()
         return try {
             id.writeToParcel(parcel,0)
@@ -91,7 +92,7 @@ class CyberNativePlugin(private val host: Activity) : Plugin(host) {
                     }
                 }
                 val job=manager.print(p.name,adapter,attributes.build())
-                invoke.resolveObject(jobKey(job.id))
+                invoke.resolveObject(jobKey(job.id) ?: throw IllegalStateException("Print job ID unavailable"))
             }catch(e:Exception){invoke.reject("Could not open Android print service. Enable a printer service in Settings.")}
         }
     }

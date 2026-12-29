@@ -2,6 +2,8 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize,Serialize};
 use std::{sync::{Arc,Mutex},time::{Duration,Instant},io::Read};
 use tauri::Manager;
+mod printers;
+use printers::PrinterDevice;
 const MAX:usize=40*1024*1024;
 fn decode(data:&str)->Result<Vec<u8>,String>{if data.len()>MAX*4/3+8{return Err("File is too large".into())}let b=STANDARD.decode(data).map_err(|_|"Invalid file")?;if b.is_empty()||b.len()>MAX{return Err("Invalid file size".into())}Ok(b)}
 fn safe_name(name:&str)->String{let n:String=name.chars().filter(|c|c.is_ascii_alphanumeric()||".-_".contains(*c)).take(90).collect();if n.is_empty()||n=="."||n==".."{"document.pdf".into()}else{n}}
@@ -19,15 +21,51 @@ async fn print_pdf(app:tauri::AppHandle,data:String,name:String,width:f64,height
  let bytes=decode(&data)?;if !bytes.starts_with(b"%PDF-"){return Err("Invalid PDF".into())}
  if !(30.0..=600.0).contains(&width)||!(30.0..=600.0).contains(&height){return Err("Invalid paper size".into())}
  #[cfg(target_os="android")] {let _=bytes;return app.state::<Native>().0.run_mobile_plugin_async("printPdf",serde_json::json!({"name":safe_name(&name),"data":data,"width":width,"height":height,"color":color,"duplex":duplex})).await.map_err(|e|e.to_string());}
- #[cfg(target_os="windows")] {
-  let _=(color,duplex);let dir=app.path().app_cache_dir().map_err(|e|e.to_string())?.join("print");std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
-  let id=uuid::Uuid::new_v4().to_string();let path=dir.join(format!("{id}.pdf"));std::fs::write(&path,bytes).map_err(|e|e.to_string())?;
-  if open::that(&path).is_err(){let _=std::fs::remove_file(&path);return Err("No PDF viewer could open the print file. Install a PDF viewer or export the PDF.".into())}return Ok(id)
- }
+ #[cfg(target_os="windows")] {return Err("Select a Windows printer before printing.".into());}
  #[allow(unreachable_code)] Err("Print is supported in the native app".into())
 }
 #[tauri::command]
+async fn printer_devices(app:tauri::AppHandle)->Result<Vec<PrinterDevice>,String>{
+ #[cfg(target_os="windows")] {return tauri::async_runtime::spawn_blocking(printers::windows::list).await.map_err(|e|e.to_string())?;}
+ #[cfg(target_os="android")] {return app.state::<Native>().0.run_mobile_plugin_async("printerDevices",serde_json::json!({})).await.map_err(|e|e.to_string());}
+ #[allow(unreachable_code)] Ok(vec![])
+}
+#[tauri::command]
+async fn print_system_settings(app:tauri::AppHandle)->Result<bool,String>{
+ #[cfg(target_os="android")] {return app.state::<Native>().0.run_mobile_plugin_async("printSettings",serde_json::json!({})).await.map_err(|e|e.to_string());}
+ #[allow(unreachable_code)] Err("Open Settings > Printers & scanners in Windows.".into())
+}
+#[tauri::command]
+async fn check_network_printer(uri:String)->Result<PrinterDevice,String>{printers::ipp::check(&uri).await}
+#[tauri::command]
+async fn print_network_pdf(uri:String,data:String,name:String,width:f64,height:f64,color:bool,duplex:bool)->Result<String,String>{
+ let pdf=decode(&data)?;if !pdf.starts_with(b"%PDF-")||!(30.0..=600.0).contains(&width)||!(30.0..=600.0).contains(&height){return Err("Invalid PDF or paper size".into())}
+ printers::ipp::print(&uri,pdf,&safe_name(&name),width,height,color,duplex).await
+}
+#[tauri::command]
+async fn print_begin(app:tauri::AppHandle,printer:String,name:String,width:f64,height:f64,color:bool,duplex:bool,pages:usize,dpi:u32)->Result<String,String>{
+ #[cfg(target_os="windows")] {return tauri::async_runtime::spawn_blocking(move||printers::windows::begin(&app,printers::windows::Manifest{printer,name:safe_name(&name),width,height,color,duplex,pages,dpi})).await.map_err(|e|e.to_string())?;}
+ #[allow(unreachable_code)] Err("Windows only".into())
+}
+#[tauri::command]
+async fn print_page(app:tauri::AppHandle,id:String,index:usize,data:String)->Result<(),String>{
+ #[cfg(target_os="windows")] {let bytes=decode(&data)?;return tauri::async_runtime::spawn_blocking(move||printers::windows::page(&app,&id,index,bytes)).await.map_err(|e|e.to_string())?;}
+ #[allow(unreachable_code)] Err("Windows only".into())
+}
+#[tauri::command]
+async fn print_submit(app:tauri::AppHandle,id:String)->Result<String,String>{
+ #[cfg(target_os="windows")] {return tauri::async_runtime::spawn_blocking(move||printers::windows::submit(&app,&id)).await.map_err(|e|e.to_string())?;}
+ #[allow(unreachable_code)] Err("Windows only".into())
+}
+#[tauri::command]
+async fn print_abort(app:tauri::AppHandle,id:String)->Result<(),String>{
+ #[cfg(target_os="windows")] {printers::windows::abort(&app,&id);}
+ Ok(())
+}
+#[tauri::command]
 async fn print_status(app:tauri::AppHandle,id:String)->Result<String,String>{
+ if let Some(key)=id.strip_prefix("ippjob:"){return printers::ipp::status(key).await}
+ #[cfg(target_os="windows")] {if let Some(key)=id.strip_prefix("win:"){let key=key.to_owned();return tauri::async_runtime::spawn_blocking(move||printers::windows::status(&key)).await.map_err(|e|e.to_string())?;}}
  #[cfg(target_os="android")] {return app.state::<Native>().0.run_mobile_plugin_async("printStatus",serde_json::json!({"id":id})).await.map_err(|e|e.to_string());}
  #[allow(unreachable_code)] Ok("submitted".into())
 }
@@ -78,7 +116,8 @@ pub fn run(){
  let builder=tauri::Builder::default().manage(Transfers::default());
  #[cfg(target_os="android")]
  let builder=builder.plugin(tauri::plugin::Builder::<_,()>::new("cyber-native").setup(|app,api|{let handle=api.register_android_plugin("com.jaiambey.cybernative","CyberNativePlugin")?;app.manage(Native(handle));Ok(())}).build());
- builder.invoke_handler(tauri::generate_handler![save_file,print_pdf,print_status,clear_print,start_transfer,stop_transfer,take_transfer,configure_telegram,telegram_send]).setup(|app|{
+ builder.invoke_handler(tauri::generate_handler![save_file,print_pdf,printer_devices,print_system_settings,check_network_printer,print_network_pdf,print_begin,print_page,print_submit,print_abort,print_status,clear_print,start_transfer,stop_transfer,take_transfer,configure_telegram,telegram_send]).setup(|app|{
+ #[cfg(target_os="windows")] printers::windows::cleanup(app.handle());
  // Remove only stale temporary print files created by this standalone app.
  if let Ok(dir)=app.path().app_cache_dir(){if let Ok(entries)=std::fs::read_dir(dir.join("print")){for f in entries.flatten(){if f.path().extension().and_then(|s|s.to_str())==Some("pdf"){let _=std::fs::remove_file(f.path());}}}}
  Ok(())

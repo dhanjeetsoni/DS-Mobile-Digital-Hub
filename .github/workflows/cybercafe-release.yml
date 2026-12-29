@@ -28,6 +28,7 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: node scripts/browser-smoke.mjs
+      - run: node scripts/photo-printer-smoke.mjs
   windows:
     needs: validate
     runs-on: windows-latest
@@ -41,7 +42,11 @@ jobs:
           cache-dependency-path: cybercafe/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
       - run: npm ci
+      - name: Verify Windows printer enumeration and virtual spooler
+        shell: powershell
+        run: ./scripts/windows-print-smoke.ps1
       - run: npm run tauri -- build
+      - run: cargo test --release --manifest-path src-tauri/Cargo.toml --lib printers::ipp::tests
       - name: Install and launch standalone EXE
         shell: pwsh
         run: |
@@ -128,7 +133,7 @@ jobs:
           BUILD_TOOLS="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs release/Jai-Ambey-CyberCafe.apk | tee "$RUNNER_TEMP/cybercafe-signature.txt"
           ! grep -Fq "CN=Android Debug" "$RUNNER_TEMP/cybercafe-signature.txt"
-          "$BUILD_TOOLS/aapt" dump badging release/Jai-Ambey-CyberCafe.apk | grep -F "package: name='com.jaiambey.cybercafe'"
+          "$BUILD_TOOLS/aapt" dump badging release/Jai-Ambey-CyberCafe.apk | grep -F "package: name='com.jaiambey.cybercafe'" | grep -F "versionName='1.1.0'"
           python - <<'PY'
           import zipfile, re, pathlib
           from html.parser import HTMLParser
@@ -140,7 +145,7 @@ jobs:
                   if u and u.startswith("./assets/"): self.refs.append(u[2:])
           parser=Entrypoint(); parser.feed(pathlib.Path("dist/index.html").read_text())
           assert parser.refs and all(pathlib.Path("dist",x).is_file() for x in parser.refs)
-          keys=["index.html",*parser.refs,"ocr-assets/eng.traineddata.gz","ocr-assets/hin.traineddata.gz","face-assets/face.js"]
+          keys=["index.html",*parser.refs,"ocr-assets/eng.traineddata.gz","ocr-assets/hin.traineddata.gz","face-assets/face.js","portrait-assets/portrait.tflite","portrait-assets/wasm/vision_wasm_internal.wasm"]
           with zipfile.ZipFile('release/Jai-Ambey-CyberCafe.apk') as z:
               files=z.namelist()
               libs=[n for n in files if re.fullmatch(r"lib/[^/]+/libjai_ambey_cybercafe_lib\.so",n)]
@@ -204,4 +209,4 @@ jobs:
           test "$live_sha" = "$GITHUB_SHA"
           test -s deliverables/Jai-Ambey-CyberCafe.apk
           test -s deliverables/Jai-Ambey-CyberCafe-Windows.exe
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Jai Ambey CyberCafe $version" --latest=false --notes "Separate Windows and Android app with local offline accounting, PDF and image tools, printing layouts, owner/staff access and encrypted backups. Initial release. Real printer services and device-level Telegram configuration are required for live delivery. Does not replace Jai Ambey Unified." deliverables/Jai-Ambey-CyberCafe.apk deliverables/Jai-Ambey-CyberCafe-Windows.exe
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Jai Ambey CyberCafe $version" --latest=false --notes "Separate Windows and Android app with local offline accounting, PDF and image tools, printing layouts, owner/staff access and encrypted backups. v1.1: bundled offline AI portrait background removal, interactive mouse/touch crop, native Windows direct spooler and Android system or compatible local IPP network printing. Printer connection reports are driver-dependent; physical output and Telegram delivery require device verification. Does not replace Jai Ambey Unified." deliverables/Jai-Ambey-CyberCafe.apk deliverables/Jai-Ambey-CyberCafe-Windows.exe

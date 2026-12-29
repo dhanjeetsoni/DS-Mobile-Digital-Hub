@@ -64,3 +64,17 @@ export async function billPdf(b:Bill){const d=await PDFDocument.create(),font=aw
  line("JAI AMBEY CYBERCAFE",22,true);line("SERVICE RECEIPT  •  "+b.id.slice(0,8).toUpperCase(),13,true);line("Date: "+b.day+"   Operator: "+b.operator);if(b.customer)line("Customer: "+b.customer);
  for(const l of b.lines)line(l.name+"  x"+l.qty+"  |  Rs. "+(l.price/100).toFixed(2)+"  |  Rs. "+(l.qty*l.price/100).toFixed(2));
  line("TOTAL: Rs. "+(billTotal(b)/100).toFixed(2),17,true);for(const m of b.payments)if(m.amount)line(m.method+": Rs. "+(m.amount/100).toFixed(2));if(b.voidAt)line("CANCELLED",18,true);line("Thank you for visiting.");return d.save();}
+
+// Render print-ready PDF pages sequentially, avoiding a whole-job raster in RAM.
+export async function rasterPrintPages(bytes:Uint8Array,dpi:number,begin:(pages:number)=>Promise<void>,send:(index:number,jpeg:string)=>Promise<void>){
+ const loading=await pdfDocument(bytes,"");
+ try{
+  const doc=await loading.promise;
+  if(doc.numPages<1||doc.numPages>200)throw new Error("Keep print jobs to 200 sides or fewer.");
+  await begin(doc.numPages);
+  for(let n=1;n<=doc.numPages;n++){
+   const p=await doc.getPage(n),v=p.getViewport({scale:1}),scale=Math.min(dpi/72,Math.sqrt(28_000_000/(v.width*v.height)),9900/Math.max(v.width,v.height)),viewport=p.getViewport({scale}),c=canvas(viewport.width,viewport.height);
+   try{await p.render({canvas:c,canvasContext:c.getContext("2d")!,viewport,background:"#ffffff"}).promise;await send(n-1,c.toDataURL("image/jpeg",.96).split(",")[1]);}finally{p.cleanup();c.width=c.height=1;}
+  }
+ }finally{await loading.destroy();}
+}

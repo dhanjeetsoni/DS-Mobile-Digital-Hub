@@ -45,6 +45,31 @@ class CyberNativePlugin(private val host: Activity) : Plugin(host) {
         } finally { parcel.recycle() }
     }
     @Command
+    fun printerDevices(invoke:Invoke) {
+        val records=mutableListOf<Map<String,Any>>()
+        val manager=host.getSystemService(PrintManager::class.java)
+        records.add(mapOf("id" to "system:android", "name" to "Android print service", "kind" to "system",
+            "status" to if(manager==null) "unavailable" else "system", "detail" to "Choose an available USB, Wi-Fi or Bluetooth printer in the system print dialog.",
+            "isDefault" to true, "direct" to false))
+        try {
+            val usb=host.getSystemService(android.hardware.usb.UsbManager::class.java)
+            for(device in usb?.deviceList?.values.orEmpty()) {
+                val printer=device.deviceClass==7 || (0 until device.interfaceCount).any { device.getInterface(it).interfaceClass==7 }
+                if(printer) records.add(mapOf("id" to "usb:${device.deviceId}", "name" to (device.productName ?: device.deviceName),
+                    "kind" to "usb", "status" to "attached", "detail" to "USB printer detected. Use a compatible Android print service.",
+                    "isDefault" to false, "direct" to false))
+            }
+        } catch(_:Exception) {}
+        invoke.resolveObject(records)
+    }
+    @Command
+    fun printSettings(invoke:Invoke) {
+        host.runOnUiThread {
+            try { host.startActivity(Intent("android.settings.ACTION_PRINT_SETTINGS")); invoke.resolveObject(true) }
+            catch(_:Exception) {invoke.reject("Open printing settings on your Android device.")}
+        }
+    }
+    @Command
     fun saveFile(invoke: Invoke) {
         try {
             val p=invoke.parseArgs(Payload::class.java)

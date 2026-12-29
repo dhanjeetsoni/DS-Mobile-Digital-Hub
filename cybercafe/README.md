@@ -17,3 +17,12 @@ Standalone workspace for Android and Windows. Package identifier: `com.jaiambey.
 ## Build
 
 `npm ci`, `npm test`, `npm run build`. For Windows `npm run tauri -- build`; Android uses the dedicated GitHub Actions workflow and the existing authorized Android signing key, while installing under the separate package identifier.
+
+## v1.1.0 — Photo editor and printer destinations
+
+- Open any source image using **Edit image**. Move the crop frame with the mouse or touch, drag any corner, use the zoom slider, align a face, rotate, and lock the passport/ID print aspect ratio. Apply edits to the sheet preview, then use Undo if necessary.
+- **Remove background (AI)** uses a bundled Google MediaPipe Selfie Multiclass Segmentation model. It segments people from complex backgrounds locally, not arbitrary objects, and may need adjustment for fine hair or difficult lighting. Select a solid background, soften edges, compare the original, or export a transparent PNG. No customer photos are sent to an AI provider. The model is downloaded only at build time from the version-pinned official model URL in `scripts/fetch-portrait-model.mjs` and SHA-256 verified. MediaPipe's Apache 2.0 license is shipped in the app.
+- **Connected printers** shows installed Windows queues and OS-reported state, or the Android system picker and detected USB printer-class devices. Choose a destination or refresh. Windows direct printing rasterizes one PDF page at a time at the selected DPI and submits to the selected driver via PrintDocument; the accounting ledger records delivery only after operator confirmation.
+- Android uses its normal print service for USB, Bluetooth and other driver-managed printers. On both platforms, add a private local IPv4 IPP/IPPS printer by its actual URI. Direct network submission requires PDF support, compatible media, sides and actual-size scaling support. No raw port or external network printing. Windows queue statuses and USB attachment are not proof of hardware readiness; the actual printer must be checked. No silent substitution of an unavailable selected printer.
+- For real printer setup: install the device driver/service, refresh destinations, load the selected paper, print a test ID/passport sheet and measure the output with a ruler. Non-borderless hardware cannot print beyond its physical margins. The app cannot guarantee the physical output of a specific attached printer.
+- Device-local ledger and saved layouts are preserved under the same application identifier; no account or main Unified app changes.

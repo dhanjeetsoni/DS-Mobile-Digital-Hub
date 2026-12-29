@@ -47,7 +47,7 @@ export function makeBill(operator:string,customer:string,lines:Line[],payments:P
  return b;
 }
 export function addBill(s:Store,b:Bill):Store{
- if(s.bills.some(x=>x.id===b.id||b.jobId&&x.jobId===b.jobId&&!x.voidAt))throw new Error("This job already has a bill.");
+ if(s.bills.some(x=>x.id===b.id||b.jobId&&x.jobId===b.jobId))throw new Error("This job already has a bill.");
  if(b.jobId&&!s.jobs.some(j=>j.id===b.jobId&&j.status==="completed"))throw new Error("Confirm the print before billing.");
  return {...s,bills:[b,...s.bills],jobs:s.jobs.map(j=>j.id===b.jobId?{...j,billId:b.id}:j)};
 }

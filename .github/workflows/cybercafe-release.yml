@@ -186,6 +186,8 @@ jobs:
           version="${GITHUB_REF_NAME#cybercafe/}"
           [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           tag="cybercafe-$version"
+          live_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)"
+          test "$live_sha" = "$GITHUB_SHA"
           test -s deliverables/Jai-Ambey-CyberCafe.apk
           test -s deliverables/Jai-Ambey-CyberCafe-Windows.exe
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Jai Ambey CyberCafe $version" --latest=false --notes "Separate Windows and Android app with local offline accounting, PDF and image tools, printing layouts, owner/staff access and encrypted backups. Initial release. Real printer services and device-level Telegram configuration are required for live delivery. Does not replace Jai Ambey Unified." deliverables/Jai-Ambey-CyberCafe.apk deliverables/Jai-Ambey-CyberCafe-Windows.exe

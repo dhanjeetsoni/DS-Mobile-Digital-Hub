@@ -1,0 +1,27 @@
+import {chromium} from "playwright";
+import {PDFDocument,StandardFonts} from "pdf-lib";
+import {spawn} from "node:child_process";
+import assert from "node:assert/strict";
+import {readFile} from "node:fs/promises";
+const server=spawn(process.execPath,["node_modules/vite/bin/vite.js","preview","--host","127.0.0.1","--port","4178"],{stdio:"inherit"});
+const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_EXECUTABLE||undefined,args:["--no-sandbox"]});
+try{
+ for(let i=0;i<50;i++){try{if((await fetch("http://127.0.0.1:4178")).ok)break;}catch{}await new Promise(r=>setTimeout(r,250));}
+ const context=await browser.newContext({viewport:{width:1350,height:900},acceptDownloads:true});
+ const page=await context.newPage();const errors=[];page.on("pageerror",e=>errors.push(e.message));page.on("dialog",d=>d.accept());
+ const navigation=async(label)=>{if(await page.getByRole("button",{name:"Open menu"}).isVisible()){if(!(await page.locator(".sidebar").evaluate(e=>e.classList.contains("open"))))await page.getByRole("button",{name:"Open menu"}).click();}await page.getByRole("button",{name:label,exact:true}).click();};
+ await page.goto("http://127.0.0.1:4178");await page.getByLabel("PIN (6–12 digits)").fill("456789");await page.getByLabel("Confirm PIN").fill("456789");await page.getByRole("button",{name:"Create workspace"}).click();await page.getByRole("heading",{name:"Overview"}).waitFor();console.log("Owner setup passed");
+ await navigation("Service billing");await page.getByRole("button",{name:"Add service"}).click();await page.getByRole("button",{name:"Save service bill"}).click();await page.getByRole("heading",{name:"Daily accounts",exact:true}).waitFor();assert(await page.getByText("₹5.00",{exact:true}).count()>0);
+ console.log("Billing passed");await navigation("PDF tools");const doc=await PDFDocument.create();const font=await doc.embedFont(StandardFonts.Helvetica);for(let i=1;i<=3;i++){const p=doc.addPage([595.28,841.89]);p.drawText("Synthetic QA invoice page "+i,{x:50,y:750,size:24,font});}const bytes=Buffer.from(await doc.save());
+ await page.getByLabel("Upload documents").setInputFiles({name:"qa.pdf",mimeType:"application/pdf",buffer:bytes});await page.getByText("qa.pdf · 3",{exact:true}).waitFor({timeout:60000});
+ await page.getByLabel("Pages (e.g. 1,3,5-8; empty = all)").fill("1,3");let download=page.waitForEvent("download");await page.getByRole("button",{name:"Merge / selected pages PDF"}).click();let saved=await download;let result=await PDFDocument.load(await readFile(await saved.path()));assert.equal(result.getPageCount(),2);
+ await page.getByRole("button",{name:"Copy PDF text"}).click();assert((await page.getByLabel("Extracted editable text").inputValue()).includes("Synthetic QA"));
+ await page.getByRole("button",{name:"Download print PDF"}).click();await page.getByText("Print-ready PDF saved.").waitFor({timeout:30000});
+ console.log("PDF merge, text and print-ready PDF passed");
+ // Real offline interaction after initial embedded shell load. Mobile narrow layout and PDF editing.
+ await context.setOffline(true);await page.setViewportSize({width:360,height:780});await navigation("Passport photos");const image=await page.evaluate(()=>{const c=document.createElement("canvas");c.width=350;c.height=450;const ctx=c.getContext("2d");ctx.fillStyle="#a5d5ed";ctx.fillRect(0,0,350,450);ctx.fillStyle="#532d29";ctx.fillRect(80,80,180,260);return c.toDataURL("image/png").split(",")[1];});await page.getByLabel("Upload documents").setInputFiles({name:"sample.png",mimeType:"image/png",buffer:Buffer.from(image,"base64")});await page.getByText("sample.png",{exact:true}).waitFor();await page.getByLabel("Copies of selected photo / card").fill("8");await page.getByRole("button",{name:"Save default"}).click();await page.getByText("Default layout saved for this tool.").waitFor();
+ download=page.waitForEvent("download");await page.getByRole("button",{name:"Download print PDF"}).click();saved=await download;result=await PDFDocument.load(await readFile(await saved.path()));assert(result.getPageCount()>=1);assert(Math.abs(result.getPage(0).getWidth()-288)<.1);
+ assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),"mobile studio overflows viewport");
+ console.log("Offline mobile photo layout passed");await context.setOffline(false);await navigation("Settings");await page.getByLabel("Staff display name").fill("QA Staff");await page.getByLabel("Set / change staff PIN").fill("987654");await page.getByRole("button",{name:"Save staff PIN"}).click();await page.getByText("Staff PIN saved on this device.").waitFor();await page.getByRole("button",{name:"Open menu"}).click();await page.getByRole("button",{name:"Lock app"}).click();await page.getByRole("button",{name:"Staff",exact:true}).click();await page.getByLabel("PIN (6–12 digits)").fill("987654");await page.getByRole("button",{name:"Unlock"}).click();await page.getByRole("heading",{name:"Overview",exact:true}).waitFor();await navigation("Settings");await page.getByRole("heading",{name:"Staff preferences"}).waitFor();assert.equal(await page.getByRole("heading",{name:"Service rate list"}).count(),0);
+ assert.deepEqual(errors,[]);await context.close();console.log("Browser acceptance passed: owner/staff, billing, PDF merge and print export, mobile offline photo layout, persisted defaults.");
+}finally{await browser.close();server.kill();}

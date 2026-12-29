@@ -1,0 +1,10 @@
+node_modules/
+dist/
+public/ocr-assets/
+public/pdf-assets/
+src-tauri/gen/
+src-tauri/target/
+playwright-report/
+test-results/
+public/face-assets/
+release/

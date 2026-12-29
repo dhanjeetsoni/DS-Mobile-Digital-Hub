@@ -1,0 +1,191 @@
+name: Jai Ambey CyberCafe release
+on:
+  push:
+    branches: ['cybercafe/v*.*.*']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cybercafe-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    working-directory: cybercafe
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cybercafe/package-lock.json
+      - run: npm ci
+      - run: npm audit --audit-level=high
+      - run: npm test
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: node scripts/browser-smoke.mjs
+  windows:
+    needs: validate
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cybercafe/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: npm run tauri -- build
+      - name: Install and launch standalone EXE
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = @(Get-ChildItem 'src-tauri/target/release/bundle/nsis/*.exe' -File)
+          if ($files.Count -ne 1) { throw 'Expected one Windows installer' }
+          $installer = $files[0]
+          $target = Join-Path $env:LOCALAPPDATA 'JaiAmbeyCyberCafeQA'
+          $proc = Start-Process $installer.FullName -ArgumentList '/S',"/D=$target" -PassThru -Wait
+          if ($proc.ExitCode -ne 0) { throw "Installation failed: $($proc.ExitCode)" }
+          $exe = Get-ChildItem $target -Recurse -Filter 'jai_ambey_cybercafe.exe' | Select-Object -First 1
+          if (!$exe) { throw 'CyberCafe program missing after installation' }
+          $app = Start-Process $exe.FullName -PassThru
+          $opened = $false
+          for ($i=0; $i -lt 30; $i++) {
+            Start-Sleep 1
+            $app.Refresh()
+            if ($app.HasExited) { throw 'App exited during startup' }
+            if ($app.MainWindowTitle -like '*Jai Ambey CyberCafe*') { $opened=$true; break }
+          }
+          if (!$opened) { throw 'CyberCafe window did not open' }
+          Stop-Process -Id $app.Id -Force
+          New-Item -ItemType Directory -Force release | Out-Null
+          Copy-Item $installer.FullName release/Jai-Ambey-CyberCafe-Windows.exe
+          Get-FileHash release/Jai-Ambey-CyberCafe-Windows.exe -Algorithm SHA256
+      - uses: actions/upload-artifact@v6
+        with:
+          name: cybercafe-windows
+          path: cybercafe/release/Jai-Ambey-CyberCafe-Windows.exe
+          if-no-files-found: error
+  android:
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cybercafe/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+      - run: npm ci
+      - run: npm run build
+      - run: npx tauri android init
+      - run: node ../scripts/ci-wire-android-signing.mjs src-tauri/gen/android/app/build.gradle.kts
+      - run: node scripts/wire-android.mjs
+      - name: Configure release signing
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          test -n "$KEYSTORE" && test -n "$STORE_PASSWORD" && test -n "$KEY_PASSWORD" && test -n "$KEY_ALIAS"
+          echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/cybercafe.keystore"
+          printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=%s\n' "$STORE_PASSWORD" "$KEY_PASSWORD" "$KEY_ALIAS" "$RUNNER_TEMP/cybercafe.keystore" > src-tauri/gen/android/keystore.properties
+      - name: Build universal signed APK
+        run: |
+          set -o pipefail
+          for attempt in 1 2 3; do
+            log="$RUNNER_TEMP/cyber-android-$attempt.log"
+            if npx tauri android build --apk 2>&1 | tee "$log"; then break; fi
+            if [ "$attempt" = 3 ] || ! grep -Eqi 'status code (429|502|503|504)|Too Many Requests|Connection reset|Read timed out|Could not GET.*(timed out|temporarily)' "$log"; then exit 1; fi
+            sleep $((45*attempt))
+          done
+      - name: Verify APK identity, signature and embedded application
+        run: |
+          set -euo pipefail
+          mapfile -t apks < <(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk')
+          test "${#apks[@]}" = 1
+          mkdir -p release
+          cp "${apks[0]}" release/Jai-Ambey-CyberCafe.apk
+          BUILD_TOOLS="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          "$BUILD_TOOLS/apksigner" verify --verbose release/Jai-Ambey-CyberCafe.apk
+          "$BUILD_TOOLS/aapt" dump badging release/Jai-Ambey-CyberCafe.apk | grep -F "package: name='com.jaiambey.cybercafe'"
+          python - <<'PY'
+          import zipfile
+          with zipfile.ZipFile('release/Jai-Ambey-CyberCafe.apk') as z:
+              files=z.namelist()
+              assert any(x.startswith('assets/') and x.endswith('/index.html') for x in files) or 'assets/index.html' in files
+              assert any(x.endswith('eng.traineddata.gz') for x in files)
+              assert any(x.endswith('hin.traineddata.gz') for x in files)
+              assert any(x.startswith('lib/arm64-v8a/') and x.endswith('.so') for x in files)
+              assert any(x.startswith('lib/x86_64/') and x.endswith('.so') for x in files)
+          PY
+          sha256sum release/Jai-Ambey-CyberCafe.apk
+      - uses: actions/upload-artifact@v6
+        with:
+          name: cybercafe-android
+          path: cybercafe/release/Jai-Ambey-CyberCafe.apk
+          if-no-files-found: error
+  android-runtime:
+    needs: android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          name: cybercafe-android
+          path: cybercafe/release
+      - name: Enable emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash cybercafe/scripts/android-smoke.sh
+  publish:
+    needs: [windows, android-runtime]
+    if: startsWith(github.ref, 'refs/heads/cybercafe/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: cybercafe-*
+          path: deliverables
+          merge-multiple: true
+      - name: Publish standalone release without replacing Unified latest
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#cybercafe/}"
+          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="cybercafe-$version"
+          test -s deliverables/Jai-Ambey-CyberCafe.apk
+          test -s deliverables/Jai-Ambey-CyberCafe-Windows.exe
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Jai Ambey CyberCafe $version" --latest=false --notes "Separate Windows and Android app with local offline accounting, PDF and image tools, printing layouts, owner/staff access and encrypted backups. Initial release. Real printer services and device-level Telegram configuration are required for live delivery. Does not replace Jai Ambey Unified." deliverables/Jai-Ambey-CyberCafe.apk deliverables/Jai-Ambey-CyberCafe-Windows.exe

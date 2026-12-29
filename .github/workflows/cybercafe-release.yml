@@ -29,6 +29,7 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: node scripts/browser-smoke.mjs
       - run: node scripts/photo-printer-smoke.mjs
+      - run: node scripts/native-print-smoke.mjs
   windows:
     needs: validate
     runs-on: windows-latest

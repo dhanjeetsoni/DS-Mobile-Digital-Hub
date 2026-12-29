@@ -5,10 +5,12 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
+import android.os.Parcel
 import android.print.PrintAttributes
 import android.print.PrintDocumentAdapter
 import android.print.PrintDocumentInfo
 import android.print.PrintManager
+import android.print.PrintJobId
 import android.print.PageRange
 import android.util.Base64
 import androidx.activity.result.ActivityResult
@@ -34,6 +36,13 @@ class Payload {
 
 @TauriPlugin
 class CyberNativePlugin(private val host: Activity) : Plugin(host) {
+    private fun jobKey(id: PrintJobId): String {
+        val parcel=Parcel.obtain()
+        return try {
+            id.writeToParcel(parcel,0)
+            Base64.encodeToString(parcel.marshall(),Base64.NO_WRAP)
+        } finally { parcel.recycle() }
+    }
     @Command
     fun saveFile(invoke: Invoke) {
         try {
@@ -82,7 +91,7 @@ class CyberNativePlugin(private val host: Activity) : Plugin(host) {
                     }
                 }
                 val job=manager.print(p.name,adapter,attributes.build())
-                invoke.resolveObject(job.id.flattenToString())
+                invoke.resolveObject(jobKey(job.id))
             }catch(e:Exception){invoke.reject("Could not open Android print service. Enable a printer service in Settings.")}
         }
     }
@@ -91,7 +100,7 @@ class CyberNativePlugin(private val host: Activity) : Plugin(host) {
         try {
             val id=invoke.parseArgs(Payload::class.java).id
             val manager=host.getSystemService(PrintManager::class.java)
-            val job=manager.printJobs.firstOrNull { it.id.flattenToString()==id }
+            val job=manager.printJobs.firstOrNull { jobKey(it.id)==id }
             invoke.resolveObject(when {job==null->"submitted";job.isCompleted->"completed";job.isCancelled->"cancelled";job.isFailed->"failed";else->"submitted"})
         }catch(e:Exception){invoke.resolveObject("submitted")}
     }

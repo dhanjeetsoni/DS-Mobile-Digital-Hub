@@ -72,6 +72,6 @@
   },
   "description": "Production-ready inventory, POS, warranty and shop management system",
   "overrides": {
-    "ws": "8.23.0"
+    "ws": "8.23.4"
   }
 }

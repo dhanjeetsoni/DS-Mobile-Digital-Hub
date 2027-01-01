@@ -28,16 +28,16 @@ describe("offline elastic catalog index", () => {
       "OnePlus USB-C Adapter", "WhiteLine Heavy Wire", "White Line cable",
       "Realme Narzo 50 Pro blue case", "Motorola 5G black phone",
       "Premium iPhone 14 cover", "Redmi 13 Pro blue", "Apple iPhone 15 premium",
-      "कवर ग्लास", "चार्जर", "Model 123", "SKU-A5-5G",
+      "\u0915\u0935\u0930 \u0917\u094d\u0932\u093e\u0938", "\u091a\u093e\u0930\u094d\u091c\u0930", "Model 123", "SKU-A5-5G",
     ];
     const rows = texts.map(text => row(text));
     const index = createElasticCatalogIndex(rows);
     const queries = [
       "samsnug a 55 tempred glas", "samsung a5", "samsung a55 extra",
-      "galaxy a550", "charjer", "चार्जर", "charger", "0 75 mm copper",
-      ".75 taar", "०.७५ तार", "0.075 mm", "white lnie cabel", "whiteline", "white line",
+      "galaxy a550", "charjer", "\u091a\u093e\u0930\u094d\u091c\u0930", "charger", "0 75 mm copper",
+      ".75 taar", "\u0966.\u096d\u096b \u0924\u093e\u0930", "0.075 mm", "white lnie cabel", "whiteline", "white line",
       "1+ usb c adaptor", "realmi neela", "realme narzo bonus", "motorola kala 5g",
-      "iphone 14 case", "redmi 13 pro unrelated", "model123", "5g", "कवर ग्लास",
+      "iphone 14 case", "redmi 13 pro unrelated", "model123", "5g", "\u0915\u0935\u0930 \u0917\u094d\u0932\u093e\u0938",
       "apple iphon 15", "sam", "original", "qwerty unrelated xyz",
     ];
     for (const query of queries) for (const related of [false,true]) {
@@ -67,11 +67,11 @@ describe("offline elastic catalog index", () => {
     const glass = {name:"Universal Tempered Glass", screenSizeInches:6.7};
     const smaller = {name:"Small Tempered Glass", screenSizeInches:6.5};
     const search = createCatalogSearch([charger, cover, glass, smaller]);
-    expect(search("चार्जर").products).toEqual([charger]);
-    expect(search("Samsung A55 कवर").products).toEqual([cover]);
-    expect(search("6.7 ग्लास").products).toEqual([glass]);
+    expect(search("\u091a\u093e\u0930\u094d\u091c\u0930").products).toEqual([charger]);
+    expect(search("Samsung A55 \u0915\u0935\u0930").products).toEqual([cover]);
+    expect(search("6.7 \u0917\u094d\u0932\u093e\u0938").products).toEqual([glass]);
     expect(search("6.6 glass").products).toEqual([]);
-    expect(search("Samsung A54 कवर").products).toEqual([]);
+    expect(search("Samsung A54 \u0915\u0935\u0930").products).toEqual([]);
   });
 
   it("rebuilds for changed catalog snapshots instead of retaining stale products", () => {

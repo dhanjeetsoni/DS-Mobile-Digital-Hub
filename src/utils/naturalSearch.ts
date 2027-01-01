@@ -44,13 +44,14 @@ const COMMON_TYPOS: Record<string, string[]> = {
   desplay: ["display", "folder"], disply: ["display"],
   display: ["folder"], folder: ["display"],
   adaptor: ["adapter"], adapter: ["adaptor"],
-  charger: ["charjer", "चार्जर"], "चार्जर": ["charger"],
-  cover: ["case", "backcover", "कवर"], case: ["cover", "backcover"], backcover: ["cover", "case"], "कवर": ["cover", "case", "backcover"],
-  glass: ["glas", "ग्लास"], "ग्लास": ["glass"],
-  tempered: ["temper", "टेम्पर्ड"], "टेम्पर्ड": ["tempered"],
-  battery: ["betri", "बैटरी"], "बैटरी": ["battery"],
-  cable: ["cables", "wire", "wires", "taar", HINDI_WIRE, "केबल"], "केबल": ["cable", "wire"],
-  earphone: ["earphones", "इयरफोन"], earphones: ["earphone", "इयरफोन"], "इयरफोन": ["earphone", "earphones"],
+  // Unicode escapes match actual Hindi user input without adding translated UI copy.
+  charger: ["charjer", "\u091a\u093e\u0930\u094d\u091c\u0930"], "\u091a\u093e\u0930\u094d\u091c\u0930": ["charger"],
+  cover: ["case", "backcover", "\u0915\u0935\u0930"], case: ["cover", "backcover"], backcover: ["cover", "case"], "\u0915\u0935\u0930": ["cover", "case", "backcover"],
+  glass: ["glas", "\u0917\u094d\u0932\u093e\u0938"], "\u0917\u094d\u0932\u093e\u0938": ["glass"],
+  tempered: ["temper", "\u091f\u0947\u092e\u094d\u092a\u0930\u094d\u0921"], "\u091f\u0947\u092e\u094d\u092a\u0930\u094d\u0921": ["tempered"],
+  battery: ["betri", "\u092c\u0948\u091f\u0930\u0940"], "\u092c\u0948\u091f\u0930\u0940": ["battery"],
+  cable: ["cables", "wire", "wires", "taar", HINDI_WIRE, "\u0915\u0947\u092c\u0932"], "\u0915\u0947\u092c\u0932": ["cable", "wire"],
+  earphone: ["earphones", "\u0907\u092f\u0930\u092b\u094b\u0928"], earphones: ["earphone", "\u0907\u092f\u0930\u092b\u094b\u0928"], "\u0907\u092f\u0930\u092b\u094b\u0928": ["earphone", "earphones"],
 };
 
 // Expands one typed query into every term worth checking against a

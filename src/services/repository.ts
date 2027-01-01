@@ -6,6 +6,7 @@ import {collectCatalogRows,stockMapFromRows} from "../utils/liveCatalogPaginatio
 import {verifyCheckpoint} from "../utils/encryptedBackup";
 import { sqliteEnqueue, sqliteList, sqliteRemove, sqliteReplace,sqliteTransaction } from "./localSqlite";
 import {sameState} from "./syncMerge";
+import {confirmedCancellation,prepareCancellationState,sameCancellationTarget,validCancellationIntent,type CancellationIntent} from "../utils/saleCancellation";
 import {createSyncWake,emitSyncEvent,QUEUE_WAKE,QUEUE_CHANGED} from "./syncWake";
 
 const LOCAL_KEY = "dsmdh_cache_v4";
@@ -28,6 +29,7 @@ function isUuid(value: unknown): value is string {
 
 export type SyncOperation =
   | "sale"
+  | "sale_cancel"
   | "purchase"
   | "return"
   | "exchange"
@@ -70,6 +72,16 @@ export async function loadCloudState(verifiedProfile?: Pick<NonNullable<Awaited<
   if (error) throw error;
   if (!row?.state) return null;
   return { state: row.state as Database, version: Number(row.version || 0), storeId: row.store_id };
+}
+
+// Owner/manager only: a version probe catches missed WebSocket events
+// without downloading the entire state on every foreground poll.
+export async function fetchCloudStateVersion(storeId:string,signal?:AbortSignal):Promise<number|null>{
+ const q=supabase.from("store_state").select("version").eq("store_id",storeId);
+ const {data,error}=await (signal?q.abortSignal(signal):q).maybeSingle();
+ if(error)throw error;
+ const version=Number(data?.version);
+ return data&&Number.isSafeInteger(version)&&version>=0?version:null;
 }
 
 /**
@@ -119,18 +131,18 @@ export async function fetchAuditLogs(storeId: string, limit = 200): Promise<Audi
     createdAt: row.created_at,
   }));
 }
-async function readAllLiveProductRows(storeId:string,columns:string):Promise<any[]>{
+async function readAllLiveProductRows(storeId:string,columns:string,signal?:AbortSignal):Promise<any[]>{
  return collectCatalogRows<any>(async after=>{
   let q=supabase.from("products_staff_view").select(columns).eq("store_id",storeId).order("id",{ascending:true}).limit(500);
   if(after!==null)q=q.gt("id",after);
-  const {data,error}=await q;
+  const {data,error}=await (signal?q.abortSignal(signal):q);
   if(error)throw error;
   if(!Array.isArray(data))throw Error("Live catalog page unavailable");
   return data;
  });
 }
-export async function fetchLiveStock(storeId: string): Promise<Record<string, number>> {
-  return stockMapFromRows(await readAllLiveProductRows(storeId,"id,client_id,sku,stock_qty"));
+export async function fetchLiveStock(storeId: string,signal?:AbortSignal): Promise<Record<string, number>> {
+  return stockMapFromRows(await readAllLiveProductRows(storeId,"id,client_id,sku,stock_qty",signal));
 }
 
 /**
@@ -223,13 +235,13 @@ const LIVE_CATALOG_COLUMNS =
   "require_customer_details,supplier,notes,compatible_models,screen_size_inches,screen_size_max_inches," +
   "is_mobile_phone,is_spare_part,min_stock";
 
-export async function fetchLiveCatalog(storeId: string): Promise<{ byClientId: Record<string, LiveCatalogEntry>; bySku: Record<string, LiveCatalogEntry> }> {
+export async function fetchLiveCatalog(storeId: string,signal?:AbortSignal): Promise<{ byClientId: Record<string, LiveCatalogEntry>; bySku: Record<string, LiveCatalogEntry> }> {
   // 2026-09-06: reads from `products_staff_view`, same reasoning as
   // fetchLiveStock above — `products` has no staff SELECT policy at all, so
   // this silently returned zero rows for every staff session. The mirror
   // carries the exact same LIVE_CATALOG_COLUMNS set (still excluding
   // cost_price/confidential_price), so this is a like-for-like swap.
-  const data=await readAllLiveProductRows(storeId,LIVE_CATALOG_COLUMNS);
+  const data=await readAllLiveProductRows(storeId,LIVE_CATALOG_COLUMNS,signal);
   const byClientId: Record<string, LiveCatalogEntry> = {};
   const bySku: Record<string, LiveCatalogEntry> = {};
   for (const row of data || []) {
@@ -250,19 +262,19 @@ export async function fetchLiveCatalog(storeId: string): Promise<{ byClientId: R
  * "staff has no SELECT policy on the base table, so Realtime silently never
  * fires" issue as subscribeToLiveStock above.
  */
-export function subscribeToLiveCatalog(storeId: string, onChange: (clientId: string | null, sku: string, entry: LiveCatalogEntry) => void) {
+export function subscribeToLiveCatalog(storeId: string, onChange: (clientId: string | null, sku: string, entry: LiveCatalogEntry) => void,onReady?:()=>void,onInvalidate?:()=>void) {
   const channel = supabase
     .channel(`live-catalog-${storeId}`)
     .on(
       "postgres_changes",
       { event: "*", schema: "public", table: "products_staff_view", filter: `store_id=eq.${storeId}` },
       (payload: any) => {
-        const row = payload.new || payload.old;
-        if (!row) return;
+        if(payload.eventType==="DELETE"||!payload.new?.id){onInvalidate?.();return;}
+        const row = payload.new;
         onChange(row.client_id || null, row.sku || "", rowToLiveCatalogEntry(row));
       }
     )
-    .subscribe();
+    .subscribe(status=>{if(status==="SUBSCRIBED")onReady?.();else if(status==="CHANNEL_ERROR"||status==="TIMED_OUT"||status==="CLOSED")onInvalidate?.();});
   return channel;
 }
 
@@ -465,6 +477,39 @@ async function enqueueScopedOperation(scope:{profileId:string;storeId:string},op
  emitSyncEvent(QUEUE_CHANGED);
  emitSyncEvent(QUEUE_WAKE);
 }
+export async function enqueueScopedCancellation(scope:{profileId:string;storeId:string},intent:CancellationIntent){
+ if(!scope.profileId||!scope.storeId||!validCancellationIntent(intent))throw Error("Verified refund and shop account required.");
+ await sqliteTransaction(db=>{
+  const rows=db.exec("SELECT payload FROM offline_queue WHERE operation='sale_cancel'")[0]?.values??[];
+  for(const [raw] of rows){
+   let existing:any;try{existing=JSON.parse(String(raw));}catch{continue;}
+   if(existing?.scope?.profileId===scope.profileId&&existing?.scope?.storeId===scope.storeId&&
+      existing.payload&&sameCancellationTarget(existing.payload,intent))throw Error("Cancellation already saved for this invoice. Do not refund twice.");
+  }
+  db.run("INSERT INTO offline_queue (id,operation,entity,payload,created_at) VALUES (?,?,?,?,?)",
+   [intent.operationId,"sale_cancel","sales",JSON.stringify({operationId:intent.operationId,deviceId,payload:intent,scope}),new Date().toISOString()]);
+ });
+ emitSyncEvent(QUEUE_CHANGED);emitSyncEvent(QUEUE_WAKE);
+}
+
+// A processed cancellation stays durable on the device until its exact
+// operation marker appears in a successfully persisted authoritative snapshot.
+export async function acknowledgeConfirmedCancellations(scope:{profileId:string;storeId:string},state:Database){
+ if(!(state.sales||[]).some(s=>s.status==="Cancelled"&&s.cancelOperationId))return;
+ const removals:string[]=[];
+ for(const row of await sqliteList()){
+  if(String(row[1])!=="sale_cancel")continue;
+  try{
+   const envelope=JSON.parse(String(row[3]));
+   if(envelope?.scope?.profileId===scope.profileId&&envelope?.scope?.storeId===scope.storeId&&envelope.deviceId===deviceId&&
+      envelope.operationId===String(row[0])&&envelope.payload?.operationId===envelope.operationId&&confirmedCancellation(state,envelope.payload))
+    removals.push(String(row[0]));
+  }catch{/* retain unverified recovery records */}
+ }
+ for(const id of removals)await sqliteRemove(id);
+ if(removals.length)emitSyncEvent(QUEUE_CHANGED);
+}
+
 export async function enqueueScopedCustomerPayment(scope:{profileId:string;storeId:string},payment:{customerId:string;customerName:string;customerPhone:string;amount:number;method:string;note:string},operationId:string){
  if(!scope.profileId||!scope.storeId||!operationId)throw Error("Verified account required for payment.");
  await sqliteEnqueue("customer","customer_payments",{operationId,deviceId,payload:{kind:"payment",payment},scope:{storeId:scope.storeId,profileId:scope.profileId}},operationId);
@@ -528,7 +573,7 @@ export async function saveNewCatalogProduct(product: Product, scope: {profileId:
   await queueOfflineOperation("product", "products", {product}, crypto.randomUUID(), scope);
 }
 
-type QueueScope={store_id:string;id:string};
+type QueueScope={store_id:string;id:string;role?:string};
 async function assertReplayScope(scope:QueueScope){
   const {data,error}=await supabase.auth.getSession();
   if(error||data.session?.user.id!==scope.id)throw Error("SYNC_ACCOUNT_CHANGED: retained pending records");
@@ -545,6 +590,18 @@ async function removeMatchingLocal(operationId:string,scope:QueueScope){
   const local=(await sqliteList()).find(r=>String(r[0])===operationId);
   if(!local)return;
   try{const e=JSON.parse(String(local[3]));if(e.scope?.storeId===scope.store_id&&e.scope?.profileId===scope.id&&e.deviceId===deviceId&&e.operationId===operationId){await sqliteRemove(operationId);emitSyncEvent(QUEUE_CHANGED);}}catch(e){console.warn("Local queue cleanup deferred",e);}
+}
+
+async function recordCancellationQueueError(operationId:string,scope:QueueScope,message:string|null){
+ try{
+  await sqliteTransaction(db=>{
+   const row=db.exec("SELECT payload FROM offline_queue WHERE id=?",[operationId])[0]?.values?.[0];
+   if(!row)return;
+   const envelope=JSON.parse(String(row[0]));
+   if(envelope?.scope?.profileId===scope.id&&envelope?.scope?.storeId===scope.store_id&&envelope?.deviceId===deviceId&&envelope?.operationId===operationId)
+    db.run("UPDATE offline_queue SET last_error=? WHERE id=?",[message,operationId]);
+  });emitSyncEvent(QUEUE_CHANGED);
+ }catch(error){console.warn("Cancellation queue status update deferred",error);}
 }
 
 type CheckoutLine = Pick<SaleItem,"productId"|"qty"|"price"|"name"|"category"|"warrantyEnabled"|"warrantyMonths"|"warrantyStart"|"warrantyEnd"|"selectedImeis"|"imeiOmitted"|"isGift"|"isService"|"customQuote"|"purchasePrice"|"stockUnit"> & {
@@ -614,9 +671,40 @@ export function submitSale(request:SaleRequest,payment:PaymentReceipt|null){
   });
 }
 
-async function processOperation(row: any, storeId: string) {
+async function processOperation(row: any, profile:QueueScope) {
+  const storeId=profile.store_id;
   const type = String(row.operation_type || row.operation || "");
   const payload: any = row.payload || {};
+
+  if(type==="sale_cancel"){
+    if(profile.role!=="owner"&&profile.role!=="manager")throw Error("CANCELLATION_REVIEW_REQUIRED: Owner access required.");
+    const intent=payload as CancellationIntent;
+    if(!validCancellationIntent(intent)||intent.operationId!==String(row.operation_id))throw Error("CANCELLATION_REVIEW_REQUIRED: Invalid cancellation operation.");
+    const controller=new AbortController();
+    const timeout=setTimeout(()=>controller.abort(),12000);
+    try{
+      await assertReplayScope(profile);
+      const fresh=await loadCloudState({role:profile.role,store_id:storeId},controller.signal);
+      if(!fresh?.state||fresh.storeId!==storeId||!Number.isSafeInteger(fresh.version))throw Error("CANCELLATION_WAIT: Shop snapshot unavailable.");
+      await assertReplayScope(profile);
+      const planned=prepareCancellationState(fresh.state,intent,true);
+      if(planned.alreadyApplied)return {serverId:planned.sale.invoiceNo};
+      const result=await supabase.rpc("commit_invoice_correction_result",{
+        p_store_id:storeId,p_invoice_no:planned.sale.invoiceNo,p_operation_id:planned.sale.syncOperationId??null,
+        p_action:"cancel",p_note:intent.reason,p_state:planned.state,p_expected_version:fresh.version,
+        p_payment_method:null,p_amount_paid:null,p_due_amount:null
+      }).abortSignal(controller.signal);
+      if(result.error){
+        const message=result.error.message||"Cancellation not confirmed.";
+        if(/VERSION_CONFLICT|SALE_NOT_SYNCED|already cancelled/i.test(message))throw Error("CANCELLATION_WAIT: "+message);
+        if(result.status===0||result.status===408||result.status===429||result.status>=500)throw Error(message);
+        throw Error("CANCELLATION_REVIEW_REQUIRED: "+message);
+      }
+      if(!result.data?.state||!Number.isSafeInteger(Number(result.data.version))||
+         !confirmedCancellation(result.data.state,intent))throw Error("CANCELLATION_WAIT: Verify server cancellation acknowledgement.");
+      return {serverId:planned.sale.invoiceNo};
+    }finally{clearTimeout(timeout);}
+  }
 
   if (type === "sale") {
     const sale = payload.sale || payload;
@@ -964,7 +1052,7 @@ async function replayQueuedTransactions(profile:QueueScope){
     const { data: existing, error: lookupError } = await supabase.from("sync_queue")
       .select("status").eq("store_id", profile.store_id).eq("queued_by", profile.id).eq("operation_id", operationId).maybeSingle();
     if (lookupError) throw lookupError;
-    if (existing?.status === "processed") { await removeMatchingLocal(operationId,profile); continue; }
+    if (existing?.status === "processed") { if(operation!=="sale_cancel")await removeMatchingLocal(operationId,profile); continue; }
     if (existing || operation === "snapshot" || operation === "snapshot_conflict" || operation === "snapshot_recovery") continue;
     const { error: uploadError } = await supabase.from("sync_queue").upsert({
       store_id: profile.store_id, client_id: deviceId, device_id: deviceId,
@@ -1013,6 +1101,7 @@ async function replayQueuedTransactions(profile:QueueScope){
     }
     if (Number(row.retry_count || 0) >= MAX_RETRIES) {
       const giveUpNote=`Gave up after ${MAX_RETRIES} failed attempts — needs manual review.`;
+      if(String(row.operation_type||row.operation)==="sale_cancel")await recordCancellationQueueError(String(row.operation_id),profile,"CANCELLATION_REVIEW_REQUIRED: "+giveUpNote);
       try{if(await markSync(row.id,{status:"abandoned",last_error:giveUpNote},profile,before))failed++;}
       catch{await markSync(row.id,{status:"failed",last_error:giveUpNote},profile,before).catch(()=>{});failed++;}
       continue;
@@ -1023,17 +1112,27 @@ async function replayQueuedTransactions(profile:QueueScope){
     const lease={status:"syncing",attempts:attempt};
     try{
       await assertReplayScope(profile);
-      const result=await processOperation(row,profile.store_id);
+      const result=await processOperation(row,profile);
       if(await markSync(row.id,{status:"processed",last_error:null,server_reference:result?.serverId||null},profile,lease)){
-        await removeMatchingLocal(String(row.operation_id),profile);
+        if(String(row.operation_type||row.operation)!=="sale_cancel")await removeMatchingLocal(String(row.operation_id),profile);
+        else await recordCancellationQueueError(String(row.operation_id),profile,null);
         processed++;
       }
     }catch(err:any){
-      failed++;
       const message=String(err?.message||err);
+      const cancellation=String(row.operation_type||row.operation)==="sale_cancel";
+      // A sale may need its ordinary queued posting and snapshot save first.
+      // Do not exhaust retries, or block the original snapshot, while waiting.
+      if(cancellation&&message.startsWith("CANCELLATION_WAIT:")){
+        await markSync(row.id,{status:"pending",retry_count:Number(row.retry_count||0),last_error:message},profile,lease);
+        await recordCancellationQueueError(String(row.operation_id),profile,message);
+        continue;
+      }
+      failed++;
+      if(cancellation)await recordCancellationQueueError(String(row.operation_id),profile,message);
       const saleStockConflict = String(row.operation_type || row.operation) === "sale" &&
         /^(insufficient (inventory|stock)|IMEI reservation: device (already reserved or sold|not available))/i.test(message);
-      const requiresReview = saleStockConflict || /STOCK_CHANGED|LOCAL_STOCK_REVIEW_REQUIRED/.test(message);
+      const requiresReview = saleStockConflict || /STOCK_CHANGED|LOCAL_STOCK_REVIEW_REQUIRED|CANCELLATION_REVIEW_REQUIRED/.test(message);
       await markSync(row.id,{
         status:requiresReview?"abandoned":"failed",
         last_error:saleStockConflict?"SALE_STOCK_REVIEW: "+message:message,
@@ -1051,11 +1150,13 @@ export function startConnectivitySync(onResult?: (result: { processed: number; f
   const run=()=>{void pump.wake();};
   const resume=()=>{if(!document.hidden)run();};
   window.addEventListener("online",run);
+  window.addEventListener("focus",resume);
+  window.addEventListener("pageshow",resume);
   window.addEventListener(QUEUE_WAKE,run);
   document.addEventListener("visibilitychange",resume);
-  const timer=window.setInterval(run,10000);
+  const timer=window.setInterval(()=>{if(!document.hidden)run();},4000);
   run();
-  return()=>{pump.stop();window.removeEventListener("online",run);window.removeEventListener(QUEUE_WAKE,run);document.removeEventListener("visibilitychange",resume);window.clearInterval(timer);};
+  return()=>{pump.stop();window.removeEventListener("online",run);window.removeEventListener("focus",resume);window.removeEventListener("pageshow",resume);window.removeEventListener(QUEUE_WAKE,run);document.removeEventListener("visibilitychange",resume);window.clearInterval(timer);};
 }
 
 // Phase 6: staff performance tracking. Owner/manager only -- the RPC

@@ -95,6 +95,7 @@ try{
   await migration("20261222045501_counter_returns_and_damaged_stock.sql");
   await migration("20261223025535_correct_counter_fifo.sql");
   await migration("20261223080543_correct_on_hand_stock_cost.sql");
+  await migration("20270101094642_offline_invoice_refund_date.sql");
 
   await sql("insert into public.profiles values($1,$3,'owner'),($2,$3,'staff')",[owner,staff,store]);
   await sql("insert into public.products(id,store_id,client_id,model,sku,stock_qty,pending_cost,review_status) values ($1,$3,'glass','QA Glass','G1',5,false,'live'),($2,$3,'phone','QA Phone','P1',2,false,'live')",[product,phone,store]);
@@ -216,13 +217,24 @@ try{
   const originalSale = await sellMixer("QA-MIXER-OLD");
   await sql("update public.sales set amount_paid=2100,due_amount=0 where id=$1",[originalSale]);
   const mixerBase = await scalar("select state result from public.store_state");
-  const originalReceipt = {invoiceNo:"QA-MIXER-OLD",status:"Paid",total:2100,items:[{productId:"mixer",qty:1,cost:1850}]};
+  const yesterday=await scalar("select (((now() at time zone 'Asia/Kolkata')::date)-1)::text result");
+  const dayBefore=await scalar("select (((now() at time zone 'Asia/Kolkata')::date)-2)::text result");
+  const tomorrow=await scalar("select (((now() at time zone 'Asia/Kolkata')::date)+1)::text result");
+  const originalReceipt = {invoiceNo:"QA-MIXER-OLD",date:yesterday,status:"Paid",total:2100,items:[{productId:"mixer",qty:1,cost:1850}]};
   const originalSnapshot = {...mixerBase,products:[...mixerBase.products,{id:"mixer",stock:1,purchasePrice:1850}],sales:[...mixerBase.sales,originalReceipt]};
   const originalVersion = await scalar("update public.store_state set state=$1,version=version+1 where store_id=$2 returning version result",[JSON.stringify(originalSnapshot),store]);
-  const cancelledReceipt = {...originalReceipt,status:"Cancelled",cancelRefund:{date,amount:2100,method:"Cash"}};
+  const cancelledReceipt = {...originalReceipt,status:"Cancelled",cancelOperationId:"overnight-cancel-op",cancelRefund:{date:yesterday,amount:2100,method:"Cash"}};
   const next = {...originalSnapshot,sales:originalSnapshot.sales.map(s=>s.invoiceNo===originalReceipt.invoiceNo?cancelledReceipt:s)};
   await actor(owner);
-  const returned = await scalar("select public.commit_invoice_correction_result($1,'QA-MIXER-OLD',null,'cancel','Customer returned mixer',$2,$3,null,null,null) result",[store,JSON.stringify(next),originalVersion]);
+  const postCancellation = candidate => scalar("select public.commit_invoice_correction_result($1,'QA-MIXER-OLD',null,'cancel','Customer returned mixer',$2,$3,null,null,null) result",[store,JSON.stringify(candidate),originalVersion]);
+  for(const refundDate of [tomorrow,dayBefore,"not-a-date"]){
+    const invalid={...next,sales:next.sales.map(s=>s.invoiceNo===originalReceipt.invoiceNo?{...s,cancelRefund:{...s.cancelRefund,date:refundDate}}:s)};
+    await assert.rejects(()=>postCancellation(invalid),/refund does not match/);
+  }
+  const returned = await postCancellation(next);
+  assert.equal(returned.state.sales.find(s=>s.invoiceNo==="QA-MIXER-OLD").cancelRefund.date,yesterday);
+  assert.equal(returned.state.sales.find(s=>s.invoiceNo==="QA-MIXER-OLD").cancelOperationId,"overnight-cancel-op");
+  console.log("PASS overnight offline cancellation preserves the original refund date and rejects future/pre-sale/invalid dates.");
   await assertStock(mixer,2);
 
   const correct = (version,expectedQty=1) => scalar(

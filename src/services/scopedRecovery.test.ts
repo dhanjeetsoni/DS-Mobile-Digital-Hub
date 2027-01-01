@@ -10,7 +10,7 @@ describe("account-scoped local recovery",()=>{
    expect(hasPendingInventoryTransaction(scopedQueueRows([row(operation)],scope))).toBe(true);
    expect(hasPendingInventoryTransaction(scopedQueueRows([row(operation,other)],scope))).toBe(false);
   }
-  expect(hasPendingInventoryTransaction(scopedQueueRows([row("snapshot_recovery"),row("supplier")],scope))).toBe(false);
+  expect(hasPendingInventoryTransaction(scopedQueueRows([row("snapshot_recovery"),row("supplier"),row("sale_cancel")],scope))).toBe(false);
  });
  it("never displays or exports another account, another shop, or unscoped entries",()=>{const row=(id:string,s:any)=>[id,"sale","invoice",JSON.stringify({scope:s})];expect(scopedQueueRows([row("a",scope),row("b",other),row("c",{...scope,storeId:"other"}),row("d",null),["bad","sale","invoice","{"]],scope).map(x=>x.id)).toEqual(["a"]);expect(scopeMatches(null,scope)).toBe(false);});
  it("stops counting a recovery only after the confirmed state contains its edit", () => {

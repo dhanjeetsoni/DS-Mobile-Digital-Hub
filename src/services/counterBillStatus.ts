@@ -41,11 +41,12 @@ type Delta = {base: CashSources; local: CashSources; conflicts?: readonly string
 
 const queueDefinitions = {
   sale: {module:"pos", wrapper:"sale", reference:"invoiceNo"},
+  sale_cancel: {module:"sale-correction", wrapper:"cancellation", reference:"invoiceNo"},
   return: {module:"return", wrapper:"returnRecord", reference:"returnNo"},
   exchange: {module:"exchange", wrapper:"exchangeRecord", reference:"exchangeNo"},
 } as const;
 function queueDefinition(operation: string) {
-  if (operation === "sale" || operation === "return" || operation === "exchange") return queueDefinitions[operation];
+  if (operation === "sale" || operation === "sale_cancel" || operation === "return" || operation === "exchange") return queueDefinitions[operation];
 }
 
 function nonnegative(n: unknown): n is number {
@@ -97,7 +98,7 @@ export function pendingCounterBills(raw: readonly (readonly unknown[])[], scope:
         key, module: definition.module, operationId: row.id,
         reference: typeof reference === "string" && reference.trim() ? reference : row.id,
         recordedAt: String(details?.[4] ?? ""),
-        sync: details?.[6] ? "failed" : "pending",
+        sync: row.operation==="sale_cancel"&&String(details?.[6]||"").startsWith("CANCELLATION_REVIEW_REQUIRED") ? "review" : details?.[6]&&!String(details[6]).startsWith("CANCELLATION_WAIT:") ? "failed" : "pending",
       });
     } else if ((row.operation === "snapshot_conflict" || row.operation === "snapshot_recovery") && row.payload.base && row.payload.local) {
       addDelta(row.payload, row.operation === "snapshot_conflict");

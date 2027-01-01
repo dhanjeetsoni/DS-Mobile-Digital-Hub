@@ -19,6 +19,8 @@ export function scopedQueueRows(rows:readonly (readonly unknown[])[],scope:Scope
   }catch{return [];}
  });
 }
+// A sale_cancel is an unposted intent: its original offline sale snapshot
+// must be allowed to post first. It does not optimistically credit inventory.
 const inventoryTransactions = new Set(["sale", "purchase", "stock_adjustment", "product", "return", "exchange"]);
 
 export function hasPendingInventoryTransaction(rows: readonly {operation: string}[]): boolean {

@@ -351,6 +351,7 @@ export interface Sale {
   editedBy?: string;
   editHistory?: { at: string; by: string; note: string }[];
   cancelledAt?: string;
+  cancelOperationId?: string; // durable cancellation intent acknowledged by the server
   cancelledBy?: string;
   cancelReason?: string;
   cancelRefund?: {date:string;amount:number;method:"Cash"|"UPI"|"Card"|"Bank Transfer"|"None"};

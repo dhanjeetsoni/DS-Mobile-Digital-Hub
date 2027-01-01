@@ -22,6 +22,7 @@ interface ReturnsExchangesViewProps {
   storeId?: string;
   profileId?: string;
   onOriginalInvoice?: (sale:Sale)=>void;
+  cancellationStatus?:(sale:Sale)=>string|undefined;
   // Phase 6: refund/return requires owner approval before it completes.
   // record_return itself already refuses staff server-side; this decides
   // which RPC handleProcessReturn calls in the first place, so a staff
@@ -58,6 +59,7 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
   storeId,
   profileId,
   onOriginalInvoice,
+  cancellationStatus,
   isStaff = false,
   onUpdate,
   toast,
@@ -171,6 +173,8 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
     if (!s) {
       toast(`Invoice #${searchInvoiceNo} not found`, "red");
       setFoundSale(null);
+    } else if(cancellationStatus?.(s)){
+      setFoundSale(null);toast("Cancellation is pending for this invoice. Verify the refund before any return or exchange.","amber");
     } else {
       setFoundSale(s);
       setSelectedReturnItems({});
@@ -255,7 +259,8 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
 
   const handleProcessReturn = async () => {
     if (!foundSale || isSavingReturn) return;
-    if(foundSale.status==="Cancelled"){toast("Cancelled invoices cannot be returned.","red");return;}
+    const latest=db.sales.find(s=>s.id===foundSale.id);
+    if(!latest||latest.status==="Cancelled"||cancellationStatus?.(latest)){toast("Cancelled or cancellation-pending invoices cannot be returned.","red");return;}
     const verifiedImeis:Record<string,string>={};
     for(const [productId,qty] of Object.entries(selectedReturnItems)){
       if(!qty)continue;
@@ -480,7 +485,8 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
 
   const handleProcessExchange = async () => {
     if (!foundSale || isSavingExchange) return;
-    if(foundSale.status==="Cancelled"){toast("Select an active invoice and valid replacement quantity.","red");return;}
+    const latest=db.sales.find(s=>s.id===foundSale.id);
+    if(!latest||latest.status==="Cancelled"||cancellationStatus?.(latest)){toast("Select an active invoice without a pending cancellation.","red");return;}
     const replacementProd = db.products.find((p) => p.id === exchangeReplacementId);
     if (!replacementProd) {
       toast("Catalog se replacement product chunein", "red");
@@ -659,6 +665,8 @@ export const ReturnsExchangesView: React.FC<ReturnsExchangesViewProps> = ({
 
   const handleRaiseWarrantyClaim = async () => {
     if (!foundSale) return;
+    const latest=db.sales.find(s=>s.id===foundSale.id);
+    if(!latest||latest.status==="Cancelled"||cancellationStatus?.(latest)){toast("Verify the cancellation before raising a warranty claim.","amber");return;}
     const item = foundSale.items.find((it) => it.productId === warrantyProductId);
     if (!item) {
       toast("Warranty claim kis item ke liye hai, chunein", "red");

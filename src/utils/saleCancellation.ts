@@ -49,3 +49,82 @@ export function restoreCancelledSaleStock(db:Database,sale:Sale,date:string,clou
   for(const unit of entry.units){unit.status="In Stock";delete unit.soldInvoiceNo;delete unit.soldDate;}
  }
 }
+
+// A cancellation is an intent to reverse a specific invoice and its verified
+// payment. Persist it separately from the posted ledger until the server
+// commits the reversal. This also covers a provisional OFF- receipt.
+export type CancelRefundMethod=NonNullable<Sale["cancelRefund"]>["method"];
+export interface CancellationIntent {
+ operationId:string;
+ saleId:string;
+ saleOperationId?:string;
+ invoiceNo:string;
+ amountPaid:number;
+ dueAmount:number;
+ total:number;
+ payment:string;
+ reason:string;
+ refundMethod:CancelRefundMethod;
+ refundDate:string;
+ requestedAt:string;
+ requestedBy:string;
+}
+export function sameCancellationTarget(a:Pick<CancellationIntent,"saleId"|"saleOperationId"|"invoiceNo">,b:Pick<CancellationIntent,"saleId"|"saleOperationId"|"invoiceNo">):boolean{
+ if(a.saleOperationId&&b.saleOperationId)return a.saleOperationId===b.saleOperationId;
+ return Boolean(a.saleId&&a.saleId===b.saleId||a.invoiceNo&&a.invoiceNo===b.invoiceNo&&!a.invoiceNo.startsWith("OFF-"));
+}
+export function cancellationMatchesSale(intent:CancellationIntent,sale:Sale):boolean{
+ return sameCancellationTarget(intent,{saleId:sale.id,saleOperationId:sale.syncOperationId,invoiceNo:sale.invoiceNo});
+}
+export function cancellationIntent(sale:Sale,details:Pick<CancellationIntent,"operationId"|"reason"|"refundMethod"|"refundDate"|"requestedAt"|"requestedBy">):CancellationIntent{
+ return {...details,saleId:sale.id,saleOperationId:sale.syncOperationId,invoiceNo:sale.invoiceNo,
+  total:sale.total,amountPaid:sale.amountPaid,dueAmount:sale.dueAmount,payment:sale.payment};
+}
+export function validCancellationIntent(intent:CancellationIntent):boolean{
+ return !!intent&&typeof intent.operationId==="string"&&Boolean(intent.operationId)&&typeof intent.saleId==="string"&&Boolean(intent.saleId)&&
+  typeof intent.invoiceNo==="string"&&Boolean(intent.invoiceNo)&&[intent.amountPaid,intent.dueAmount,intent.total].every(n=>typeof n==="number"&&Number.isFinite(n)&&n>=0)&&
+  typeof intent.payment==="string"&&typeof intent.reason==="string"&&!!intent.reason.trim()&&intent.reason.length<=300&&
+  typeof intent.requestedBy==="string"&&!!intent.requestedBy.trim()&&/^\d{4}-\d{2}-\d{2}$/.test(intent.refundDate)&&
+  typeof intent.requestedAt==="string"&&Number.isFinite(Date.parse(intent.requestedAt))&&
+  (intent.amountPaid>0?["Cash","UPI","Card","Bank Transfer"].includes(intent.refundMethod):intent.refundMethod==="None");
+}
+export function confirmedCancellation(state:Database,intent:CancellationIntent):boolean{
+ return (state.sales||[]).some(s=>cancellationMatchesSale(intent,s)&&s.status==="Cancelled"&&s.cancelOperationId===intent.operationId);
+}
+export function prepareCancellationState(source:Database,intent:CancellationIntent,cloudStock:boolean):{state:Database;sale:Sale;alreadyApplied:boolean}{
+ if(!validCancellationIntent(intent))throw Error("CANCELLATION_REVIEW_REQUIRED: Invalid refund evidence.");
+ const matching=(source.sales||[]).filter(s=>cancellationMatchesSale(intent,s));
+ if(!matching.length)throw Error("CANCELLATION_WAIT: Original invoice is not yet in the shop snapshot.");
+ if(matching.length!==1)throw Error("CANCELLATION_REVIEW_REQUIRED: Invoice identity is ambiguous.");
+ const original=matching[0];
+ if(original.status==="Cancelled"){
+  if(original.cancelOperationId===intent.operationId)return {state:source,sale:original,alreadyApplied:true};
+  throw Error("CANCELLATION_REVIEW_REQUIRED: Invoice was already cancelled separately. Verify the original refund; do not refund twice.");
+ }
+ if(![original.amountPaid,original.dueAmount,original.total].every(n=>typeof n==="number"&&Number.isFinite(n)&&n>=0)||
+    round2(original.amountPaid)!==round2(intent.amountPaid)||round2(original.dueAmount)!==round2(intent.dueAmount)||
+    round2(original.total)!==round2(intent.total)||original.payment!==intent.payment)
+  throw Error("CANCELLATION_REVIEW_REQUIRED: Invoice payment changed. Review the refund before posting.");
+ const issue=cancellationBalanceIssue(source,original);
+ if(issue)throw Error("CANCELLATION_REVIEW_REQUIRED: "+issue);
+ const state=structuredClone(source);
+ const sale=state.sales.find(s=>s.id===original.id)!;
+ try{restoreCancelledSaleStock(state,sale,intent.refundDate,cloudStock);}
+ catch(error){throw Error("CANCELLATION_REVIEW_REQUIRED: "+(error instanceof Error?error.message:"Cannot safely restore stock."));}
+ const customer=(state.customers||[]).find(c=>c.id===sale.customerId);
+ if(customer){
+  customer.totalDue=round2(Math.max(0,(customer.totalDue||0)-sale.dueAmount));
+  const earned=customer.loyaltyHistory?.find(h=>h.invoiceNo===sale.invoiceNo&&h.reason==="Sale");
+  if(earned){
+   customer.loyaltyPoints=Math.max(0,(customer.loyaltyPoints||0)-earned.points);
+   customer.loyaltyHistory=customer.loyaltyHistory?.filter(h=>h!==earned);
+  }
+ }
+ sale.status="Cancelled";
+ sale.cancelOperationId=intent.operationId;
+ sale.cancelledAt=intent.requestedAt;
+ sale.cancelledBy=intent.requestedBy;
+ sale.cancelReason=intent.reason.trim();
+ sale.cancelRefund={date:intent.refundDate,amount:round2(sale.amountPaid),method:intent.refundMethod};
+ return {state,sale,alreadyApplied:false};
+}

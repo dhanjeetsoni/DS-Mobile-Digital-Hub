@@ -48,8 +48,9 @@ function buildReceipts(db:Database,sales:Sale[],shopView:boolean,creditNotes:Ret
   return rows.sort((a,b)=>b.date.localeCompare(a.date));
 }
 
-export function BillRegister({db,sales,creditNotes,xeroxEntries,shopView,hidden,onInvoice,onClose}:{
+export function BillRegister({db,sales,creditNotes,xeroxEntries,shopView,hidden,cancellationStatus,onInvoice,onClose}:{
   key?:string;db:Database;sales:Sale[];creditNotes:ReturnRecord[];xeroxEntries:XeroxEntry[];shopView:boolean;hidden:boolean;
+  cancellationStatus?:(sale:Sale)=>string|undefined;
   onInvoice:(doc:{sale?:Sale;credit?:ReturnRecord;exchange?:ExchangeRecord})=>void;
   onClose:()=>void;
 }){
@@ -94,7 +95,7 @@ export function BillRegister({db,sales,creditNotes,xeroxEntries,shopView,hidden,
           <button type="button" className="btn jam-bill-row" onClick={()=>{
             if(row.sale||row.credit||row.exchange)onInvoice(row);else setSelected(row);
           }}>
-            <span><strong>{row.reference}</strong><small>{row.kind} · {row.date}{row.sale?.status==="Cancelled"?" · Cancelled":""}</small><small>{row.customer||row.description}</small></span>
+            <span><strong>{row.reference}</strong><small>{row.kind} · {row.date}{row.sale?.status==="Cancelled"?" · Cancelled":row.sale&&cancellationStatus?.(row.sale)?" · "+cancellationStatus(row.sale):""}</small><small>{row.customer||row.description}</small></span>
             <span>{inr(row.amount)}</span>
           </button>
         </li>)}

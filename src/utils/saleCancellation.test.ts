@@ -1,6 +1,6 @@
 import {describe,it,expect} from "vitest";
 import type {Database,Sale} from "../types";
-import {cancellationBalanceIssue,restoreCancelledSaleStock} from "./saleCancellation";
+import {cancellationBalanceIssue,restoreCancelledSaleStock,cancellationIntent,confirmedCancellation,prepareCancellationState,sameCancellationTarget} from "./saleCancellation";
 const fixture=()=>{
  const unit={id:"u",productId:"p",imei1:"123456789012345",status:"Sold",soldInvoiceNo:"S1",soldDate:"2026-11-26"};
  const db={products:[{id:"p",stock:0,isMobilePhone:true,units:[{...unit}]}],imeiRegistry:[{...unit}],stockBatches:[],returns:[],exchanges:[]} as unknown as Database;
@@ -26,4 +26,48 @@ it("protects unrelated Khata balances when a repayment may cover the cancelled i
  customer.payments[0].saleId="another-invoice";
  expect(cancellationBalanceIssue(db,onCredit)).toBeNull();
  expect(cancellationBalanceIssue(db,{...onCredit,amountPaid:100,dueAmount:0})).toBeNull();
+});
+
+describe("durable cancellation intent",()=>{
+ const setup=()=>{
+  const {db,sale}=fixture();
+  Object.assign(sale,{invoiceNo:"OFF-local",syncOperationId:"sale-op",amountPaid:250,dueAmount:50,total:300,payment:"Cash",customerId:"customer"});
+  db.products[0].units![0].soldInvoiceNo=sale.invoiceNo;
+  db.imeiRegistry![0].soldInvoiceNo=sale.invoiceNo;
+  db.customers=[{id:"customer",name:"Customer",phone:"",createdAt:sale.date,totalDue:150}];
+  db.sales=[sale];
+  const intent=cancellationIntent(sale,{operationId:"cancel-op",reason:"Refunded",refundMethod:"Cash",refundDate:"2026-11-27",requestedAt:"2026-11-27T00:00:00Z",requestedBy:"Owner"});
+  return {db,sale,intent};
+ };
+ it("matches a canonical invoice after its original provisional sale posts",()=>{
+  const {db,sale,intent}=setup();
+  sale.invoiceNo="DSM-1";
+  db.products[0].units![0].soldInvoiceNo=sale.invoiceNo;
+  db.imeiRegistry![0].soldInvoiceNo=sale.invoiceNo;
+  const before=structuredClone(db);
+  const result=prepareCancellationState(db,intent,false);
+  expect(result.state.products[0].stock).toBe(1);
+  expect(result.state.customers[0].totalDue).toBe(100);
+  expect(result.sale.cancelRefund).toEqual({date:"2026-11-27",amount:250,method:"Cash"});
+  expect(confirmedCancellation(result.state,intent)).toBe(true);
+  expect(prepareCancellationState(result.state,intent,false).alreadyApplied).toBe(true);
+  expect(db).toEqual(before);
+ });
+ it("waits for the original sale without touching stock or Khata",()=>{
+  const {db,intent}=setup();db.sales=[];
+  const before=structuredClone(db);
+  expect(()=>prepareCancellationState(db,intent,true)).toThrow("CANCELLATION_WAIT");
+  expect(db).toEqual(before);
+ });
+ it("flags a changed payment or independently processed cancellation for review",()=>{
+  const {db,sale,intent}=setup();
+  sale.amountPaid=200;expect(()=>prepareCancellationState(db,intent,true)).toThrow("CANCELLATION_REVIEW_REQUIRED");
+  sale.amountPaid=250;sale.status="Cancelled";sale.cancelOperationId="other-op";
+  expect(confirmedCancellation(db,intent)).toBe(false);
+  expect(()=>prepareCancellationState(db,intent,true)).toThrow("already cancelled separately");
+ });
+ it("does not confuse two provisional invoices with different operation ids",()=>{
+  const {intent}=setup();
+  expect(sameCancellationTarget(intent,{...intent,saleOperationId:"other-op"})).toBe(false);
+ });
 });

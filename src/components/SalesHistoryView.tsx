@@ -8,11 +8,13 @@ import { todayStr } from "../utils/fifoEngine";
 interface SalesHistoryViewProps {
   db: Database;
   onViewInvoice: (s: Sale) => void;
+  cancellationStatus?:(sale:Sale)=>string|undefined;
 }
 
 export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
   db,
   onViewInvoice,
+  cancellationStatus,
 }) => {
   const [dateRange, setDateRange] = useState<"ALL" | "TODAY" | "THIS_MONTH" | "CUSTOM">("ALL");
   const [customStartDate, setCustomStartDate] = useState(todayStr());
@@ -227,7 +229,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                 {reportRows.slice().reverse().map(({sale:s, cancelled, revenue, cost, profit}) => {
                   return (
                     <tr key={s.id}>
-                      <td><b>{s.invoiceNo}</b>{cancelled && <div className="badge due">Cancelled</div>}</td>
+                      <td><b>{s.invoiceNo}</b>{cancelled ? <div className="badge due">Cancelled</div> : cancellationStatus?.(s) && <div className="badge due">{cancellationStatus(s)}</div>}</td>
                       <td>
                         {s.date} <span className="hint">{s.time}</span>
                       </td>
@@ -296,7 +298,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                     <span className="hint" style={{ color: profit >= 0 ? "var(--green)" : "var(--red)" }}>
                       {inr(profit)} profit
                     </span>
-                    <span className={cancelled ? "badge due" : "badge info"}>{cancelled ? "Cancelled" : s.payment}</span>
+                    <span className={cancelled || cancellationStatus?.(s) ? "badge due" : "badge info"}>{cancelled ? "Cancelled" : cancellationStatus?.(s)||s.payment}</span>
                   </div>
                 </button>
               );

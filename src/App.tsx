@@ -1807,6 +1807,7 @@ export default function App() {
     if(!sale||sale.status==="Cancelled"||!scopeMatches(pendingCancellationState?.scope,{profileId:cloudProfile?.id,storeId:cloudProfile?.store_id}))return undefined;
     return pendingCancellationState?.entries.find(entry=>cancellationMatchesSale(entry.intent,sale));
   };
+  const cancellationStatus=(sale:Sale)=>{const pending=pendingCancellationFor(sale);return pending?(pending.error?.startsWith("CANCELLATION_REVIEW_REQUIRED")?"Cancellation needs review":"Cancellation pending"):undefined;};
   useEffect(() => {
     let active = true;
     const scope=cloudProfile?.id&&cloudProfile?.store_id?{profileId:cloudProfile.id,storeId:cloudProfile.store_id}:null;
@@ -5680,6 +5681,7 @@ export default function App() {
             storeId={cloudProfile?.store_id}
             isStaff={cloudProfile?.role === "staff"}
             profileId={cloudProfile?.id}
+            cancellationStatus={cancellationStatus}
             onOriginalInvoice={sale=>{setViewingSale(sale);setViewingCreditNote(null);setViewingExchange(null);setIsInvoiceViewerOpen(true);}}
             onUpdate={() => saveState({ ...db })}
             toast={showToast}
@@ -5721,6 +5723,7 @@ export default function App() {
         return (
           <SalesHistoryView
             db={db}
+            cancellationStatus={cancellationStatus}
             onViewInvoice={(s) => {
               setViewingSale(s);
               setIsInvoiceViewerOpen(true);
@@ -7134,7 +7137,7 @@ export default function App() {
 
       {billRegisterOpen&&canOpenBills&&<BillRegister
         key={workspaceScope} db={db} sales={visibleSales} creditNotes={visibleReturns} xeroxEntries={visibleXeroxEntries}
-        shopView={privateSearch} hidden={isInvoiceViewerOpen||Boolean(cancelTarget)} onClose={()=>setBillRegisterOpen(false)}
+        shopView={privateSearch} cancellationStatus={cancellationStatus} hidden={isInvoiceViewerOpen||Boolean(cancelTarget)} onClose={()=>setBillRegisterOpen(false)}
         onInvoice={({sale,credit,exchange})=>{
           setViewingSale(sale??null);setViewingCreditNote(credit??null);setViewingExchange(exchange??null);setIsInvoiceViewerOpen(true);
         }}

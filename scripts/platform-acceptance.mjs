@@ -838,6 +838,9 @@ try{
       await submitInvoice.click();
       await p.getByRole("button",{name:"Close invoice",exact:true}).waitFor();
       assert.equal(splitPosts,2);
+      await p.getByLabel("Counter notification",{exact:true}).waitFor({state:"hidden",timeout:4000});
+      assert.equal(await p.getByRole("button",{name:"Close invoice",exact:true}).isEnabled(),true,"Sale notification prevented invoice dismissal");
+      results.push({platform,role,feature:"sale celebration auto-dismisses without blocking invoice controls",status:"functional"});
       assert.equal(await p.getByText("QA-SPLIT-0001",{exact:true}).count()>0,true);
       const invoice=p.locator("#print-area");
       await invoice.getByText("UPI",{exact:true}).waitFor();

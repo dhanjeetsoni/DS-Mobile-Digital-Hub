@@ -1,7 +1,8 @@
 import type { Product } from "../types";
 import { createPreparedNaturalScorer, normalizeSearchNumbers, prepareNaturalText } from "./naturalSearch";
+import { createElasticCatalogIndex } from "./elasticCatalogIndex";
 
-type CatalogRecord = Partial<Pick<Product, "name" | "brand" | "category" | "sku" | "barcode" | "compatibleModels" | "specifications" | "stock">>
+type CatalogRecord = Partial<Pick<Product, "name" | "brand" | "category" | "sku" | "barcode" | "compatibleModels" | "specifications" | "screenSizeInches" | "screenSizeMaxInches" | "stock">>
   & {units?: {imei1?: string; imei2?: string; serialNo?: string}[]};
 const MODEL_LABEL = /^model(?:[ _-]+(?:name|number|no\.?|code))?$/i;
 const WIRE_TEXT = /\b(?:wires?|cables?|taar)\b|\u0924\u093e\u0930/i;
@@ -43,6 +44,9 @@ export function createCatalogSearch<T extends CatalogRecord>(products: readonly 
     const details = specifications
       .filter(spec => typeof spec?.label === "string" && !MODEL_LABEL.test(spec.label.trim()) && typeof spec.value === "string")
       .map(spec => spec.label + " " + spec.value);
+    const sizes = [product.screenSizeInches, product.screenSizeMaxInches]
+      .filter((size): size is number => typeof size === "number" && Number.isFinite(size) && size > 0);
+    if (sizes.length) details.push(...new Set(sizes.map(size => size + " inch")));
     const identifiers = [product.sku, product.barcode].filter(Boolean).map(normalizeCode);
     const deviceIds = (Array.isArray(product.units) ? product.units : []).flatMap(unit =>
       [unit?.imei1, unit?.imei2, unit?.serialNo].filter(Boolean).map(normalizeCode));
@@ -55,7 +59,10 @@ export function createCatalogSearch<T extends CatalogRecord>(products: readonly 
       })),
     };
   });
+  // Lazily initialize the index on the first nonempty search; React replaces
+  // this entire instance whenever the catalog snapshot changes.
   let indexed: ReturnType<typeof prepare> | undefined;
+  let inverted: ReturnType<typeof createElasticCatalogIndex> | undefined;
   const recent = new Map<string, {products: T[]; related: boolean}>();
 
   function rank(q: string, includeDevices: boolean, related: boolean): T[] {
@@ -65,7 +72,10 @@ export function createCatalogSearch<T extends CatalogRecord>(products: readonly 
     const scoreWire = /\d/.test(q) ? createPreparedNaturalScorer(q, {related, wireGaugeUnits:true}) : scoreText;
     const matches: {product:T; score:number}[] = [];
 
-    for (const row of indexed ??= prepare()) {
+    const rows = indexed ??= prepare();
+    const index = inverted ??= createElasticCatalogIndex(rows);
+    for (const candidate of index.candidates(q, code, includeDevices, related)) {
+      const row = rows[candidate];
       const codes = includeDevices && row.deviceIds.length ? [...row.identifiers, ...row.deviceIds] : row.identifiers;
       if (code && codes.includes(code)) {
         matches.push({product:row.product, score:400_000});

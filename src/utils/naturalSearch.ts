@@ -34,7 +34,7 @@ const COMMON_TYPOS: Record<string, string[]> = {
   iqoo: ["ikoo", "icoo"], ikoo: ["iqoo"],
   kabel: ["cable", "wire"], kebal: ["cable", "wire"], cabel: ["cable", "wire"],
   wire: ["wires", "cable", "taar", "tar", HINDI_WIRE], wires: ["wire", "cable", "taar", HINDI_WIRE],
-  cable: ["cables", "wire", "wires", "taar", HINDI_WIRE], cables: ["cable", "wire", "wires"],
+  cables: ["cable", "wire", "wires"],
   taar: ["wire", "wires", "cable", HINDI_WIRE], tar: ["wire", "cable", HINDI_WIRE], [HINDI_WIRE]: ["wire", "cable", "taar"],
   charjer: ["charger"], chrger: ["charger"],
   glas: ["glass"], temper: ["tempered"],
@@ -44,6 +44,13 @@ const COMMON_TYPOS: Record<string, string[]> = {
   desplay: ["display", "folder"], disply: ["display"],
   display: ["folder"], folder: ["display"],
   adaptor: ["adapter"], adapter: ["adaptor"],
+  charger: ["charjer", "चार्जर"], "चार्जर": ["charger"],
+  cover: ["case", "backcover", "कवर"], case: ["cover", "backcover"], backcover: ["cover", "case"], "कवर": ["cover", "case", "backcover"],
+  glass: ["glas", "ग्लास"], "ग्लास": ["glass"],
+  tempered: ["temper", "टेम्पर्ड"], "टेम्पर्ड": ["tempered"],
+  battery: ["betri", "बैटरी"], "बैटरी": ["battery"],
+  cable: ["cables", "wire", "wires", "taar", HINDI_WIRE, "केबल"], "केबल": ["cable", "wire"],
+  earphone: ["earphones", "इयरफोन"], earphones: ["earphone", "इयरफोन"], "इयरफोन": ["earphone", "earphones"],
 };
 
 // Expands one typed query into every term worth checking against a
@@ -149,22 +156,59 @@ export function prepareNaturalText(haystack: string) {
   return { words, combined };
 }
 
-export function createPreparedNaturalScorer(query: string, options: {
-  wireGaugeUnits?: boolean;
-  related?: boolean;
-} = {}) {
+type NaturalOptions = { wireGaugeUnits?: boolean; related?: boolean };
+
+// The ranker and the inverted-index candidate selector share a query plan.
+// The selector is allowed to over-include, but must never discard a row
+// that the final, field-aware scorer could accept.
+function prepareNaturalQuery(query: string, options: NaturalOptions) {
   const tokens = tokenize(query);
   const meaningful = tokens.filter(term => !FILLER.has(term));
   const queryWords = meaningful.length ? meaningful : tokens;
   const matchBothUnits = options.wireGaugeUnits && queryWords.some(term => DECIMAL.test(term));
-  const allowMissingWord = options.related && new Set(queryWords).size >= 3;
+  const allowMissingWord = Boolean(options.related && new Set(queryWords).size >= 3);
   const terms = queryWords.map((term, index) => {
     const aliases = expandSearchTerms(term).filter(alias => alias !== term);
     if (matchBothUnits && term === "mm") aliases.push("sqmm");
     if (matchBothUnits && term === "sqmm") aliases.push("mm");
-    const modelPrefix = options.related && index === queryWords.length - 1 && /^[a-z]{1,3}\d$/.test(term);
-    return {term, aliases, modelPrefix, scores: new Map<string, number>()};
+    const modelPrefix = Boolean(options.related && index === queryWords.length - 1 && /^[a-z]{1,3}\d$/.test(term));
+    return {term, aliases, modelPrefix};
   });
+  return {queryWords, terms, allowMissingWord};
+}
+
+function plannedWordScore(term: string, aliases: readonly string[], modelPrefix: boolean, word: string) {
+  const score = wordScore(term, aliases, word);
+  return score || (modelPrefix && word.startsWith(term) && /\d/.test(word[term.length] ?? "") ? 55 : 0);
+}
+
+export function createNaturalCandidatePlan(query: string, options: NaturalOptions = {}) {
+  const {queryWords, terms, allowMissingWord} = prepareNaturalQuery(query, options);
+  return terms.map(({term, aliases, modelPrefix}, index) => {
+    const joined = [
+      index > 0 ? queryWords[index - 1] + term : "",
+      index + 1 < queryWords.length ? term + queryWords[index + 1] : "",
+    ].filter(Boolean);
+    return {
+      term,
+      // Digit-bearing queries can use exact/prefix/numeric postings without
+      // enumerating fuzzy text; none of these modes changes final ranking.
+      mode: DECIMAL.test(term) ? "exact" as const : /^\d+$/.test(term) ? "digits" as const
+        : HAS_DIGIT.test(term) ? "prefix" as const : "fuzzy" as const,
+      exactTerms: [term, ...aliases, ...joined],
+      required: !allowMissingWord || term.length < 4 || !ALPHA.test(term),
+      matches(word: string) {
+        return Boolean(plannedWordScore(term, aliases, modelPrefix, word) ||
+          joined.some(join => join === word ||
+            (ALPHA.test(term) && ALPHA.test(join) && join.length >= 6 && wordScore(join, [], word))));
+      },
+    };
+  });
+}
+
+export function createPreparedNaturalScorer(query: string, options: NaturalOptions = {}) {
+  const {queryWords, terms: plan, allowMissingWord} = prepareNaturalQuery(query, options);
+  const terms = plan.map(term => ({...term, scores: new Map<string, number>()}));
   if (!terms.length) return () => query.trim() ? 0 : 1;
 
   return ({words,combined}: ReturnType<typeof prepareNaturalText>) => {
@@ -177,8 +221,7 @@ export function createPreparedNaturalScorer(query: string, options: {
       for (const word of words) {
         let score = scores.get(word);
         if (score === undefined) {
-          score = wordScore(term, aliases, word);
-          if (!score && modelPrefix && word.startsWith(term) && /\d/.test(word[term.length] ?? "")) score = 55;
+          score = plannedWordScore(term, aliases, modelPrefix, word);
           if (scores.size < 4096) scores.set(word, score);
         }
         best = Math.max(best, score);

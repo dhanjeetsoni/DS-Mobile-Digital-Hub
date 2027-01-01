@@ -10,7 +10,7 @@ const saleId = "74444444-4444-4444-8444-111111111101";
 const receipt = "QA-IMEI-0001";
 const imei = "490154203237518";
 
-export function checkoutImeiFixture(state, role, shop, { optional = false } = {}) {
+export function checkoutImeiFixture(state, role, shop, { optional = false, profileId = role==="manager"?"22222222-2222-4222-8222-222222222222":"33333333-3333-4333-8333-333333333333" } = {}) {
   state.products.push({...phone,...(role==="staff"?{}:{purchasePrice:900})});
   state.stockBatches.push({id:"qa-imei-lot",productId:phone.id,qty:1,remainingQty:1,
     ...(role==="staff"?{}:{purchasePrice:900}),date:"2026-01-01",createdAt:"2026-01-01"});
@@ -21,17 +21,50 @@ export function checkoutImeiFixture(state, role, shop, { optional = false } = {}
   let active=false, version=1, canonical=role==="staff", operation="", posts=0, uploads=0;
   const aiRequests=[];
   const files=new Map();
-  let latest=state,cancelled=false,damaged=false;
+  let latest=state,cancelled=false,damaged=false,cancellationQueue=null,cancellationCommits=0;
   return {
     optional,
     start() { active=true; },
-    assertMaintenance() { assert(cancelled&&damaged); },
+    assertCancellationPending() { assert.equal(cancellationQueue,null,"Cancellation was uploaded while the device was offline"); assert.equal(cancellationCommits,0); },
+    assertMaintenance() { assert(cancelled&&damaged); assert.equal(cancellationCommits,1); assert.equal(cancellationQueue?.status,"processed"); },
     assertFinished() { assert.equal(posts,1); assert.equal(uploads,1); assert.deepEqual(aiRequests,[], "Bill attachments do not call an AI service"); },
     route(url, request, json) {
       if(!active)return;
       const {pathname}=url;
       // POS text search has its own optional AI match, independent of bill photos.
       if(pathname.startsWith("/functions/v1/ai")&&pathname!=="/functions/v1/ai-search-match")aiRequests.push(pathname);
+      // Model the server queue rather than bypassing the durable cancellation path.
+      if(pathname==="/rest/v1/sync_queue"){
+        const method=request.method(), params=url.searchParams;
+        if(method==="POST"){
+          const body=request.postDataJSON();
+          if(body.operation!=="sale_cancel")return;
+          assert.equal(role,"manager");
+          assert.equal(body.store_id,shop);
+          assert.equal(body.operation_type,"sale_cancel");
+          assert.equal(body.entity,"sales");
+          assert.equal(body.payload.operationId,body.operation_id);
+          assert.equal(body.payload.invoiceNo,receipt);
+          assert.equal(body.payload.amountPaid,1450);
+          assert.equal(body.payload.refundMethod,"Cash");
+          if(cancellationQueue)assert.equal(body.operation_id,cancellationQueue.operation_id,"Duplicate cancellation intent");
+          else cancellationQueue={...body,queued_by:profileId,id:"qa-imei-cancellation-queue"};
+          return json(null,201);
+        }
+        if(!["GET","PATCH"].includes(method))return;
+        assert.equal(params.get("store_id"),"eq."+shop);
+        assert.equal(params.get("queued_by"),"eq."+profileId);
+        if(method==="PATCH"){
+          if(!cancellationQueue||params.get("id")!=="eq."+cancellationQueue.id)return;
+          if(params.get("status")!=="eq."+cancellationQueue.status||params.get("attempts")!=="eq."+cancellationQueue.attempts)return json([]);
+          const patch=request.postDataJSON();
+          if(patch.status==="processed")assert.equal(cancellationCommits,1,"Queue marked processed before the ledger commit");
+          cancellationQueue={...cancellationQueue,...patch};
+          return json([{id:cancellationQueue.id}]);
+        }
+        if(params.has("operation_id"))return json(cancellationQueue&&params.get("operation_id")==="eq."+cancellationQueue.operation_id?[{status:cancellationQueue.status}]:[]);
+        return json(cancellationQueue&&["pending","failed"].includes(cancellationQueue.status)?[cancellationQueue]:[]);
+      }
       if(pathname==="/rest/v1/rpc/load_scoped_store_state")return json({state:latest,version,storeId:shop});
       if(pathname==="/rest/v1/store_state")return json([{state:latest,version,store_id:shop}]);
       if(pathname==="/rest/v1/rpc/commit_invoice_correction_result"){
@@ -40,8 +73,11 @@ export function checkoutImeiFixture(state, role, shop, { optional = false } = {}
         assert.equal(body.p_action,"cancel");
         assert.equal(body.p_invoice_no,receipt);
         assert.equal(body.p_expected_version,version);
+        assert.equal(cancellationQueue?.status,"syncing","Cancellation must claim its durable queue row");
+        assert.equal(cancellationCommits,0,"Duplicate cancellation commit");
         const invoice=body.p_state.sales.find(s=>s.invoiceNo===receipt);
         assert.equal(invoice.status,"Cancelled");
+        assert.equal(invoice.cancelOperationId,cancellationQueue.operation_id);
         assert.equal(invoice.cancelRefund.amount,1450);
         assert.equal(invoice.cancelRefund.method,"Cash");
         const returned=body.p_state.products.find(p=>p.id===phone.id);
@@ -51,7 +87,7 @@ export function checkoutImeiFixture(state, role, shop, { optional = false } = {}
         latest={...body.p_state,stockBatches:[...body.p_state.stockBatches.filter(lot=>lot.productId!==phone.id),
           {id:"qa-canonical-returned-lot",productId:phone.id,qty:1,remainingQty:1,purchasePrice:900,date:invoice.cancelRefund.date,
             createdAt:new Date().toISOString(),source:"sale_cancel",ref:receipt}]};
-        cancelled=true;
+        cancelled=true;cancellationCommits++;
         return json({version:++version,state:latest});
       }
       if(pathname==="/rest/v1/rpc/record_stock_damage"){
@@ -250,15 +286,28 @@ export async function exerciseCounterMaintenance(page,fixture,checkDialog,checkP
   const bills=page.getByRole("dialog",{name:"Bills",exact:true});
   await bills.getByLabel("Search bills").fill(receipt);
   await bills.getByRole("button",{name:new RegExp(receipt)}).click();
-  await page.locator(".ds-sale-actions").getByRole("button",{name:"Cancel Sale",exact:true}).click();
-  const cancel=page.getByRole("dialog",{name:"Cancel "+receipt});
-  const submit=cancel.getByRole("button",{name:"Cancel sale and restore stock"});
-  assert.equal(await submit.isDisabled(),true);
-  if(checkDialog)await checkDialog();
-  await cancel.getByRole("checkbox",{name:/I have refunded/}).check();
-  await submit.click();
-  await cancel.waitFor({state:"detached"});
-  await page.getByRole("button",{name:/^WhatsApp Bill( Preview)?$/}).first().click();
+  const context=page.context();
+  // Record the actual refund offline, prove it remains pending and cannot be
+  // shared as a normal paid invoice, then let the automatic reconnect pump
+  // claim and post the exact operation (no manual sync or app restart).
+  await context.setOffline(true);
+  try {
+    await page.waitForFunction(()=>!navigator.onLine);
+    await page.locator(".ds-sale-actions").getByRole("button",{name:"Cancel Sale",exact:true}).click();
+    const cancel=page.getByRole("dialog",{name:"Cancel "+receipt});
+    const submit=cancel.getByRole("button",{name:"Save cancellation offline",exact:true});
+    assert.equal(await submit.isDisabled(),true);
+    if(checkDialog)await checkDialog();
+    await cancel.getByRole("checkbox",{name:/I have refunded/}).check();
+    await submit.click();
+    await cancel.waitFor({state:"detached"});
+    await page.getByText("Cancellation saved · pending sync",{exact:true}).waitFor();
+    assert.equal(await page.getByRole("button",{name:/^WhatsApp Bill( Preview)?$/}).first().isDisabled(),true);
+    assert.equal(await page.locator(".ds-sale-actions").getByRole("button",{name:"Cancel Sale",exact:true}).count(),0);
+    fixture.assertCancellationPending();
+  } finally { await context.setOffline(false); }
+  await page.getByText("Cancelled invoice",{exact:true}).waitFor({timeout:45000});
+  await page.getByRole("button",{name:/^WhatsApp Bill( Preview)?$/}).first().click({timeout:45000});
   const preview=page.locator(".whatsapp-preview-card");
   await preview.getByText(/Refund recorded:.*1,450/).waitFor();
   assert.doesNotMatch(await preview.innerText(),/Paid in Full|warranty claims/i);

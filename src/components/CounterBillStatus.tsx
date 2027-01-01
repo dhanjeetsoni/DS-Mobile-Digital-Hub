@@ -161,12 +161,16 @@ export function CounterBillStatus({profileId, storeId, role, problem, readSnapsh
     refresh();
     const interval = window.setInterval(refresh, 12000);
     window.addEventListener("online", refresh);
+    window.addEventListener("focus", refresh);
+    window.addEventListener(QUEUE_CHANGED,refresh);
     document.addEventListener("visibilitychange", refresh);
     return () => {
       subscribed = false;
       request?.abort();
       window.clearInterval(interval);
       window.removeEventListener("online", refresh);
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener(QUEUE_CHANGED,refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
   }, [profileId, storeId, cloudQuery]);

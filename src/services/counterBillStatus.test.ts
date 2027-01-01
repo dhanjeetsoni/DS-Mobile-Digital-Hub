@@ -24,6 +24,13 @@ describe("counter bill statuses", () => {
     ]);
   });
 
+  it("shows an offline cancellation and distinguishes deferred sync from manual refund review",()=>{
+    const pending=[...queue("cancel-op","sale_cancel",{invoiceNo:"OFF-1"}),0,"CANCELLATION_WAIT: Original invoice"];
+    expect(pendingCounterBills([pending],scope)[0]).toMatchObject({module:"sale-correction",reference:"OFF-1",sync:"pending"});
+    pending[6]="CANCELLATION_REVIEW_REQUIRED: Refund changed";
+    expect(pendingCounterBills([pending],scope)[0]).toMatchObject({sync:"review"});
+  });
+
   it("finds new service receipts, a repair transition, and archived snapshot conflicts", () => {
     const base = source({jobs:[{id:"repair",jobNo:"R1",receivedDate:date,advance:100,status:"Ready"}]});
     const local = source({

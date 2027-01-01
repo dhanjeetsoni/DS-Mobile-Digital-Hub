@@ -2,6 +2,7 @@ import {formatStockQuantity,isMeteredStock,lineAmount} from "../utils/stockUnits
 import {supabase} from "../services/supabaseClient";
 import {QUEUE_CHANGED} from "../services/syncWake";
 import {confirmedOfflineInvoice} from "../utils/saleConfirmation";
+import type {CancellationIntent} from "../utils/saleCancellation";
 import React, { useState, useEffect } from "react";
 import { Printer, MessageCircle, RotateCcw, RefreshCw, X, ShieldCheck, Sparkles, Gift, Bluetooth, Usb, QrCode, Image as ImageIcon, Download } from "lucide-react";
 import { Database, Sale, ReturnRecord, ExchangeRecord } from "../types";
@@ -55,6 +56,7 @@ interface InvoiceViewerModalProps {
   onClose: () => void;
   onOpenReturn?: (sale: Sale) => void;
   onOpenCancel?: (sale: Sale) => void;
+  pendingCancellation?:{intent:CancellationIntent;error:string|null};
   onOpenExchange?: (sale: Sale) => void;
 }
 
@@ -68,6 +70,7 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
   onClose,
   onOpenReturn,
   onOpenCancel,
+  pendingCancellation,
   onOpenExchange,
 }) => {
   const { closing, requestClose } = useAnimatedClose(onClose);
@@ -266,7 +269,12 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
           <button aria-label="Close invoice" onClick={requestClose}>&times;</button>
         </div>
 
-        {sale&&sale.status!=="Cancelled"&&onOpenCancel&&<div className="ds-sale-actions"><button type="button" className="btn sm danger" onClick={()=>onOpenCancel(original||sale)}>Cancel Sale</button></div>}
+        {sale&&sale.status!=="Cancelled"&&!pendingCancellation&&onOpenCancel&&<div className="ds-sale-actions"><button type="button" className="btn sm danger" onClick={()=>onOpenCancel(original||sale)}>Cancel Sale</button></div>}
+        {pendingCancellation&&<div className="ds-sync-problem" role="status">
+          <strong>{pendingCancellation.error?.startsWith("CANCELLATION_REVIEW_REQUIRED")?"Cancellation needs review":"Cancellation saved · pending sync"}</strong>
+          <p>Refund: {inr(pendingCancellation.intent.amountPaid)} ({pendingCancellation.intent.refundMethod}). Do not refund again. The posted sale, stock and accounts will be reversed only after cloud confirmation.</p>
+          {pendingCancellation.error&&<small>{pendingCancellation.error.replace(/^CANCELLATION_(?:WAIT|REVIEW_REQUIRED):\s*/,"")}</small>}
+        </div>}
         {sale?.status==="Cancelled"&&<p className="ds-sync-problem"><strong>Cancelled</strong>{sale.cancelReason}</p>}
         {billPhotos}
         {sale?.items.some(item=>item.warrantyEnabled)&&<details className="jam-bill-attachments">
@@ -326,10 +334,10 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
                 <Bluetooth size={14} /> {btStatus.loading ? "Printing..." : "🖨️ Print Receipt"}
               </button>
             )}
-            <button className="btn success sm" onClick={() => setShowWhatsAppPreview((v) => !v)}>
+            <button className="btn success sm" disabled={!!pendingCancellation} onClick={() => setShowWhatsAppPreview((v) => !v)}>
               <MessageCircle size={14} /> WhatsApp Bill
             </button>
-            <button className="btn sm ghost" onClick={handleOpenImageCard} disabled={isGeneratingImg}>
+            <button className="btn sm ghost" onClick={handleOpenImageCard} disabled={isGeneratingImg||!!pendingCancellation}>
               <ImageIcon size={14} /> {isGeneratingImg ? "Generating..." : "Share as Image"}
             </button>
           </div>
@@ -345,7 +353,7 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
                   provisional&&!official ? "partial" : sale.isFinance ? "partial" :
                   sale.dueAmount>0.005 ? (sale.amountPaid>0 ? "partial" : "due") : "paid"}`}
               >
-                {sale.status==="Cancelled" ? "Cancelled invoice" : provisional&&!official ? "Provisional receipt · Awaiting sync" :
+                {sale.status==="Cancelled" ? "Cancelled invoice" : pendingCancellation ? "Cancellation pending · Do not collect payment" : provisional&&!official ? "Provisional receipt · Awaiting sync" :
                   sale.isFinance ? "Financed purchase" : sale.dueAmount>0.005 ? `Balance due ${inr(sale.dueAmount)}` : "Paid in full"}
               </div>
 
@@ -489,7 +497,7 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
                     {splitLines.filter(([,value])=>value>0).map(([method,value])=>(
                       <tr key={method}><td colSpan={5} style={{textAlign:"right"}}>{method}</td><td colSpan={2}>{inr(value)}</td></tr>
                     ))}
-                    {sale.status!=="Cancelled" && sale.dueAmount > 0.005 && (
+                    {sale.status!=="Cancelled" && !pendingCancellation && sale.dueAmount > 0.005 && (
                       <tr>
                         <td colSpan={5} style={{ textAlign: "right" }} className="due-label">
                           Outstanding Balance Due
@@ -721,7 +729,7 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
             <>
               <button
                 className="btn success"
-                onClick={() => setShowWhatsAppPreview((v) => !v)}
+                disabled={!!pendingCancellation} onClick={() => setShowWhatsAppPreview((v) => !v)}
                 style={{ fontWeight: 800 }}
               >
                 <MessageCircle size={14} /> WhatsApp Bill Preview
@@ -729,7 +737,7 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
               <button
                 className="btn sm ghost"
                 onClick={handleOpenImageCard}
-                disabled={isGeneratingImg}
+                disabled={isGeneratingImg||!!pendingCancellation}
                 style={{
                   fontWeight: 800,
                   color: "#2563eb",
@@ -769,9 +777,9 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
           )}
         </div>
 
-        {sale&&(!provisional||official)&&sale.status!=="Cancelled"&&<CustomerPrivateLink kind="receipt" resourceId={sale.invoiceNo}/>}
+        {sale&&(!provisional||official)&&sale.status!=="Cancelled"&&!pendingCancellation&&<CustomerPrivateLink kind="receipt" resourceId={sale.invoiceNo}/>}
         {/* WhatsApp Message Preview Bubble Section */}
-        {sale && showWhatsAppPreview && (
+        {sale && !pendingCancellation && showWhatsAppPreview && (
           <div style={{ marginTop: "16px", borderTop: "1px solid var(--line)", paddingTop: "14px" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
               <span style={{ fontSize: "12px", fontWeight: 700, color: "var(--ink)" }}>
@@ -832,7 +840,7 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({
                   </button>
                   <button
                     className="btn success"
-                    onClick={handleWhatsAppShare}
+                    disabled={!!pendingCancellation} onClick={handleWhatsAppShare}
                     style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontWeight: 800 }}
                   >
                     <MessageCircle size={14} /> Share on WhatsApp

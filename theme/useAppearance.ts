@@ -19,6 +19,9 @@ import {
   getTheme,
   isThemeId,
   isThemeMode,
+  isAuraTheme,
+  isFontChoice,
+  type FontChoice,
   type Density,
   type TextSize,
   type ThemeId,
@@ -32,6 +35,7 @@ export interface AppearanceState {
   followSystem: boolean;
   density: Density;
   textSize: TextSize;
+  fontChoice: FontChoice;
   /** Owner preference: keep the sidebar collapsed to icons. */
   sidebarCollapsed: boolean;
 
@@ -41,6 +45,7 @@ export interface AppearanceState {
   setFollowSystem: (follow: boolean) => void;
   setDensity: (density: Density) => void;
   setTextSize: (size: TextSize) => void;
+  setFontChoice: (font: FontChoice) => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
 }
 
@@ -54,11 +59,12 @@ function systemMode(): ThemeMode {
 export const useAppearance = create<AppearanceState>()(
   persist(
     (set, get) => ({
-      themeId: "commerce",
-      mode: "light",
+      themeId: "aura",
+      mode: "dark",
       followSystem: false,
       density: "compact",
       textSize: "md",
+      fontChoice: "auto",
       sidebarCollapsed: false,
 
       // Picking a theme also adopts the mode it was designed in, unless the user
@@ -66,7 +72,7 @@ export const useAppearance = create<AppearanceState>()(
       // landing in dark sepia is never what someone meant.
       setTheme: (id) => {
         const theme = getTheme(id);
-        const next = get().followSystem ? systemMode() : get().mode;
+        const next = get().followSystem ? systemMode() : isAuraTheme(id) && id !== get().themeId ? theme.defaultMode : get().mode;
         set({ themeId: theme.id, mode: next });
       },
       setMode: (mode) => set({ mode, followSystem: false }),
@@ -76,11 +82,18 @@ export const useAppearance = create<AppearanceState>()(
         set(follow ? { followSystem: true, mode: systemMode() } : { followSystem: false }),
       setDensity: (density) => set({ density }),
       setTextSize: (textSize) => set({ textSize }),
+      setFontChoice: (fontChoice) => { if (isFontChoice(fontChoice)) set({ fontChoice }); },
       setSidebarCollapsed: (sidebarCollapsed) => set({ sidebarCollapsed }),
     }),
     {
       name: STORAGE_KEY,
-      version: 1,
+      version: 2,
+      // Upgrade the previous default palette; keep all deliberately chosen
+      // non-default classic themes, mode, density and accessibility settings.
+      migrate: (persisted, version) => {
+        const p = (persisted ?? {}) as Partial<AppearanceState>;
+        return version < 2 && p.themeId === "commerce" ? { ...p, themeId: "aura" } : p;
+      },
       // Guard against a hand-edited or stale payload: anything unrecognised
       // silently reverts to the default rather than booting an unthemed shell.
       merge: (persisted, current) => {
@@ -92,6 +105,7 @@ export const useAppearance = create<AppearanceState>()(
           followSystem: typeof p.followSystem === "boolean" ? p.followSystem : false,
           density: p.density && p.density in DENSITY_SCALE ? p.density : current.density,
           textSize: p.textSize && p.textSize in TEXT_SCALE ? p.textSize : current.textSize,
+          fontChoice: isFontChoice(p.fontChoice) ? p.fontChoice : current.fontChoice,
           sidebarCollapsed:
             typeof p.sidebarCollapsed === "boolean" ? p.sidebarCollapsed : false,
         };

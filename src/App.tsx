@@ -135,6 +135,7 @@ import { ParkedCartsModal } from "./components/ParkedCartsModal";
 import { QuickServiceModal } from "./components/QuickServiceModal";
 import { CounterCalculatorModal } from "./components/CounterCalculatorModal";
 import { FunMotionOverlay, AnimationType } from "./components/FunMotionOverlay";
+import { animateAuraRoute } from "./utils/auraMotion";
 import { getParkedCarts, parkCart, ParkedCart, heldCartScope } from "./services/parkedCartsService";
 import { playScanPip, playPaymentChime, playHoldTone } from "./utils/counterAudio";
 import { PettyCashExpenseModal } from "./components/PettyCashExpenseModal";
@@ -408,7 +409,7 @@ export default function App() {
     setStockAdjustmentProductId("");
     setRoutePage(page);
   };
-  useEffect(()=>{const page=document.getElementById("page");if(page){page.scrollTop=0;page.scrollLeft=0;}},[currentPage]);
+  useEffect(()=>{const page=document.getElementById("page");if(page){page.scrollTop=0;page.scrollLeft=0;}return animateAuraRoute(page);},[currentPage]);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [cartRemoval, setCartRemoval] = useState<{scope:string; before:CartItem[]; after:CartItem[]; item:CartItem} | null>(null);
   const [toasts, setToasts] = useState<{ id: string; msg: string; kind?: string }[]>([]);

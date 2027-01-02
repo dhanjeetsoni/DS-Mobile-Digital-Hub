@@ -1,8 +1,16 @@
-import React from "react";
+import React, {useEffect,useRef} from "react";
 import { ArrowRight, ShoppingBag, PackageCheck, ScanLine, Sparkles, Receipt } from "lucide-react";
 
 type Props={kind:"dashboard"|"sell"|"products";title:string;subtitle:string;detail:string;onPrimary?:()=>void;onSecondary?:()=>void;primaryLabel?:string;secondaryLabel?:string};
 export function RetailHero({kind,title,subtitle,detail,onPrimary,onSecondary,primaryLabel,secondaryLabel}:Props){
+ const artRef=useRef<HTMLDivElement>(null);
+ useEffect(()=>{
+  const art=artRef.current;
+  if(!art||typeof IntersectionObserver==="undefined")return;
+  const observer=new IntersectionObserver(([entry])=>{art.dataset.auraVisible=entry.isIntersecting?"true":"false";},{threshold:0});
+  observer.observe(art);
+  return ()=>observer.disconnect();
+ },[]);
  return <section className={"retail-hero retail-hero-"+kind} aria-label={title}>
   <div className="retail-hero-copy">
    <span className="retail-eyebrow"><Sparkles size={14}/> DS MOBILE · RETAIL WORKSPACE</span>
@@ -13,10 +21,11 @@ export function RetailHero({kind,title,subtitle,detail,onPrimary,onSecondary,pri
     {onSecondary&&<button type="button" onClick={onSecondary} className="retail-action-secondary">{secondaryLabel}</button>}
    </div>}
   </div>
-  <div className="retail-art" aria-hidden="true">
+  <div className="retail-art" ref={artRef} aria-hidden="true">
+   <div className="aura-art-halo"/><div className="aura-orbit-glint"/>
    <div className="retail-orbit retail-orbit-one"/><div className="retail-orbit retail-orbit-two"/>
    <div className="retail-pedestal"/>
-   <div className="retail-phone"><div className="retail-phone-camera"/><div className="retail-phone-screen"><ShoppingBag size={36}/><i/><i/><i/><div className="retail-phone-tile"><Receipt size={18}/><span/></div></div></div>
+   <div className="retail-phone"><div className="retail-phone-camera"/><div className="retail-phone-screen"><span className="aura-screen-scan"/><ShoppingBag size={36}/><i/><i/><i/><div className="retail-phone-tile"><Receipt size={18}/><span/></div></div></div>
    <div className="retail-float retail-float-stock"><PackageCheck size={26}/></div>
    <div className="retail-float retail-float-scan"><ScanLine size={24}/></div>
    <div className="retail-spark retail-spark-one">✦</div><div className="retail-spark retail-spark-two">✧</div>

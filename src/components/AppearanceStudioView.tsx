@@ -33,9 +33,9 @@ export default function AppearanceStudioView() {
       <p className="hint">Theme, density, text and motion • auto-saved on device.</p>
       <h3>3D effects & motion</h3>
       <div className="retail-motion-options">
-        {([{id:"cinematic",label:"Cinematic 3D",description:"Full effects"},{id:"balanced",label:"Balanced",description:"Smooth effects"},{id:"quiet",label:"Minimal motion",description:"Static graphics"}] as const).map(option=><button key={option.id} type="button" className={"btn "+(motion===option.id?"primary":"")} aria-pressed={motion===option.id} onClick={()=>{setMotion(option.id);applyRetailMotion(option.id);}}>{option.label}<span>{option.description}</span></button>)}
+        {([{id:"cinematic",label:"Cinematic 3D",description:"3D orbit, enhanced reveals & celebrations"},{id:"balanced",label:"Balanced",description:"Quick, smooth effects · battery friendly"},{id:"quiet",label:"Minimal motion",description:"Instant controls · static artwork"}] as const).map(option=><button key={option.id} type="button" className={"btn "+(motion===option.id?"primary":"")} aria-pressed={motion===option.id} onClick={()=>{setMotion(option.id);applyRetailMotion(option.id);}}>{option.label}<span>{option.description}</span></button>)}
       </div>
-      <p className="hint">System reduced-motion overrides effects. CSS-based 3D.</p>
+      <p className="hint">Animations never block billing. Off-screen 3D pauses, and system reduced-motion overrides effects.</p>
 
       <div
         className="ds-scope"

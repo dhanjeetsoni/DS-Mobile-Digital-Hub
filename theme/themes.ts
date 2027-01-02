@@ -24,7 +24,29 @@ export const THEME_IDS = [
   "slate",
   "paper",
   "contrast",
+  "aura",
+  "aurawarm",
+  "auraocean",
+  "auraforest",
+  "aurapurple",
+  "auramono",
+  "auraslate",
+  "aurapaper",
+  "auranord",
+  "auracrimson",
+  "auraemerald",
+  "aurasunset",
+  "auracyberpunk",
+  "aurarosepine",
+  "auradracula",
+  "auragold",
+  "auraarctic",
+  "aurasand",
+  "auramidnight",
+  "auraneon",
 ] as const;
+
+export const isAuraTheme = (id: string) => id.startsWith("aura");
 
 export type ThemeId = (typeof THEME_IDS)[number];
 
@@ -148,9 +170,43 @@ export const THEMES: readonly ThemeMeta[] = [
       light: ["#ffffff", "#ffffff", "#0000cc", "#7a0099"],
     },
   },
+  { id: "aura", name: "Aura Orange", tagline: "Signature orange, graphite or cool white.", defaultMode: "dark", swatch: {"dark": ["#050506", "#101015", "#ff5400", "#ff5400"], "light": ["#f6f7fb", "#ffffff", "#ff5400", "#cc4300"]} },
+  { id: "aurawarm", name: "Warm Light", tagline: "Warm cream and orange.", defaultMode: "light", swatch: {"light": ["#f4f1ec", "#ffffff", "#e2680f", "#c0580d"], "dark": ["#110a06", "#1c1515", "#e2680f", "#e2680f"]} },
+  { id: "auraocean", name: "Deep Ocean", tagline: "Deep navy, electric ocean.", defaultMode: "dark", swatch: {"dark": ["#0a1420", "#122234", "#ff8c42", "#ff8c42"], "light": ["#f6f2f3", "#fffaf6", "#ff8c42", "#a65b2b"]} },
+  { id: "auraforest", name: "Forest", tagline: "Deep green and amber.", defaultMode: "dark", swatch: {"dark": ["#0c1410", "#14261c", "#f5a623", "#f5a623"], "light": ["#f6f3f1", "#fffbf5", "#f5a623", "#936415"]} },
+  { id: "aurapurple", name: "Midnight Purple", tagline: "Violet with pink accents.", defaultMode: "dark", swatch: {"dark": ["#100a1c", "#1c1430", "#ff7ac6", "#ff7ac6"], "light": ["#f6f1f9", "#fff9fc", "#ff7ac6", "#a64f81"]} },
+  { id: "auramono", name: "Minimal Mono", tagline: "Minimal ink and paper.", defaultMode: "light", swatch: {"light": ["#fafafa", "#ffffff", "#111111", "#111111"], "dark": ["#060607", "#101015", "#111111", "#7c7c7c"]} },
+  { id: "auraslate", name: "Graphite Slate", tagline: "Cool blue on graphite.", defaultMode: "dark", swatch: {"dark": ["#141517", "#1e2023", "#8ab4f8", "#8ab4f8"], "light": ["#f1f4fb", "#fafcff", "#8ab4f8", "#5a75a1"]} },
+  { id: "aurapaper", name: "Warm Paper", tagline: "Natural sepia and cream.", defaultMode: "light", swatch: {"light": ["#f5f1e8", "#fbf8f1", "#a86b32", "#97602d"], "dark": ["#0e0b08", "#181517", "#a86b32", "#ac723c"]} },
+  { id: "auranord", name: "Nord Frost", tagline: "Desaturated frost blue.", defaultMode: "dark", swatch: {"dark": ["#2e3440", "#3b4252", "#88c0d0", "#88c0d0"], "light": ["#f1f5f9", "#fafcfd", "#88c0d0", "#52737d"]} },
+  { id: "auracrimson", name: "Crimson", tagline: "Crimson and charcoal.", defaultMode: "dark", swatch: {"dark": ["#140d0e", "#201617", "#e5484d", "#e5484d"], "light": ["#f5eff3", "#fef7f7", "#e5484d", "#c33d41"]} },
+  { id: "auraemerald", name: "Emerald", tagline: "Fresh green on deep forest.", defaultMode: "dark", swatch: {"dark": ["#0a1512", "#12211c", "#10b981", "#10b981"], "light": ["#ecf4f6", "#f4fcf9", "#10b981", "#0b825a"]} },
+  { id: "aurasunset", name: "Sunset", tagline: "Rose and deep wine.", defaultMode: "dark", swatch: {"dark": ["#1a1013", "#2a1a20", "#fb7185", "#fb7185"], "light": ["#f6f1f6", "#fff9fa", "#fb7185", "#b04f5d"]} },
+  { id: "auracyberpunk", name: "Cyberpunk", tagline: "Neon yellow and violet.", defaultMode: "dark", swatch: {"dark": ["#0d0221", "#1a0b3d", "#f0db4f", "#f0db4f"], "light": ["#f6f6f3", "#fefdf7", "#f0db4f", "#786e28"]} },
+  { id: "aurarosepine", name: "Rose Pine", tagline: "Dusty rose and lilac.", defaultMode: "dark", swatch: {"dark": ["#191724", "#26233a", "#ebbcba", "#ebbcba"], "light": ["#f6f4f8", "#fefcfc", "#ebbcba", "#816766"]} },
+  { id: "auradracula", name: "Dracula", tagline: "Lavender and slate.", defaultMode: "dark", swatch: {"dark": ["#282a36", "#343746", "#bd93f9", "#bd93f9"], "light": ["#f3f2fb", "#fcfaff", "#bd93f9", "#7b60a2"]} },
+  { id: "auragold", name: "Gold", tagline: "Gold on warm black.", defaultMode: "dark", swatch: {"dark": ["#12100a", "#221d10", "#d4af37", "#d4af37"], "light": ["#f4f4f2", "#fdfbf6", "#d4af37", "#7f6921"]} },
+  { id: "auraarctic", name: "Arctic", tagline: "Icy blue and crisp white.", defaultMode: "light", swatch: {"light": ["#f0f4f8", "#ffffff", "#0ea5e9", "#0a7caf"], "dark": ["#050e12", "#101821", "#0ea5e9", "#0ea5e9"]} },
+  { id: "aurasand", name: "Sand", tagline: "Terracotta and sand.", defaultMode: "light", swatch: {"light": ["#f4efe6", "#fbf8f1", "#c2703d", "#a55f34"], "dark": ["#0f0b09", "#1a1517", "#c2703d", "#c2703d"]} },
+  { id: "auramidnight", name: "Midnight", tagline: "Indigo on near black.", defaultMode: "dark", swatch: {"dark": ["#05060a", "#0f121a", "#6366f1", "#6b6ef2"], "light": ["#eff0fb", "#f8f8fe", "#6366f1", "#5e61e5"]} },
+  { id: "auraneon", name: "Neon", tagline: "Mint glow and near black.", defaultMode: "dark", swatch: {"dark": ["#0a0a0f", "#15151f", "#00ffc8", "#00ffc8"], "light": ["#ebf7f9", "#f4fffd", "#00ffc8", "#008064"]} },
 ] as const;
 
 /** Layout density. Drives `--density`, which every gap/pad/row-height derives from. */
+export const FONT_CHOICES = [
+  { id: "auto", name: "Theme default" },
+  { id: "oswald", name: "Oswald" },
+  { id: "inter", name: "Inter" },
+  { id: "poppins", name: "Poppins" },
+  { id: "space", name: "Space Grotesk" },
+  { id: "outfit", name: "Outfit" },
+  { id: "mono", name: "JetBrains Mono" },
+  { id: "device", name: "Original / device" },
+] as const;
+export type FontChoice = (typeof FONT_CHOICES)[number]["id"];
+export const isFontChoice = (v: unknown): v is FontChoice => FONT_CHOICES.some(f => f.id === v);
+
+/** Layout density options. */
 export const DENSITIES = ["compact", "cosy", "roomy"] as const;
 export type Density = (typeof DENSITIES)[number];
 

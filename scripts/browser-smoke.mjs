@@ -322,6 +322,11 @@ try{
  await directory.locator('[data-tool-key="appearanceStudio"]').click();
  await directory.getByRole("button",{name:/Cinematic 3D/}).click();
  assert.equal(await directory.locator("html").getAttribute("data-retail-motion"),"cinematic");
+ const preview=directory.locator(".aura-preview-illustration");
+ await directory.getByRole("button",{name:"Preview animation",exact:true}).click();
+ assert.equal(await preview.getAttribute("data-preview"),"active");
+ assert.equal(await preview.locator(".aura-preview-confirm").evaluate(el=>getComputedStyle(el).animationName),"aura-preview-check");
+ console.log("PASS interactive isolated Appearance Studio animation preview");
  await search.fill("dashboard");await directory.locator('[data-tool-key="dashboard"]').click();
  const artwork=directory.locator(".retail-hero-dashboard .retail-art");
  const phone=artwork.locator(".retail-phone");
@@ -329,6 +334,8 @@ try{
  await directory.waitForFunction(()=>document.querySelector(".retail-hero-dashboard .retail-art")?.getAttribute("data-aura-visible")==="true");
  assert.equal(await phone.evaluate(el=>getComputedStyle(el).animationName),"aura-art-float");
  assert.equal(await artwork.locator(".aura-orbit-glint").evaluate(el=>getComputedStyle(el).animationName),"aura-orbit-sweep");
+ assert.equal(await artwork.locator(".aura-sales-bars span").count(),6);
+ assert.equal(await artwork.locator(".aura-art-signal span").first().evaluate(el=>getComputedStyle(el).animationIterationCount),"infinite");
  const primary=directory.locator(".retail-hero-dashboard .retail-action-primary");
  await primary.dispatchEvent("pointerdown",{button:0,clientX:80,clientY:80});
  assert.match(await primary.getAttribute("data-aura-ripple"),/^[ab]$/);
@@ -338,6 +345,7 @@ try{
  await directory.emulateMedia({reducedMotion:"reduce"});
  await directory.waitForFunction(()=>!document.querySelector(".retail-hero-dashboard .retail-action-primary")?.hasAttribute("data-aura-ripple"));
  assert.equal(await phone.evaluate(el=>getComputedStyle(el).animationName),"none");
+ assert.equal(await artwork.locator(".aura-art-signal span").first().evaluate(el=>getComputedStyle(el).animationName),"none");
  await primary.dispatchEvent("pointerdown",{button:0,clientX:80,clientY:80});
  assert.equal(await primary.getAttribute("data-aura-ripple"),null);
  await directory.emulateMedia({reducedMotion:"no-preference"});
@@ -345,10 +353,21 @@ try{
  await directory.locator("#page").evaluate(el=>{el.scrollTop=el.scrollHeight;});
  await directory.waitForFunction(()=>document.querySelector(".retail-hero-dashboard .retail-art")?.getAttribute("data-aura-visible")==="false");
  assert.equal(await phone.evaluate(el=>getComputedStyle(el).animationPlayState),"paused");
+ assert.equal(await artwork.locator(".aura-art-signal span").first().evaluate(el=>getComputedStyle(el).animationPlayState),"paused");
  await directory.locator("#page").evaluate(el=>{el.scrollTop=0;});
+ await search.fill("sell");await directory.locator('[data-tool-key="sell"]').click();
+ const billControl=directory.locator(".jam-pos-actions button.primary");await billControl.waitFor();
+ assert.equal(await billControl.evaluate(el=>getComputedStyle(el,"::before").animationName),"aura-pos-receipt-feed");
+ await search.fill("products");await directory.locator('[data-tool-key="products"]').click();
+ const scannerArt=directory.locator(".aura-barcode-beam");await scannerArt.waitFor();
+ assert.equal(await scannerArt.evaluate(el=>getComputedStyle(el).animationName),"aura-barcode-scan");
+ assert.equal(await scannerArt.evaluate(el=>el.closest(".retail-art").getAttribute("aria-hidden")),"true");
+ console.log("PASS distinct dashboard, POS receipt and inventory scanner concept art");
  await search.fill("appearanceStudio");await directory.locator('[data-tool-key="appearanceStudio"]').click();
  await directory.getByRole("button",{name:/Minimal motion/}).click();
  assert.equal(await directory.locator("html").getAttribute("data-retail-motion"),"quiet");
+ await directory.getByRole("button",{name:"Preview animation",exact:true}).click();
+ assert.equal(await preview.locator(".aura-preview-confirm").evaluate(el=>getComputedStyle(el).animationName),"none");
  await search.fill("dashboard");await directory.locator('[data-tool-key="dashboard"]').click();
  await directory.locator(".retail-hero-dashboard .retail-phone").waitFor();
  assert.equal(await directory.locator(".retail-hero-dashboard .retail-phone").evaluate(el=>getComputedStyle(el).animationName),"none");
@@ -524,6 +543,24 @@ try{
  await mobile.screenshot({path:"visual-review/android-login.png",animations:"disabled"});
  await setupLocalOwner(mobile);
  await testCalculator(mobile,true);
+ await mobile.getByRole("button",{name:"More",exact:true}).click();
+ await mobile.getByRole("textbox",{name:"Search tools"}).fill("sell");
+ await mobile.locator('[data-tool-key="sell"]').click();
+ await mobile.evaluate(()=>{
+   window.__ciCartPulses=0;
+   const original=Element.prototype.animate;
+   Element.prototype.animate=function(...args){if(this.matches(".mobile-cart-bar-total"))window.__ciCartPulses++;return original.apply(this,args)};
+ });
+ await mobile.getByRole("button",{name:"+ Custom Service"}).click();
+ await mobile.getByPlaceholder("e.g. SIM Cutting, Mobile Polish, Data Backup").fill("Motion test service");
+ await mobile.getByPlaceholder("e.g. 50",{exact:true}).fill("50");
+ await mobile.getByRole("button",{name:/Add to Cart/}).click();
+ await mobile.locator(".mobile-cart-bar").waitFor();
+ await mobile.waitForFunction(()=>window.__ciCartPulses>0);
+ assert.match(await mobile.locator(".mobile-cart-bar-total").innerText(),/50/);
+ assert(await mobile.evaluate(()=>{const cart=document.querySelector(".mobile-cart-bar")?.getBoundingClientRect();const feedback=document.querySelector("#toasts")?.getBoundingClientRect();return !!cart&&!!feedback&&feedback.bottom<=cart.top;}),"Mobile feedback overlaps the cart CTA");
+ console.log("PASS mobile cart feedback follows actual committed cart quantity, with correct total");
+
  const toolsToggle=mobile.getByRole("button",{name:"Tools",exact:true});await toolsToggle.waitFor();assert.equal(await toolsToggle.getAttribute("aria-expanded"),"false");
  const topActions=mobile.locator("#ds-mobile-tools");await toolsToggle.click();assert.equal(await mobile.getByRole("button",{name:"Close tools",exact:true}).getAttribute("aria-expanded"),"true");
  await topActions.getByRole("button",{name:"Calculator",exact:true}).waitFor();await mobile.getByRole("button",{name:"Close tools",exact:true}).click();assert.equal(await toolsToggle.getAttribute("aria-expanded"),"false");

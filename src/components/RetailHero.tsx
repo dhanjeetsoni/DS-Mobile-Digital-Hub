@@ -1,7 +1,24 @@
 import React, {useEffect,useRef} from "react";
-import { ArrowRight, ShoppingBag, PackageCheck, ScanLine, Sparkles, Receipt } from "lucide-react";
+import "../aura-motion-extras.css";
+import { ArrowRight, ShoppingBag, PackageCheck, ScanLine, Sparkles, Receipt, ChartNoAxesCombined, CreditCard, Barcode, Check, Boxes } from "lucide-react";
 
 type Props={kind:"dashboard"|"sell"|"products";title:string;subtitle:string;detail:string;onPrimary?:()=>void;onSecondary?:()=>void;primaryLabel?:string;secondaryLabel?:string};
+/** Decorative, screen-specific retail illustrations; no simulated business data. */
+function ModuleArtwork({kind}:Pick<Props,"kind">){
+ return <div className={"aura-module-art aura-module-"+kind}>
+  {kind==="dashboard"?<>
+   <div className="aura-art-panel aura-sales-panel"><ChartNoAxesCombined size={16}/><div className="aura-sales-bars">{[42,67,49,84,71,100].map((height,i)=><span key={i} style={{height:height+"%","--bar-delay":i*65+"ms"} as React.CSSProperties}/>)}</div></div>
+   <div className="aura-art-panel aura-art-signal"><span/><span/><span/><Check size={15}/></div>
+  </>:kind==="sell"?<>
+   <div className="aura-art-panel aura-pay-card"><CreditCard size={23}/><span/><span/></div>
+   <div className="aura-art-panel aura-printout"><Receipt size={15}/><i/><i/><i/><span className="aura-print-edge"/></div>
+   <div className="aura-pay-wave"><span/><span/></div>
+  </>:<>
+   <div className="aura-art-panel aura-package-stack"><div><Boxes size={22}/></div><div><PackageCheck size={19}/></div></div>
+   <div className="aura-art-panel aura-barcode-panel"><Barcode size={37}/><span className="aura-barcode-beam"/></div>
+  </>}
+ </div>;
+}
 export function RetailHero({kind,title,subtitle,detail,onPrimary,onSecondary,primaryLabel,secondaryLabel}:Props){
  const artRef=useRef<HTMLDivElement>(null);
  useEffect(()=>{
@@ -25,9 +42,10 @@ export function RetailHero({kind,title,subtitle,detail,onPrimary,onSecondary,pri
    <div className="aura-art-halo"/><div className="aura-orbit-glint"/>
    <div className="retail-orbit retail-orbit-one"/><div className="retail-orbit retail-orbit-two"/>
    <div className="retail-pedestal"/>
-   <div className="retail-phone"><div className="retail-phone-camera"/><div className="retail-phone-screen"><span className="aura-screen-scan"/><ShoppingBag size={36}/><i/><i/><i/><div className="retail-phone-tile"><Receipt size={18}/><span/></div></div></div>
+   <div className="retail-phone"><div className="retail-phone-camera"/><div className="retail-phone-screen"><span className="aura-screen-scan"/><ShoppingBag size={36} className="retail-legacy-icon"/>{kind==="dashboard"?<ChartNoAxesCombined size={36} className="aura-module-icon"/>:kind==="sell"?<ShoppingBag size={36} className="aura-module-icon"/>:<Boxes size={36} className="aura-module-icon"/>}<i/><i/><i/><div className="retail-phone-tile"><Receipt size={18}/><span/></div></div></div>
    <div className="retail-float retail-float-stock"><PackageCheck size={26}/></div>
    <div className="retail-float retail-float-scan"><ScanLine size={24}/></div>
+   <ModuleArtwork kind={kind}/>
    <div className="retail-spark retail-spark-one">✦</div><div className="retail-spark retail-spark-two">✧</div>
   </div>
  </section>;

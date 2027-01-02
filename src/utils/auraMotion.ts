@@ -1,5 +1,5 @@
 /** AURA visual effects only. No handler intercepts clicks, navigation or business state. */
-const RIPPLE_TARGET = "button.btn.primary,button.retail-action-primary,button.retail-action-secondary,.retail-quick-rail button,button.bottom-tab-btn";
+const RIPPLE_TARGET = "button.btn.primary,button.retail-action-primary,button.retail-action-secondary,.retail-quick-rail button,button.bottom-tab-btn,button.aura-motion-preview-trigger";
 const REVEAL_TARGET = ".retail-hero-copy h2,.section-head h2,.retail-metrics .big";
 const activeReveals = new Set<Animation>();
 
@@ -33,6 +33,30 @@ export function animateAuraRoute(page: HTMLElement | null): () => void {
     animation.addEventListener("cancel",forget,{once:true});
   }
   return () => animations.forEach(animation=>{activeReveals.delete(animation);animation.cancel();});
+}
+
+/** Touch feedback only after the actual cart state changes; never predicts a sale. */
+function animateAuraCartChange(page: HTMLElement): () => void {
+  if(!allowsAuraMotion(document.documentElement))return ()=>{};
+  const animations:Animation[]=[];
+  const cartSummary=page.querySelector("#pos-cart-section");
+  const totalRow=Array.from(cartSummary?.querySelectorAll(".kv")||[]).find(row=>row.firstElementChild?.textContent?.trim()==="Net Grand Total:");
+  const targets=[totalRow?.querySelector<HTMLElement>("b"),page.querySelector<HTMLElement>(".mobile-cart-bar-total")];
+  for(const target of targets){
+    if(!target)continue;
+    const rect=target.getBoundingClientRect();
+    if(!rect.width||!rect.height||rect.bottom<0||rect.top>window.innerHeight||typeof target.animate!=="function")continue;
+    try {
+      const animation=target.animate(
+        [{scale:1},{scale:1.045,offset:.42},{scale:1}],
+        {duration:260,easing:"cubic-bezier(.2,.7,.3,1)"});
+      animations.push(animation);activeReveals.add(animation);
+      const forget=()=>activeReveals.delete(animation);
+      animation.addEventListener("finish",forget,{once:true});
+      animation.addEventListener("cancel",forget,{once:true});
+    }catch{/* Older WebViews keep the current total immediately visible. */}
+  }
+  return ()=>animations.forEach(animation=>{activeReveals.delete(animation);animation.cancel();});
 }
 
 export function installAuraMotion(): () => void {
@@ -78,6 +102,29 @@ export function installAuraMotion(): () => void {
     activeReveals.forEach(animation=>animation.cancel());
     activeReveals.clear();
   };
+  // Track only the displayed POS cart summary after React commits its actual
+  // values. No access to the application's accounts, business state or storage.
+  // Other routes return immediately; one check per mutation batch, not per SKU.
+  let priorCartText:string|null=null;
+  let wasSell=false;
+  let stopCartFeedback=()=>{};
+  const syncCart=()=>{
+    const page=document.getElementById("page");
+    if(page?.dataset.currentPage!=="sell"){
+      if(wasSell){stopCartFeedback();priorCartText=null;wasSell=false;}
+      return;
+    }
+    const text=page.querySelector(".mobile-cart-bar")?.textContent||"";
+    if(wasSell&&text!==priorCartText){
+      stopCartFeedback();
+      if(text)stopCartFeedback=animateAuraCartChange(page);
+    }
+    priorCartText=text;
+    wasSell=true;
+  };
+  const cartObserver=new MutationObserver(syncCart);
+  cartObserver.observe(document.body,{childList:true,characterData:true,subtree:true,attributes:true,attributeFilter:["data-current-page"]});
+  syncCart();
   const preferences=window.matchMedia?.("(prefers-reduced-motion: reduce)");
   const observer=new MutationObserver(syncMotion);
   observer.observe(root,{attributes:true,attributeFilter:["data-theme","data-retail-motion"]});
@@ -89,6 +136,8 @@ export function installAuraMotion(): () => void {
   syncMotion();
   return ()=>{
     observer.disconnect();
+    cartObserver.disconnect();
+    stopCartFeedback();
     preferences?.removeEventListener?.("change",syncMotion);
     document.removeEventListener("visibilitychange",syncMotion);
     document.removeEventListener("pointerdown",onPress);

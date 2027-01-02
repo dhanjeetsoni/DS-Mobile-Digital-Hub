@@ -10,7 +10,7 @@
 import { DENSITY_SCALE, TEXT_SCALE } from "./themes";
 import { useAppearance, type AppearanceState } from "./useAppearance";
 
-type Visual = Pick<AppearanceState, "themeId" | "mode" | "density" | "textSize">;
+type Visual = Pick<AppearanceState, "themeId" | "mode" | "density" | "textSize" | "fontChoice">;
 
 let lastThemeColor = "";
 
@@ -21,6 +21,7 @@ export function applyAppearance(s: Visual): void {
   root.dataset.theme = s.themeId;
   root.dataset.mode = s.mode;
   root.dataset.density = s.density;
+  root.dataset.uiFont = s.fontChoice;
   root.style.setProperty("--density", String(DENSITY_SCALE[s.density]));
   root.style.setProperty("--text-scale", String(TEXT_SCALE[s.textSize]));
 
@@ -58,6 +59,10 @@ export function startAppearanceSync(): () => void {
     if (!useAppearance.getState().followSystem) return;
     useAppearance.setState({ mode: event.matches ? "light" : "dark" });
   };
+  // A device may have changed its OS mode while this app was closed.
+  if (useAppearance.getState().followSystem) {
+    useAppearance.setState({ mode: query.matches ? "light" : "dark" });
+  }
   query.addEventListener("change", onSystemChange);
 
   return () => {

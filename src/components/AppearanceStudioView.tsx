@@ -1,4 +1,4 @@
-import { Sparkles } from "lucide-react";
+import { Sparkles, Play, CheckCircle2, Receipt, PackageCheck } from "lucide-react";
 import {useState} from "react";
 import {applyRetailMotion,getRetailMotion,type RetailMotion} from "./RetailHero";
 
@@ -21,6 +21,7 @@ export default function AppearanceStudioView() {
   const density = useAppearance((s) => s.density);
   const textSize = useAppearance((s) => s.textSize);
   const [motion,setMotion]=useState<RetailMotion>(getRetailMotion);
+  const [previewRun,setPreviewRun]=useState(0);
 
   return (
     <div className="section">
@@ -33,9 +34,17 @@ export default function AppearanceStudioView() {
       <p className="hint">Theme, density, text and motion • auto-saved on device.</p>
       <h3>3D effects & motion</h3>
       <div className="retail-motion-options">
-        {([{id:"cinematic",label:"Cinematic 3D",description:"Full effects"},{id:"balanced",label:"Balanced",description:"Smooth effects"},{id:"quiet",label:"Minimal motion",description:"Static graphics"}] as const).map(option=><button key={option.id} type="button" className={"btn "+(motion===option.id?"primary":"")} aria-pressed={motion===option.id} onClick={()=>{setMotion(option.id);applyRetailMotion(option.id);}}>{option.label}<span>{option.description}</span></button>)}
+        {([{id:"cinematic",label:"Cinematic 3D",description:"3D orbit, enhanced reveals & celebrations"},{id:"balanced",label:"Balanced",description:"Quick, smooth effects · battery friendly"},{id:"quiet",label:"Minimal motion",description:"Instant controls · static artwork"}] as const).map(option=><button key={option.id} type="button" className={"btn "+(motion===option.id?"primary":"")} aria-pressed={motion===option.id} onClick={()=>{setMotion(option.id);applyRetailMotion(option.id);}}>{option.label}<span>{option.description}</span></button>)}
       </div>
-      <p className="hint">System reduced-motion overrides effects. CSS-based 3D.</p>
+      <p className="hint">Animations never block billing. Off-screen 3D pauses, and system reduced-motion overrides effects.</p>
+      <div className="aura-motion-preview">
+        <div className="aura-preview-illustration" key={previewRun} data-preview={previewRun>0?"active":"idle"} aria-hidden="true">
+          <span className="aura-preview-tile"><PackageCheck size={22}/><i/></span>
+          <span className="aura-preview-receipt"><Receipt size={27}/><i/><i/></span>
+          <span className="aura-preview-confirm"><CheckCircle2 size={24}/></span>
+        </div>
+        <button type="button" className="btn aura-motion-preview-trigger" onClick={()=>setPreviewRun(n=>n+1)}><Play size={15}/> Preview animation</button>
+      </div>
 
       <div
         className="ds-scope"

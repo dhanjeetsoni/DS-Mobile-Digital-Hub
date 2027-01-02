@@ -50,9 +50,9 @@ function declares(body: string, token: string): boolean {
 }
 
 describe("theme catalogue", () => {
-  it("exposes ten retail themes plus high contrast with unique ids", () => {
-    expect(THEMES).toHaveLength(11);
-    expect(new Set(THEME_IDS).size).toBe(11);
+  it("preserves eleven classic palettes and adds twenty reference palettes with unique ids", () => {
+    expect(THEMES).toHaveLength(31);
+    expect(new Set(THEME_IDS).size).toBe(31);
     expect(THEMES.map((t) => t.id)).toEqual([...THEME_IDS]);
   });
 

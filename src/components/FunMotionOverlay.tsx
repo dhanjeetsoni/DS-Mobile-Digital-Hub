@@ -11,40 +11,51 @@ interface FunMotionOverlayProps {
  duration?:number;
 }
 
-// This is a notification, not a modal. The receipt and counter stay usable
-// during the celebration. Parent state updates must not restart its timer.
+export function counterNoticeDuration(duration:number,quiet:boolean):number{
+ const bounded=Math.max(400,Math.min(Number.isFinite(duration)?duration:1800,3000));
+ return quiet?Math.min(bounded,1000):bounded;
+}
+
+// Notification, not a modal: only the dismiss button receives pointer events.
+// No animation event is responsible for closing it; the timer always wins.
 export const FunMotionOverlay:React.FC<FunMotionOverlayProps>=({
  type,eventId,title,subtitle,onComplete,duration=1800
 })=>{
  const latest=useRef(onComplete);
+ const finishRef=useRef<()=>void>(()=>{});
  latest.current=onComplete;
+ const quiet=document.documentElement.dataset.retailMotion==="quiet"||window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+ const ms=counterNoticeDuration(duration,!!quiet);
  useEffect(()=>{
   if(type==="none")return;
-  const finish=()=>latest.current?.(eventId);
-  const quiet=document.documentElement.dataset.retailMotion==="quiet"||window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const ms=quiet?Math.min(duration,1000):Math.max(400,Math.min(duration,3000));
-  const timer=window.setTimeout(finish,ms);
-  // A suspended WebView may defer timers. Never display stale sale
-  // feedback when the cashier returns to the app.
+  let completed=false;
+  const finish=()=>{if(completed)return;completed=true;latest.current?.(eventId);};
+  finishRef.current=finish;
+  const timer=window.setTimeout(finish,counterNoticeDuration(duration,!!(document.documentElement.dataset.retailMotion==="quiet"||window.matchMedia?.("(prefers-reduced-motion: reduce)").matches)));
+  // A suspended WebView may defer timers. Never display stale sale feedback
+  // when the cashier returns to the app.
   const visibility=()=>{if(document.hidden)finish();};
-  const hide=()=>finish();
   document.addEventListener("visibilitychange",visibility);
-  window.addEventListener("pagehide",hide);
-  return()=>{window.clearTimeout(timer);document.removeEventListener("visibilitychange",visibility);window.removeEventListener("pagehide",hide);};
+  window.addEventListener("pagehide",finish);
+  return()=>{completed=true;window.clearTimeout(timer);document.removeEventListener("visibilitychange",visibility);window.removeEventListener("pagehide",finish);};
  },[type,eventId,duration]);
  if(type==="none")return null;
  const icons={saleSuccess:CheckCircle2,celebration:Sparkles,customerSmile:Heart,stockCheck:TrendingUp};
  const defaults={saleSuccess:"Sale recorded",celebration:"Counter milestone",customerSmile:"Customer saved",stockCheck:"Stock verified"};
  const Icon=icons[type];
- return <aside aria-label="Counter notification" style={{position:"fixed",zIndex:1200,top:"calc(env(safe-area-inset-top, 0px) + 12px)",left:"50%",transform:"translateX(-50%)",width:"min(420px, calc(100% - 24px))",pointerEvents:"none"}}>
-  <div style={{display:"flex",alignItems:"center",gap:12,padding:"12px 14px",border:"1px solid var(--accent)",borderRadius:16,background:"var(--card)",color:"var(--ink)",boxShadow:"0 12px 30px rgba(0,0,0,.18)",animation:"funOverlayFade .18s ease forwards"}}>
-   <span aria-hidden="true" style={{display:"grid",placeItems:"center",flexShrink:0,width:38,height:38,borderRadius:"50%",background:"#0f9f6e",color:"#fff"}}><Icon size={23}/></span>
-   <div role="status" aria-live="polite" style={{flex:1,minWidth:0,overflowWrap:"anywhere"}}>
-    <strong style={{fontSize:15}}>{title||defaults[type]}</strong>
-    {subtitle&&<div style={{fontSize:12,marginTop:3,color:"var(--ink-soft)"}}>{subtitle}</div>}
+ return <aside aria-label="Counter notification" className="counter-notification">
+  <div key={eventId??type} className="counter-notification-card" style={{"--notice-ms":`${ms}ms`} as React.CSSProperties}>
+   <span aria-hidden="true" className="counter-notification-icon">
+    <span className="counter-notification-ring"/>
+    <Icon size={23}/>
+    <span className="counter-notification-spark spark-one"/><span className="counter-notification-spark spark-two"/><span className="counter-notification-spark spark-three"/>
+   </span>
+   <div role="status" aria-live="polite" className="counter-notification-copy">
+    <strong>{title||defaults[type]}</strong>
+    {subtitle&&<div className="counter-notification-subtitle">{subtitle}</div>}
    </div>
-   <button type="button" aria-label="Dismiss sale animation" title="Dismiss" onClick={()=>latest.current?.(eventId)}
-     style={{pointerEvents:"auto",flexShrink:0,display:"grid",placeItems:"center",background:"transparent",color:"var(--ink)",border:0,borderRadius:10,width:36,height:36,cursor:"pointer"}}><X size={19}/></button>
+   <button type="button" aria-label="Dismiss sale animation" title="Dismiss" className="counter-notification-dismiss" onClick={()=>finishRef.current()}><X size={19}/></button>
+   <span aria-hidden="true" className="counter-notification-progress"/>
   </div>
  </aside>;
 };

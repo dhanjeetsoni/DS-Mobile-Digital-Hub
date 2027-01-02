@@ -19,6 +19,15 @@ const purchaseReaderNotices:Plugin={
   },
 };
 
+const fontNotices: Plugin = {
+  name: 'bundled-font-notices',
+  generateBundle() {
+    const fonts = ['@fontsource-variable/oswald', '@fontsource/bebas-neue', '@fontsource-variable/jetbrains-mono',
+      '@fontsource-variable/inter', '@fontsource-variable/space-grotesk', '@fontsource-variable/outfit', '@fontsource/poppins'];
+    this.emitFile({type:'asset',fileName:'licenses/ui-fonts.txt',source:fonts.map(name =>
+      name+'\n\n'+readFileSync(path.resolve(__dirname,'node_modules',name,'LICENSE'),'utf8')).join('\n\n')});
+  },
+};
 const offlineAppShell: Plugin = {
   name: 'offline-app-shell',
   apply: 'build',
@@ -45,7 +54,7 @@ const offlineAppShell: Plugin = {
 
 export default defineConfig(() => {
   return {
-    plugins: [react(), tailwindcss(), purchaseReaderNotices, offlineAppShell],
+    plugins: [react(), tailwindcss(), purchaseReaderNotices, fontNotices, offlineAppShell],
     worker: {format:'es'},
     build: {
       rollupOptions: {

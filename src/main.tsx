@@ -18,8 +18,20 @@ import './retail-studio-v3.css';
 import './retail-studio-v5.css';
 import './jai-ambey.css';
 import './catalog-search.css';
+// Fonts are packaged assets, not remote CSS: native builds and cached offline sessions use them.
+import '@fontsource-variable/oswald';
+import '@fontsource/bebas-neue/400.css';
+import '@fontsource-variable/jetbrains-mono';
+import '@fontsource-variable/inter';
+import '@fontsource-variable/space-grotesk';
+import '@fontsource-variable/outfit';
+import '@fontsource/poppins/400.css';
+import '@fontsource/poppins/600.css';
+import '@fontsource/poppins/700.css';
+import './aura-workspace.css';
 import {applyRetailMotion,getRetailMotion} from './components/RetailHero';
 import { startAppearanceSync } from '../theme';
+import { installAuraMotion } from './utils/auraMotion';
 
 function BootReady() {
   useLayoutEffect(() => {
@@ -40,6 +52,7 @@ try {
   // Must run before the first paint so there's no flash of the old palette.
   startAppearanceSync();
   applyRetailMotion(getRetailMotion());
+  installAuraMotion();
 
   // Phase 5: automatic crash reporting. Registered here (not in index.html's
   // inline script) because it needs the Supabase client from the ES module

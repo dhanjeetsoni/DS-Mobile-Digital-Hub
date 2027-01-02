@@ -39,7 +39,7 @@ try{
  assert.equal((await fetch(apiUrl+"/server.mjs.map")).status,404);
  assert.equal((await fetch(apiUrl+"/assets/missing.js")).status,404);
  console.log("PASS bundled Express serves the app and assets, with the server source map private");
- browser=await chromium.launch({headless:true});
+ browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE?{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE}:{})});
  // Exercise the actual IndexedDB implementation in a separate browser context.
  // Temporary CI-only file in the preview output; removed before test exit.
  const snapshotModule=buildSync({entryPoints:["src/services/scopedSnapshotCache.ts"],bundle:true,format:"esm",platform:"browser",write:false}).outputFiles[0].text;
@@ -159,6 +159,11 @@ try{
  await owner.getByRole("button",{name:/Add to Cart/}).click();
  await owner.getByRole("button",{name:/Complete Checkout & Print Bill/}).click();
  await owner.getByRole("button",{name:"Generate & Print Invoice"}).click();
+ const saleNotice=owner.getByLabel("Counter notification",{exact:true});
+ await saleNotice.waitFor({timeout:5000});
+ assert.equal(await saleNotice.evaluate(el=>getComputedStyle(el).pointerEvents),"none");
+ assert.equal(await saleNotice.getByRole("button",{name:"Dismiss sale animation"}).evaluate(el=>getComputedStyle(el).pointerEvents),"auto");
+ assert.equal(await saleNotice.locator(".counter-notification-progress").evaluate(el=>getComputedStyle(el).animationName),"aura-notice-progress");
  await owner.waitForFunction(()=>{
    try{
      const raw=localStorage.getItem("dsmdh_cache_v4")||localStorage.getItem("dsmdh_db_v2");
@@ -177,6 +182,8 @@ try{
  console.log("PASS actual local-only counter-service checkout, invoice and persisted payment");
  await owner.getByRole("button",{name:"Close invoice",exact:true}).click();
  await owner.locator("#print-area").waitFor({state:"detached"});
+ await saleNotice.waitFor({state:"hidden",timeout:4000});
+ console.log("PASS sale celebration is non-blocking and automatically disappears");
  // Add a wire by length through the normal owner editor, then sell 2.5 m.
  await owner.getByRole("textbox",{name:"Search tools"}).fill("products");
  await owner.locator('[data-tool-key="products"]').click();
@@ -200,6 +207,10 @@ try{
  await owner.getByRole("button",{name:/Complete Checkout & Print Bill/}).click();
  await owner.getByRole("button",{name:"Generate & Print Invoice"}).click();
  await owner.getByText("2.5 m",{exact:true}).first().waitFor();
+ await saleNotice.waitFor({timeout:5000});
+ await saleNotice.getByRole("button",{name:"Dismiss sale animation"}).click();
+ await saleNotice.waitFor({state:"hidden",timeout:1000});
+ console.log("PASS second sale celebration dismisses immediately");
  const wireBill=await owner.evaluate(()=>{
    const db=JSON.parse(localStorage.getItem("dsmdh_cache_v4")||localStorage.getItem("dsmdh_db_v2"));
    const product=db.products.find(p=>p.name==="CI Copper Wire");
@@ -311,10 +322,56 @@ try{
  await directory.locator('[data-tool-key="appearanceStudio"]').click();
  await directory.getByRole("button",{name:/Cinematic 3D/}).click();
  assert.equal(await directory.locator("html").getAttribute("data-retail-motion"),"cinematic");
+ const preview=directory.locator(".aura-preview-illustration");
+ await directory.getByRole("button",{name:"Preview animation",exact:true}).click();
+ assert.equal(await preview.getAttribute("data-preview"),"active");
+ assert.equal(await preview.locator(".aura-preview-confirm").evaluate(el=>getComputedStyle(el).animationName),"aura-preview-check");
+ console.log("PASS interactive isolated Appearance Studio animation preview");
+ await search.fill("dashboard");await directory.locator('[data-tool-key="dashboard"]').click();
+ const artwork=directory.locator(".retail-hero-dashboard .retail-art");
+ const phone=artwork.locator(".retail-phone");
+ await artwork.waitFor();
+ await directory.waitForFunction(()=>document.querySelector(".retail-hero-dashboard .retail-art")?.getAttribute("data-aura-visible")==="true");
+ assert.equal(await phone.evaluate(el=>getComputedStyle(el).animationName),"aura-art-float");
+ assert.equal(await artwork.locator(".aura-orbit-glint").evaluate(el=>getComputedStyle(el).animationName),"aura-orbit-sweep");
+ assert.equal(await artwork.locator(".aura-sales-bars span").count(),6);
+ assert.equal(await artwork.locator(".aura-art-signal span").first().evaluate(el=>getComputedStyle(el).animationIterationCount),"infinite");
+ const primary=directory.locator(".retail-hero-dashboard .retail-action-primary");
+ await primary.dispatchEvent("pointerdown",{button:0,clientX:80,clientY:80});
+ assert.match(await primary.getAttribute("data-aura-ripple"),/^[ab]$/);
+ await directory.waitForFunction(()=>!document.querySelector(".retail-hero-dashboard .retail-action-primary")?.hasAttribute("data-aura-ripple"));
+ await primary.dispatchEvent("keydown",{key:"Enter"});
+ assert.match(await primary.getAttribute("data-aura-ripple"),/^[ab]$/);
+ await directory.emulateMedia({reducedMotion:"reduce"});
+ await directory.waitForFunction(()=>!document.querySelector(".retail-hero-dashboard .retail-action-primary")?.hasAttribute("data-aura-ripple"));
+ assert.equal(await phone.evaluate(el=>getComputedStyle(el).animationName),"none");
+ assert.equal(await artwork.locator(".aura-art-signal span").first().evaluate(el=>getComputedStyle(el).animationName),"none");
+ await primary.dispatchEvent("pointerdown",{button:0,clientX:80,clientY:80});
+ assert.equal(await primary.getAttribute("data-aura-ripple"),null);
+ await directory.emulateMedia({reducedMotion:"no-preference"});
+ // Move the actual hero out of its scroll viewport and verify the loop suspends.
+ await directory.locator("#page").evaluate(el=>{el.scrollTop=el.scrollHeight;});
+ await directory.waitForFunction(()=>document.querySelector(".retail-hero-dashboard .retail-art")?.getAttribute("data-aura-visible")==="false");
+ assert.equal(await phone.evaluate(el=>getComputedStyle(el).animationPlayState),"paused");
+ assert.equal(await artwork.locator(".aura-art-signal span").first().evaluate(el=>getComputedStyle(el).animationPlayState),"paused");
+ await directory.locator("#page").evaluate(el=>{el.scrollTop=0;});
+ await search.fill("sell");await directory.locator('[data-tool-key="sell"]').click();
+ const billControl=directory.locator(".jam-pos-actions button.primary");await billControl.waitFor();
+ assert.equal(await billControl.evaluate(el=>getComputedStyle(el,"::before").animationName),"aura-pos-receipt-feed");
+ await search.fill("products");await directory.locator('[data-tool-key="products"]').click();
+ const scannerArt=directory.locator(".aura-barcode-beam");await scannerArt.waitFor();
+ assert.equal(await scannerArt.evaluate(el=>getComputedStyle(el).animationName),"aura-barcode-scan");
+ assert.equal(await scannerArt.evaluate(el=>el.closest(".retail-art").getAttribute("aria-hidden")),"true");
+ console.log("PASS distinct dashboard, POS receipt and inventory scanner concept art");
+ await search.fill("appearanceStudio");await directory.locator('[data-tool-key="appearanceStudio"]').click();
  await directory.getByRole("button",{name:/Minimal motion/}).click();
  assert.equal(await directory.locator("html").getAttribute("data-retail-motion"),"quiet");
+ await directory.getByRole("button",{name:"Preview animation",exact:true}).click();
+ assert.equal(await preview.locator(".aura-preview-confirm").evaluate(el=>getComputedStyle(el).animationName),"none");
  await search.fill("dashboard");await directory.locator('[data-tool-key="dashboard"]').click();
  await directory.locator(".retail-hero-dashboard .retail-phone").waitFor();
+ assert.equal(await directory.locator(".retail-hero-dashboard .retail-phone").evaluate(el=>getComputedStyle(el).animationName),"none");
+ console.log("PASS cinematic 3D orbit, pointer and keyboard ripple, off-screen pause and reduced/quiet motion");
  await directory.getByRole("button",{name:"Customize dashboard",exact:true}).click();
  await directory.getByRole("button",{name:"Hide Active Repairs",exact:true}).click();
  await directory.getByRole("button",{name:"Done",exact:true}).click();
@@ -342,9 +399,10 @@ try{
  await directory.getByRole("textbox",{name:"Find a tool"}).fill("appearanceStudio");
  await directory.locator('[data-command-key="appearanceStudio"]').click();
  await directory.locator('#page[data-current-page="appearanceStudio"]').waitFor();
- const ids=[...readFileSync("theme/themes.ts","utf8").matchAll(/id: "([a-z]+)",/g)].map(m=>m[1]);
- assert.equal(ids.length,11);
+ const ids=[...readFileSync("theme/themes.ts","utf8").split("export type ThemeId")[0].matchAll(/^  "([a-z]+)",$/gm)].map(m=>m[1]);
+ assert.equal(ids.length,31);
  for(const id of ids){
+  await directory.getByRole("radio",{name:id.startsWith("aura")?"AURA collection":"Classic shop",exact:true}).click();
   await directory.locator('[data-theme-choice="'+id+'"]').click();
   for(const mode of ["Light","Dark"]){
    await directory.getByRole("button",{name:mode,exact:true}).click();
@@ -376,7 +434,25 @@ try{
    console.log("PASS rendered palette:",id,mode,JSON.stringify(verified.map(v=>v.actual)));
   }
  }
- console.log("PASS all 66 theme/density combinations and global tool search");
+ console.log("PASS all 186 theme/density combinations and global tool search");
+ await directory.locator('[data-theme-choice="aura"]').click();
+ await directory.getByRole("button",{name:"Dark",exact:true}).click();
+ const fontFamilies={oswald:"Oswald Variable",inter:"Inter Variable",poppins:"Poppins",space:"Space Grotesk Variable",outfit:"Outfit Variable",mono:"JetBrains Mono Variable",auto:"Oswald Variable"};
+ for(const font of ["oswald","inter","poppins","space","outfit","mono","device","auto"]){
+  await directory.locator("#appearance-font-choice").selectOption(font);
+  assert.equal(await directory.locator("html").getAttribute("data-ui-font"),font);
+  if(fontFamilies[font]){
+   const result=await directory.evaluate(async family=>{
+    const spec='400 14px "'+family+'"';
+    // Use a Latin word rather than the default space character, which belongs
+    // to multiple unicode-range subsets and need not have been painted.
+    const faces=await document.fonts.load(spec,"Ambey");
+    return faces.length>0&&faces.every(f=>f.status==="loaded")&&document.fonts.check(spec,"Ambey");
+   },fontFamilies[font]);
+   assert(result,"Packaged font failed to load: "+font);
+  }
+ }
+ console.log("PASS device appearance font picker and all six bundled UI font families");
  for(const [label,value] of [["Spacious","roomy"],["Comfortable","cosy"],["Compact","compact"]]){
   await directory.getByRole("radio",{name:label,exact:true}).click();
   assert.equal(await directory.locator("html").getAttribute("data-density"),value);
@@ -467,6 +543,24 @@ try{
  await mobile.screenshot({path:"visual-review/android-login.png",animations:"disabled"});
  await setupLocalOwner(mobile);
  await testCalculator(mobile,true);
+ await mobile.getByRole("button",{name:"More",exact:true}).click();
+ await mobile.getByRole("textbox",{name:"Search tools"}).fill("sell");
+ await mobile.locator('[data-tool-key="sell"]').click();
+ await mobile.evaluate(()=>{
+   window.__ciCartPulses=0;
+   const original=Element.prototype.animate;
+   Element.prototype.animate=function(...args){if(this.matches(".mobile-cart-bar-total"))window.__ciCartPulses++;return original.apply(this,args)};
+ });
+ await mobile.getByRole("button",{name:"+ Custom Service"}).click();
+ await mobile.getByPlaceholder("e.g. SIM Cutting, Mobile Polish, Data Backup").fill("Motion test service");
+ await mobile.getByPlaceholder("e.g. 50",{exact:true}).fill("50");
+ await mobile.getByRole("button",{name:/Add to Cart/}).click();
+ await mobile.locator(".mobile-cart-bar").waitFor();
+ await mobile.waitForFunction(()=>window.__ciCartPulses>0);
+ assert.match(await mobile.locator(".mobile-cart-bar-total").innerText(),/50/);
+ assert(await mobile.evaluate(()=>{const cart=document.querySelector(".mobile-cart-bar")?.getBoundingClientRect();const feedback=document.querySelector("#toasts")?.getBoundingClientRect();return !!cart&&!!feedback&&feedback.bottom<=cart.top;}),"Mobile feedback overlaps the cart CTA");
+ console.log("PASS mobile cart feedback follows actual committed cart quantity, with correct total");
+
  const toolsToggle=mobile.getByRole("button",{name:"Tools",exact:true});await toolsToggle.waitFor();assert.equal(await toolsToggle.getAttribute("aria-expanded"),"false");
  const topActions=mobile.locator("#ds-mobile-tools");await toolsToggle.click();assert.equal(await mobile.getByRole("button",{name:"Close tools",exact:true}).getAttribute("aria-expanded"),"true");
  await topActions.getByRole("button",{name:"Calculator",exact:true}).waitFor();await mobile.getByRole("button",{name:"Close tools",exact:true}).click();assert.equal(await toolsToggle.getAttribute("aria-expanded"),"false");

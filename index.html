@@ -6,13 +6,18 @@
       /* Phase 12: Instant startup theme loader - prevents flash of wrong theme */
       (function () {
         try {
+          var root = document.documentElement;
+          root.dataset.theme = "aura";
+          root.dataset.mode = "dark";
+          root.dataset.uiFont = "auto";
           var raw = localStorage.getItem("ds-nexus.appearance");
           if (raw) {
             var parsed = JSON.parse(raw);
             var state = parsed && (parsed.state || parsed);
             if (state) {
               var root = document.documentElement;
-              if (state.themeId) root.dataset.theme = state.themeId;
+              if (state.themeId) root.dataset.theme = parsed.version < 2 && state.themeId === "commerce" ? "aura" : state.themeId;
+              if (state.fontChoice) root.dataset.uiFont = state.fontChoice;
               if (state.mode) {
                 var mode = state.mode;
                 if (state.followSystem && window.matchMedia) {
@@ -36,7 +41,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Jai Ambey Mobiles & Electronics</title>
     <meta name="description" content="Comprehensive Mobile Store & Digital Hub Management with AI Box/IMEI OCR Scanner, 2nd-Hand Buyback KYC, SIM Activation Tracker, Xerox 1-Tap Grid, Mobile Finance EMI Ledger, Repair Ticketing & Daily Galla Closing." />
-    <meta name="theme-color" content="#2563eb" />
+    <meta name="theme-color" content="#050506" />
     <link rel="manifest" href="/manifest.json" />
     <link rel="icon" type="image/png" href="/jai-ambey-logo.png" />
     <link rel="preload" as="image" href="/jai-ambey-logo.png" />

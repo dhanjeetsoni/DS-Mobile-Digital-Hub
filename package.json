@@ -32,6 +32,13 @@
     "functions:deploy:all": "npx supabase functions deploy --project-ref vjimgnmbgghtsfafamye"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "6.0.3",
+    "@fontsource-variable/jetbrains-mono": "6.0.3",
+    "@fontsource-variable/oswald": "6.0.2",
+    "@fontsource-variable/outfit": "6.0.1",
+    "@fontsource-variable/space-grotesk": "6.0.2",
+    "@fontsource/bebas-neue": "6.0.2",
+    "@fontsource/poppins": "6.0.0",
     "@google/genai": "^2.4.0",
     "@supabase/supabase-js": "^2.57.0",
     "@tailwindcss/vite": "^4.1.14",
